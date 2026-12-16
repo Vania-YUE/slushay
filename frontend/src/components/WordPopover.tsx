@@ -170,7 +170,23 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
   const valid = translation && !translation.is_mock ? translation : null;
   const zh = valid?.zh || primary?.gloss_zh || analysis?.db_lemma?.gloss_zh;
   const en = valid?.en || primary?.gloss_en || analysis?.db_lemma?.gloss_en;
+  const senses = (valid?.senses || []).filter((s) => s && s.meanings && s.meanings.length > 0);
   const online = valid && valid.source !== 'offline_glossary';
+  const sourceLabel =
+    valid?.source === 'builtin_web_translate'
+      ? '内置双语词典'
+      : online
+        ? valid.source
+        : '本地词表';
+  const cleanContextNote =
+    online &&
+    valid.context_note &&
+    !valid.context_note.includes('已由免费双语翻译服务补全并本地缓存') &&
+    !valid.context_note.includes('离线核心词表命中')
+      ? valid.context_note
+      : '';
+  const paradigmTable = analysis?.paradigm_table || [];
+  const hasNounCols = paradigmTable.some((r) => Boolean(r.sg || r.pl));
   const comparisons = compareItems?.filter(item => !item.is_mock && item.source !== 'offline_glossary');
   const apiError = '翻译请求失败，请检查网络与设置中的模型配置，再重试。';
   const stressDetail = localStress || analysis?.stress_detail || null;
@@ -252,14 +268,30 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
           <>
             {zh && <div className="study-zh">{zh}</div>}
             {en && <div lang="en">{en}</div>}
+            {senses.length > 0 && (
+              <div className="study-senses" aria-label="多义项释义">
+                {senses.slice(0, 4).map((s, idx) => (
+                  <div key={idx} className="study-sense-row">
+                    {s.pos && <span className="study-sense-pos">{s.pos}</span>}
+                    <span>{s.meanings.slice(0, 5).join('；')}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {cleanContextNote && <p>{cleanContextNote}</p>}
+            {valid?.collocations && valid.collocations.length > 0 && (
+              <div className="study-sense-row">
+                <span className="study-sense-pos">搭配</span>
+                <span>{valid.collocations.slice(0, 3).join(' · ')}</span>
+              </div>
+            )}
             {(zh || en) ? (
-              <small>{online ? valid.source : '本地词表'}{valid?.cache_hit && ' · 缓存'}</small>
+              <small>{sourceLabel}{valid?.cache_hit && ' · 缓存'}</small>
             ) : !translation && !analysis ? (
               <span role="alert">查词服务暂时不可用，请检查连接，再选一次。</span>
             ) : (
               <span>本地未收录该{mode === 'phrase' ? '短语' : '词条'}。可在设置中配置翻译服务，或通过词典查询。</span>
             )}
-            {online && valid.context_note && <p>{valid.context_note}</p>}
           </>
         )}
       </div>
@@ -275,8 +307,53 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       )}
       {!analysis?.is_ambiguous && analysis?.disambiguation_note && <p>{analysis.disambiguation_note}</p>}
 
+      {paradigmTable.length > 0 && (
+        <div className="study-paradigm-box" aria-label={lang === 'es' ? '常用变位' : '简明变格变位'}>
+          <div className="study-paradigm-title">{lang === 'es' ? '常用变位' : hasNounCols ? '六格变格速查' : '变位 / 词形速查'}</div>
+          {hasNounCols ? (
+            <table className="study-paradigm-table">
+              <thead>
+                <tr>
+                  <th>格</th>
+                  <th>单数</th>
+                  <th>复数</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paradigmTable.slice(0, 8).map((row, idx) => (
+                  <tr key={idx}>
+                    <td>{row.label}</td>
+                    <td className="ru-text" lang={lang}>{row.sg || '—'}</td>
+                    <td className="ru-text" lang={lang}>{row.pl || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <div className="study-paradigm-grid">
+              {paradigmTable.slice(0, 8).map((row, idx) => (
+                <div key={idx} className="study-paradigm-cell">
+                  <span>{row.label}</span>
+                  <strong className="ru-text" lang={lang}>{row.form || row.sg || '—'}</strong>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {lang === 'ru' && mode === 'word' && analysis && (
-        <div className="study-stress-card" aria-label="俄语专业重音核验">
+        <details
+          className="study-stress-details"
+          open={stressConf === 'AMBIGUOUS' || stressConf === 'MULTIPLE_ACCEPTED' || overrideOpen}
+        >
+          <summary>
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldCheck size={12} />
+              重音核验：{stressBadgeLabel}（{stressDetail?.source === 'manual' ? '人工纠正' : stressDetail?.source || '未匹配'}）
+            </span>
+          </summary>
+        <div className="study-stress-card mt-1.5" aria-label="俄语专业重音核验">
           <div className="study-stress-head">
             <span
               className={
@@ -388,6 +465,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
             </nav>
           )}
         </div>
+        </details>
       )}
 
       {mode === 'word' && analysis?.db_lemma && (
@@ -412,9 +490,9 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
           ))}
         </details>
       )}
-      {analysis && analysis.paradigm.length > 0 && (
+      {analysis && !paradigmTable.length && analysis.paradigm.length > 0 && (
         <details onToggle={e => setShowParadigm(e.currentTarget.open)}>
-          <summary>{lang === 'es' ? '变位表' : '变格 / 变位表'} · {analysis.paradigm.length}</summary>
+          <summary>{lang === 'es' ? '变位表' : '完整变格 / 变位表'} · {analysis.paradigm.length}</summary>
           {showParadigm && <div className="max-h-48 overflow-y-auto">
             {analysis.paradigm.map((p, i) => <div className="study-row" key={i}>
               <strong lang={lang}>{p.form}</strong><span>{p.label}</span>
@@ -449,11 +527,14 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
         </div>
       ))}
       {analysis && analysis.dictionaries.length > 0 && (
-        <nav className="study-word-actions" aria-label="外部词典">
-          {analysis.dictionaries.filter(d => /^https?:\/\//i.test(d.url)).map(d => (
-            <a key={d.id} href={d.url} target="_blank" rel="noreferrer">{d.name}<ExternalLink size={12} /></a>
-          ))}
-        </nav>
+        <details>
+          <summary>外部词典链接 · {analysis.dictionaries.length}</summary>
+          <nav className="study-word-actions mt-1.5" aria-label="外部词典">
+            {analysis.dictionaries.filter(d => /^https?:\/\//i.test(d.url)).map(d => (
+              <a key={d.id} href={d.url} target="_blank" rel="noreferrer">{d.name}<ExternalLink size={12} /></a>
+            ))}
+          </nav>
+        </details>
       )}
       {sentenceText && <blockquote className="ru-text" lang={lang}>{sentenceText}</blockquote>}
     </section>

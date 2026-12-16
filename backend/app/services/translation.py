@@ -308,7 +308,7 @@ def _build_prompt(
     system = custom_system.strip() or (
         f"You are a precise {adapter.native_name}-to-Chinese and {adapter.native_name}-to-English language tutor for native-speaker videos. "
         "Always reply with valid JSON only (no markdown fences) matching keys: "
-        "zh (string), en (string), literal_zh (string), context_note (string), collocations (string[]), register (string)."
+        "zh (string), en (string), literal_zh (string), context_note (string), senses (array of {pos: string, meanings: string[]}), collocations (string[]), register (string)."
     )
 
     mode_desc = {
@@ -454,17 +454,97 @@ async def translate_free_gtx_batch(
         assert last_exc is not None
         raise last_exc
 
+    async def _request_youdao(client: httpx.AsyncClient, q_text: str, le: str) -> str:
+        resp = await client.post(
+            "https://dict.youdao.com/jsonapi_s",
+            data={"doctype": "json", "jsonversion": "4", "le": le, "q": q_text},
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        fanyi = data.get("fanyi")
+        if isinstance(fanyi, dict) and fanyi.get("tran"):
+            return str(fanyi["tran"]).strip()
+        # Single-word dictionary fallback when Youdao returns multle/ec instead of fanyi
+        multle = data.get("multle")
+        if isinstance(multle, dict):
+            words = multle.get("word") or []
+            if words and isinstance(words[0], dict):
+                trs = words[0].get("trs") or []
+                for tr_item in trs:
+                    for inner in (tr_item.get("tr") or []):
+                        vals = ((inner.get("l") or {}).get("i")) or []
+                        for v in vals:
+                            s = str(v).strip()
+                            if s:
+                                return s
+        raise TranslationError("YOUDAO_EMPTY")
+
+    async def _translate_youdao_chunk(sub: list[str]) -> list[str]:
+        """Translate a chunk of RU/ES sentences to ZH or EN via direct Youdao jsonapi_s (no proxy captcha)."""
+        le_src = "es" if sl == "es" else "ru"
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as yd:
+            # First get Chinese (preserving exact line count)
+            zh_lines: list[str] = []
+            if len(sub) > 1:
+                try:
+                    raw_zh = await _request_youdao(yd, "\n".join(sub), le_src)
+                    split_zh = [ln.strip() for ln in raw_zh.splitlines()]
+                    if len(split_zh) == len(sub) and all(bool(split_zh[p]) or not bool(sub[p]) for p in range(len(sub))):
+                        zh_lines = split_zh
+                except Exception:
+                    zh_lines = []
+            if not zh_lines:
+                sem_y = asyncio.Semaphore(4)
+
+                async def _yd_one(t: str, le_code: str) -> str:
+                    if not t:
+                        return ""
+                    async with sem_y:
+                        try:
+                            return await _request_youdao(yd, t, le_code)
+                        except Exception:
+                            return t
+
+                zh_lines = list(await asyncio.gather(*(_yd_one(t, le_src) for t in sub)))
+            if tl == "zh-CN":
+                return zh_lines
+            # For English target, translate Chinese lines -> English via Youdao le=en (newline-aligned)
+            en_lines: list[str] = []
+            if len(zh_lines) > 1:
+                try:
+                    raw_en = await _request_youdao(yd, "\n".join(zh_lines), "en")
+                    split_en = [ln.strip() for ln in raw_en.splitlines()]
+                    if len(split_en) == len(zh_lines) and all(bool(split_en[p]) or not bool(zh_lines[p]) for p in range(len(zh_lines))):
+                        en_lines = split_en
+                except Exception:
+                    en_lines = []
+            if not en_lines:
+                sem_e = asyncio.Semaphore(4)
+
+                async def _yd_en(t: str) -> str:
+                    if not t:
+                        return ""
+                    async with sem_e:
+                        try:
+                            return await _request_youdao(yd, t, "en")
+                        except Exception:
+                            return t
+
+                en_lines = list(await asyncio.gather(*(_yd_en(t) for t in zh_lines)))
+            return en_lines
+
     out: list[str] = [""] * len(cleaned)
     gtx_limited = False
     async with httpx.AsyncClient(timeout=timeout) as client:
-        # Sub-chunk to ~24 lines / ~3000 chars so long videos need far fewer HTTP calls
+        # Sub-chunk to ~12 lines / ~1000 chars so both GTX and Youdao stay well within payload limits
         idx = 0
         while idx < len(cleaned):
             chunk_indices: list[int] = []
             char_sum = 0
-            while idx < len(cleaned) and len(chunk_indices) < 24:
+            while idx < len(cleaned) and len(chunk_indices) < 12:
                 item_len = len(cleaned[idx])
-                if chunk_indices and char_sum + item_len > 3000:
+                if chunk_indices and char_sum + item_len > 1000:
                     break
                 chunk_indices.append(idx)
                 char_sum += item_len + 1
@@ -492,6 +572,17 @@ async def translate_free_gtx_batch(
                 except Exception:
                     matched = False
 
+            if not matched and gtx_limited:
+                # GTX is blocked/rate-limited -> use direct Youdao batch (zero proxy captcha)
+                try:
+                    yd_res = await _translate_youdao_chunk(sub_texts)
+                    if len(yd_res) == len(chunk_indices) and any(yd_res):
+                        for k, tr in zip(chunk_indices, yd_res):
+                            out[k] = tr
+                        matched = True
+                except Exception:
+                    matched = False
+
             if not matched:
                 sem = asyncio.Semaphore(3)
 
@@ -512,9 +603,186 @@ async def translate_free_gtx_batch(
                 await asyncio.gather(*(_one(k, cleaned[k]) for k in chunk_indices))
 
             if idx < len(cleaned):
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.15)
 
     return out
+
+
+_POS_ZH_MAP = {
+    "noun": "名词",
+    "verb": "动词",
+    "adjective": "形容词",
+    "adverb": "副词",
+    "pronoun": "代词",
+    "preposition": "介词",
+    "conjunction": "连词",
+    "interjection": "感叹词",
+    "particle": "语气词",
+    "numeral": "数词",
+}
+
+
+def _normalize_senses(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        pos_raw = str(item.get("pos") or "").strip()
+        pos_zh = _POS_ZH_MAP.get(pos_raw.lower(), pos_raw)
+        meanings = [str(m).strip() for m in (item.get("meanings") or []) if str(m).strip()]
+        if meanings:
+            out.append({"pos": pos_zh, "meanings": list(dict.fromkeys(meanings))[:5]})
+        if len(out) >= 4:
+            break
+    return out
+
+
+async def _youdao_dictionary_lookup(text: str, source_lang: str, lemma: str = "", timeout: float = 8.0) -> dict[str, Any] | None:
+    """Direct Youdao bilingual dictionary + phrase lookup (no proxy captcha, returns multi-sense ZH + EN)."""
+    le = "es" if source_lang == "es" else "ru"
+
+    def _extract_youdao_senses(payload: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+        meanings: list[str] = []
+        multle = payload.get("multle")
+        if isinstance(multle, dict):
+            for w in (multle.get("word") or []):
+                if not isinstance(w, dict):
+                    continue
+                for tr_item in (w.get("trs") or []):
+                    for inner in (tr_item.get("tr") or []):
+                        vals = ((inner.get("l") or {}).get("i")) or []
+                        for v in vals:
+                            s = str(v).replace("\n", " ").strip()
+                            if s and s not in meanings:
+                                meanings.append(s)
+        fanyi = payload.get("fanyi")
+        fanyi_tr = str(fanyi.get("tran") or "").strip() if isinstance(fanyi, dict) else ""
+        if fanyi_tr and fanyi_tr not in meanings:
+            meanings.insert(0, fanyi_tr)
+        # Also inspect web_trans for Spanish / idioms when multle is absent
+        if not meanings:
+            wt = (payload.get("web_trans") or {}).get("web-translation") or []
+            for entry in wt[:2]:
+                for t in (entry.get("trans") or [])[:3]:
+                    val = str(t.get("value") or "").strip()
+                    if val and val not in meanings:
+                        meanings.append(val)
+        zh_primary = meanings[0] if meanings else ""
+        senses = [{"pos": "释义", "meanings": meanings[:6]}] if len(meanings) > 1 else []
+        return zh_primary, senses
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as yd:
+            r1 = await yd.get(
+                "https://dict.youdao.com/jsonapi_s",
+                params={"doctype": "json", "jsonversion": "4", "le": le, "q": text},
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            r1.raise_for_status()
+            zh, senses = _extract_youdao_senses(r1.json())
+            # If inflected single word returned only 1 sense (or none), also look up its lemma for full dictionary senses
+            clean_lemma = lemma.replace("\u0301", "").strip()
+            if " " not in text.strip() and clean_lemma and clean_lemma.lower() != text.strip().lower() and not senses:
+                try:
+                    r_lem = await yd.get(
+                        "https://dict.youdao.com/jsonapi_s",
+                        params={"doctype": "json", "jsonversion": "4", "le": le, "q": clean_lemma},
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    )
+                    if r_lem.status_code == 200:
+                        l_zh, l_senses = _extract_youdao_senses(r_lem.json())
+                        if not zh and l_zh:
+                            zh = l_zh
+                        if l_senses:
+                            senses = l_senses
+                        elif l_zh and zh and l_zh != zh:
+                            senses = [{"pos": "原形", "meanings": [l_zh]}]
+                except Exception:
+                    pass
+            en = ""
+            if zh:
+                try:
+                    r_en = await yd.get(
+                        "https://dict.youdao.com/jsonapi_s",
+                        params={"doctype": "json", "jsonversion": "4", "le": "en", "q": zh},
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    )
+                    if r_en.status_code == 200:
+                        d_en = r_en.json()
+                        f_en = d_en.get("fanyi")
+                        if isinstance(f_en, dict) and f_en.get("tran"):
+                            en = str(f_en["tran"]).strip()
+                        elif isinstance(d_en.get("ce"), dict):
+                            cw = (d_en["ce"].get("word") or [{}])[0]
+                            trs = cw.get("trs") or []
+                            for tr_item in trs:
+                                for inner in (tr_item.get("tr") or []):
+                                    vals = ((inner.get("l") or {}).get("i")) or []
+                                    parts = [str(v.get("#text") if isinstance(v, dict) else v).strip() for v in vals if v]
+                                    joined = " ".join(p for p in parts if p).strip()
+                                    if joined:
+                                        en = joined
+                                        break
+                                if en:
+                                    break
+                except Exception:
+                    pass
+            if zh or en:
+                return {"zh": zh, "en": en, "senses": senses}
+    except Exception:
+        return None
+    return None
+
+
+async def _translate_dictionary_web(text: str, source_lang: str, lemma: str = "", timeout: float = 10.0) -> dict[str, Any] | None:
+    """Fast zero-key bilingual dictionary lookup: Google GTX dt=t&dt=bd -> direct Youdao multi-sense fallback."""
+    sl = "es" if source_lang == "es" else "ru"
+    url = "https://translate.googleapis.com/translate_a/single"
+
+    async def _fetch(client: httpx.AsyncClient, tl: str) -> tuple[str, list[dict[str, Any]]]:
+        params = [("client", "gtx"), ("sl", sl), ("tl", tl), ("dt", "t"), ("dt", "bd")]
+        resp = await client.post(url, params=params, data={"q": text})
+        if resp.status_code in (301, 302, 303, 307, 308, 429):
+            raise TranslationError("GTX_RATE_LIMITED")
+        resp.raise_for_status()
+        payload = resp.json()
+        segs = payload[0] if isinstance(payload, list) and payload else []
+        trans = "".join(str(seg[0]) for seg in segs if isinstance(seg, list) and seg and seg[0] is not None).strip()
+        senses: list[dict[str, Any]] = []
+        if isinstance(payload, list) and len(payload) > 1 and isinstance(payload[1], list):
+            for entry in payload[1]:
+                if not isinstance(entry, list) or len(entry) < 2:
+                    continue
+                pos_raw = str(entry[0] or "").strip()
+                pos_zh = _POS_ZH_MAP.get(pos_raw.lower(), pos_raw)
+                terms = [str(t).strip() for t in (entry[1] or []) if isinstance(t, str) and t.strip()]
+                if terms:
+                    senses.append({"pos": pos_zh, "meanings": list(dict.fromkeys(terms))[:5]})
+                if len(senses) >= 4:
+                    break
+        return trans, senses
+
+    try:
+        async with httpx.AsyncClient(timeout=min(timeout, 6.0)) as client:
+            (zh, zh_senses), (en, en_senses) = await asyncio.gather(
+                _fetch(client, "zh-CN"),
+                _fetch(client, "en"),
+            )
+        if zh or en:
+            return {"zh": zh, "en": en, "senses": zh_senses or en_senses}
+    except Exception:
+        pass
+
+    yd_res = await _youdao_dictionary_lookup(text, source_lang, lemma=lemma, timeout=timeout)
+    if yd_res:
+        return yd_res
+
+    pair = await _translate_single_web_pair(text, source_lang)
+    if pair:
+        return {"zh": pair[0], "en": pair[1], "senses": []}
+    return None
 
 
 async def _translate_single_web_pair(text: str, source_lang: str) -> tuple[str, str] | None:
@@ -581,6 +849,8 @@ async def translate_video_sentences(
     if has_provider and provider:
         concurrency = max(1, min(8, int(provider.get("max_concurrency") or 3)))
         resolved_pid = None if provider["id"] == "env" else provider["id"]
+        ai_done_ids: set[int] = set()
+        consecutive_failed_batches = 0
 
         async def _one(idx: int, s: dict):
             return await translate_text(
@@ -594,15 +864,19 @@ async def translate_video_sentences(
                 provider_id=resolved_pid,
                 use_cache=True,
                 allow_mock=False,
+                allow_web_fallback=False,
             )
 
         for start in range(0, len(pending), concurrency):
             batch = pending[start : start + concurrency]
             results = await asyncio.gather(*(_one(i, s) for i, s in batch), return_exceptions=True)
+            batch_ok = 0
             with get_conn() as conn:
                 for (_, s), res in zip(batch, results):
                     if isinstance(res, Exception) or not (res.get("zh") and res.get("en")):
                         continue
+                    batch_ok += 1
+                    ai_done_ids.add(s["id"])
                     if res.get("cache_hit"):
                         cache_hits += 1
                     else:
@@ -618,15 +892,24 @@ async def translate_video_sentences(
                         (force, res["zh"], res["zh"], force, res["en"], res["en"], s["id"], video_id),
                     )
                     items.append({"sentence_id": s["id"], **res})
+            if batch_ok == 0:
+                consecutive_failed_batches += 1
+                if consecutive_failed_batches >= 2:
+                    break
+            else:
+                consecutive_failed_batches = 0
             if progress_cb:
                 progress_cb("translating_en", min(len(pending), start + len(batch)), len(pending))
-        return {
-            "translated": len(items),
-            "cache_hits": cache_hits,
-            "total_tokens": total_tokens,
-            "items": items,
-            "engine": f"ai:{provider['name']}",
-        }
+
+        pending = [(idx, s) for idx, s in pending if s["id"] not in ai_done_ids]
+        if not pending:
+            return {
+                "translated": len(items),
+                "cache_hits": cache_hits,
+                "total_tokens": total_tokens,
+                "items": items,
+                "engine": f"ai:{provider['name']}",
+            }
 
     # Zero-key Tier 2: Check persistent cache first per sentence, then translate remaining in batches via GTX
     remaining_zh: list[dict[str, Any]] = []
@@ -807,7 +1090,9 @@ async def translate_text(
     allow_mock: bool = True,
     allow_web_fallback: bool = False,
 ) -> dict[str, Any]:
-    clean_text = text.strip()
+    clean_text = text.replace("\u0301", "").strip()
+    sentence_text = sentence_text.replace("\u0301", "")
+    lemma = lemma.replace("\u0301", "")
     if not clean_text:
         raise TranslationError("待翻译文本为空")
 
@@ -858,32 +1143,82 @@ async def translate_text(
         write_model = model_key
 
         if has_real_provider and provider:
-            sys_p, usr_p = _build_prompt(
-                text=clean_text,
-                source_lang=source_lang,
-                translation_type=translation_type,
-                mode=mode,
-                context_before=context_before,
-                context_after=context_after,
-                sentence_text=sentence_text,
-                custom_system=provider.get("system_prompt", ""),
-            )
-            parsed, usage = await _call_openai_compatible(provider, system_prompt=sys_p, user_prompt=usr_p)
-            result = {
-                "zh": str(parsed.get("zh", "")),
-                "en": str(parsed.get("en", "")),
-                "literal_zh": str(parsed.get("literal_zh", "")),
-                "context_note": str(parsed.get("context_note", "")),
-                "collocations": parsed.get("collocations") if isinstance(parsed.get("collocations"), list) else [],
-                "register": str(parsed.get("register", "neutral")),
-                "source": f"ai:{provider['name']}",
-                "source_lang": source_lang,
-                "is_mock": False,
-                "cache_hit": False,
-                "provider": prov_key,
-                "model": model_key,
-                "token_usage": usage,
-            }
+            try:
+                sys_p, usr_p = _build_prompt(
+                    text=clean_text,
+                    source_lang=source_lang,
+                    translation_type=translation_type,
+                    mode=mode,
+                    context_before=context_before,
+                    context_after=context_after,
+                    sentence_text=sentence_text,
+                    custom_system=provider.get("system_prompt", ""),
+                )
+                parsed, usage = await _call_openai_compatible(provider, system_prompt=sys_p, user_prompt=usr_p)
+                result = {
+                    "zh": str(parsed.get("zh", "")),
+                    "en": str(parsed.get("en", "")),
+                    "literal_zh": str(parsed.get("literal_zh", "")),
+                    "context_note": str(parsed.get("context_note", "")),
+                    "senses": _normalize_senses(parsed.get("senses")),
+                    "collocations": parsed.get("collocations") if isinstance(parsed.get("collocations"), list) else [],
+                    "register": str(parsed.get("register", "neutral")),
+                    "source": f"ai:{provider['name']}",
+                    "source_lang": source_lang,
+                    "is_mock": False,
+                    "cache_hit": False,
+                    "provider": prov_key,
+                    "model": model_key,
+                    "token_usage": usage,
+                }
+            except Exception:
+                if not (allow_web_fallback or translation_type in ("word", "phrase")) or translation_type == "deep_explain":
+                    raise
+                # Graceful fallback to cached/live builtin dictionary when AI provider hits 429/timeout
+                gtx_key = make_cache_key(
+                    source_lang=source_lang,
+                    source_text=clean_text,
+                    lemma=lemma,
+                    context_hash="",
+                    target_lang="zh+en",
+                    provider_id="builtin_gtx",
+                    model="gtx-v2",
+                    prompt_version=PROMPT_VERSION + "-gtx2",
+                    translation_type=translation_type,
+                    mode=mode,
+                )
+                cached_gtx = _read_cache(gtx_key) if use_cache else None
+                if cached_gtx:
+                    return cached_gtx
+                web_dict = await _translate_dictionary_web(clean_text, source_lang, lemma=lemma)
+                if web_dict and (web_dict.get("zh") or web_dict.get("en")):
+                    result = {
+                        "zh": web_dict["zh"],
+                        "en": web_dict["en"],
+                        "literal_zh": web_dict["zh"] if mode in ("literal", "word_order") else "",
+                        "context_note": "",
+                        "senses": _normalize_senses(web_dict.get("senses")),
+                        "collocations": [],
+                        "register": "neutral",
+                        "source": "builtin_web_translate",
+                        "source_lang": source_lang,
+                        "is_mock": False,
+                        "cache_hit": False,
+                        "provider": "builtin_gtx",
+                        "model": "gtx-v2",
+                        "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                    }
+                    write_key, write_prov, write_model = gtx_key, "builtin_gtx", "gtx-v2"
+                else:
+                    offline = _offline_lookup(
+                        text=clean_text,
+                        source_lang=source_lang,
+                        translation_type=translation_type,
+                        mode=mode,
+                        sentence_text=sentence_text,
+                    )
+                    offline.setdefault("senses", [])
+                    return offline
         else:
             result = _offline_lookup(
                 text=clean_text,
@@ -892,15 +1227,16 @@ async def translate_text(
                 mode=mode,
                 sentence_text=sentence_text,
             )
-            if result.get("is_mock") and allow_web_fallback and translation_type != "deep_explain":
-                web_res = await _translate_single_web_pair(clean_text, source_lang)
-                if web_res:
-                    zh_val, en_val = web_res
+            result.setdefault("senses", [])
+            if (result.get("is_mock") or (translation_type in ("word", "phrase") and not result.get("senses"))) and allow_web_fallback and translation_type != "deep_explain":
+                web_dict = await _translate_dictionary_web(clean_text, source_lang, lemma=lemma)
+                if web_dict and (web_dict.get("zh") or web_dict.get("en")):
                     result = {
-                        "zh": zh_val,
-                        "en": en_val,
-                        "literal_zh": zh_val if mode in ("literal", "word_order") else "",
-                        "context_note": "已由免费双语翻译服务补全并本地缓存",
+                        "zh": web_dict["zh"] or result.get("zh", ""),
+                        "en": web_dict["en"] or result.get("en", ""),
+                        "literal_zh": (web_dict["zh"] or result.get("zh", "")) if mode in ("literal", "word_order") else "",
+                        "context_note": "",
+                        "senses": _normalize_senses(web_dict.get("senses")),
                         "collocations": [],
                         "register": "neutral",
                         "source": "builtin_web_translate",
@@ -908,10 +1244,10 @@ async def translate_text(
                         "is_mock": False,
                         "cache_hit": False,
                         "provider": "builtin_gtx",
-                        "model": "gtx-v1",
+                        "model": "gtx-v2",
                         "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
                     }
-                else:
+                elif result.get("is_mock"):
                     # Do not cache transient network misses under builtin_gtx
                     return result
 

@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from app.db import get_conn, init_db, utc_now
+from app.services import translation
+from app.services.russian_nlp import analyze_word
+
+
+@pytest.fixture()
+def temp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_file = tmp_path / "test_mini_dict.db"
+    monkeypatch.setenv("SLUSHAY_DB_PATH", str(db_file))
+    init_db(db_file)
+    return db_file
+
+
+def test_word_and_phrase_lookup_fallback_on_ai_429(temp_db: Path, monkeypatch: pytest.MonkeyPatch):
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO ai_providers (name, base_url, api_key, model, is_default, created_at)
+               VALUES ('MockAI', 'https://api.example.com/v1', 'fake-key', 'fake-model', 1, ?)""",
+            (now,),
+        )
+
+    async def fail_ai(*args, **kwargs):
+        raise translation.TranslationError("模型服务已限流，请检查额度或稍后重试。")
+
+    async def fake_web(text: str, source_lang: str, lemma: str = "", timeout: float = 10.0):
+        assert "\u0301" not in text
+        return {
+            "zh": "谢天谢地",
+            "en": "Thank goodness",
+            "senses": [{"pos": "感叹词", "meanings": ["谢天谢地", "托福", "幸好"]}],
+        }
+
+    monkeypatch.setattr(translation, "_call_openai_compatible", fail_ai)
+    monkeypatch.setattr(translation, "_translate_dictionary_web", fake_web)
+
+    res = asyncio.run(
+        translation.translate_text(
+            text="Сла\u0301ва бо\u0301гу",
+            source_lang="ru",
+            translation_type="phrase",
+            allow_web_fallback=True,
+        )
+    )
+    assert res["zh"] == "谢天谢地"
+    assert res["en"] == "Thank goodness"
+    assert res["senses"][0]["pos"] == "感叹词"
+    assert res["source"] == "builtin_web_translate"
+    assert res["is_mock"] is False
+
+
+def test_batch_video_translation_falls_back_to_gtx_after_ai_429(temp_db: Path, monkeypatch: pytest.MonkeyPatch):
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO ai_providers (name, base_url, api_key, model, max_concurrency, is_default, created_at)
+               VALUES ('MockAI', 'https://api.example.com/v1', 'fake-key', 'fake-model', 2, 1, ?)""",
+            (now,),
+        )
+        vid = conn.execute(
+            """INSERT INTO videos (youtube_id, url, title, language_code, created_at, updated_at)
+               VALUES ('vid12345678', 'https://www.youtube.com/watch?v=vid12345678', 'Test', 'ru', ?, ?)""",
+            (now, now),
+        ).lastrowid
+        for i in range(6):
+            conn.execute(
+                """INSERT INTO sentences (video_id, seq_index, start_ms, end_ms, text_ru, original_text_ru, original_start_ms, original_end_ms)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (vid, i, i * 2000, i * 2000 + 1800, f"Предложение номер {i}.", f"Предложение номер {i}.", i * 2000, i * 2000 + 1800),
+            )
+
+    calls = {"n": 0}
+
+    async def flaky_ai(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return {"zh": f"AI中文{calls['n']}", "en": f"AI EN {calls['n']}"}, {"total_tokens": 10}
+        raise translation.TranslationError("429 rate limited")
+
+    async def fake_gtx(texts: list[str], source_lang: str, target_lang: str, timeout: float = 15.0):
+        prefix = "免费中:" if target_lang.startswith("zh") else "FreeEN:"
+        return [prefix + t for t in texts]
+
+    monkeypatch.setattr(translation, "_call_openai_compatible", flaky_ai)
+    monkeypatch.setattr(translation, "translate_free_gtx_batch", fake_gtx)
+
+    asyncio.run(translation.translate_video_sentences(video_id=vid))
+
+    with get_conn() as conn:
+        rows = conn.execute("SELECT text_zh, text_en FROM sentences WHERE video_id=? ORDER BY seq_index", (vid,)).fetchall()
+    assert len(rows) == 6
+    assert all(r["text_zh"] and r["text_en"] for r in rows), [dict(r) for r in rows]
+
+
+def test_mini_dictionary_paradigm_table_for_noun_and_verb():
+    noun = analyze_word("компанию", "добро пожаловать в нашу дружную компанию!")
+    pt = noun["paradigm_table"]
+    assert len(pt) == 6
+    assert pt[0]["label"] == "主格 И."
+    assert pt[0]["sg"] and pt[0]["pl"]
+
+    verb = analyze_word("видеть", "я снова рада вас видеть!")
+    vpt = verb["paradigm_table"]
+    labels = [r["label"] for r in vpt]
+    assert "я" in labels and "мы" in labels and "过去时" in labels

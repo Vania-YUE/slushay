@@ -644,7 +644,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   // Word click & phrase selection lookup
   const openLookup = useCallback(
     async (mode: 'word' | 'phrase', text: string, sentence: SentenceItem, silentPlay = false) => {
-      const trimmed = text.trim();
+      const trimmed = text.replace(/\u0301/g, '').trim();
       if (!trimmed) return;
 
       dismissHover();

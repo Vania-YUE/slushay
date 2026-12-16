@@ -222,6 +222,7 @@ export interface MorphAnalysisResponse {
   stress_detail?: StressDetail | null;
   external_stress_links?: DictionaryLink[];
   paradigm: { form: string; label: string; raw_tag: string }[];
+  paradigm_table?: Array<{ label: string; sg?: string; pl?: string; form?: string }>;
   grammar_features?: {
     mood?: string;
     tense?: string;
@@ -244,6 +245,7 @@ export interface TranslationResponse {
   en: string;
   literal_zh: string;
   context_note: string;
+  senses?: Array<{ pos: string; meanings: string[] }>;
   collocations: string[];
   register: string;
   source: string;

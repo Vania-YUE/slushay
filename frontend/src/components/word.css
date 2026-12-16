@@ -142,6 +142,89 @@
   color: var(--text-primary);
   font-size: 13px;
 }
+.study-senses {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+.study-sense-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+.study-sense-pos {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  color: var(--accent);
+}
+.study-paradigm-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 8px 11px;
+  display: grid;
+  gap: 6px;
+}
+.study-paradigm-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--accent);
+}
+.study-paradigm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.study-paradigm-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 6px 4px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.study-paradigm-table td {
+  padding: 3px 6px 3px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 55%, transparent);
+  color: var(--text-primary);
+}
+.study-paradigm-table td:first-child {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.study-paradigm-table tr:last-child td {
+  border-bottom: 0;
+}
+.study-paradigm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+}
+.study-paradigm-cell {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 55%, transparent);
+  font-size: 12.5px;
+}
+.study-paradigm-cell span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.study-stress-details summary {
+  font-size: 12px;
+}
 @media (pointer: coarse) {
   .study-word-actions button, .study-word-actions a { min-height: 40px; }
 }

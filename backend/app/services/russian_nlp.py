@@ -362,6 +362,87 @@ def _build_paradigm(parse_obj: Any, limit: int = 24) -> list[dict[str, str]]:
     return forms
 
 
+def _build_paradigm_table(parse_obj: Any, resolver: RussianStressResolver | None = None) -> list[dict[str, str]]:
+    """Build a compact, scannable mini-dictionary declension/conjugation table (<= 8 rows)."""
+    pos = getattr(parse_obj.tag, "POS", "") or ""
+    lemma = getattr(parse_obj, "normal_form", "") or ""
+    res = resolver or RussianStressResolver()
+
+    def _fmt(form: str) -> str:
+        if not form:
+            return ""
+        r = res.resolve_word(form, lemma=lemma)
+        return r["stressedForm"] if r.get("confidence") == "VERIFIED" and r.get("stressedForm") else form
+
+    def _inflect(tags: set[str]) -> str:
+        try:
+            inf = parse_obj.inflect(tags)
+            return _fmt(inf.word) if inf else ""
+        except Exception:
+            return ""
+
+    if pos == "NOUN":
+        cases = [
+            ("主格 И.", "nomn"),
+            ("属格 Р.", "gent"),
+            ("与格 Д.", "datv"),
+            ("宾格 В.", "accs"),
+            ("工具格 Т.", "ablt"),
+            ("前置格 П.", "loct"),
+        ]
+        rows = []
+        for label, ctag in cases:
+            sg = _inflect({ctag, "sing"})
+            pl = _inflect({ctag, "plur"})
+            if sg or pl:
+                rows.append({"label": label, "sg": sg, "pl": pl})
+        return rows
+
+    if pos in ("VERB", "INFN"):
+        tense_tag = "futr" if getattr(parse_obj.tag, "aspect", "") == "perf" else "pres"
+        rows = []
+        for label, tags in [
+            ("я", {tense_tag, "1per", "sing"}),
+            ("ты", {tense_tag, "2per", "sing"}),
+            ("он/она", {tense_tag, "3per", "sing"}),
+            ("мы", {tense_tag, "1per", "plur"}),
+            ("вы", {tense_tag, "2per", "plur"}),
+            ("они", {tense_tag, "3per", "plur"}),
+        ]:
+            f = _inflect(tags)
+            if f:
+                rows.append({"label": label, "form": f})
+        past_forms = [
+            _inflect({"past", "masc"}),
+            _inflect({"past", "femn"}),
+            _inflect({"past", "plur"}),
+        ]
+        past_str = " / ".join(x for x in past_forms if x)
+        if past_str:
+            rows.append({"label": "过去时", "form": past_str})
+        imp_sg = _inflect({"impr", "sing"})
+        imp_pl = _inflect({"impr", "plur"})
+        imp_str = " / ".join(x for x in (imp_sg, imp_pl) if x)
+        if imp_str:
+            rows.append({"label": "命令式", "form": imp_str})
+        return rows
+
+    if pos == "ADJF":
+        rows = []
+        for label, tags in [
+            ("阳性", {"nomn", "masc", "sing"}),
+            ("阴性", {"nomn", "femn", "sing"}),
+            ("中性", {"nomn", "neut", "sing"}),
+            ("复数", {"nomn", "plur"}),
+        ]:
+            f = _inflect(tags)
+            if f:
+                rows.append({"label": label, "form": f})
+        return rows
+
+    return []
+
+
 def analyze_word(
     word: str, sentence: str = "", include_paradigm: bool = True, *, resolver=None
 ) -> dict[str, Any]:
@@ -438,6 +519,7 @@ def analyze_word(
         disambiguation_note = "存在多个可能词形/词元候选，当前仅凭单词无法完全确定，请结合语境或使用 AI 深度解析。"
 
     paradigm = _build_paradigm(parse_map[selected_idx]) if include_paradigm else []
+    paradigm_table = _build_paradigm_table(parse_map[selected_idx], resolver) if include_paradigm else []
 
     return {
         "surface": word,
@@ -452,4 +534,5 @@ def analyze_word(
         "stressed_form": stressed_override,
         "stress_confidence": stress_confidence,
         "paradigm": paradigm,
+        "paradigm_table": paradigm_table,
     }
