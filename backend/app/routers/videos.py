@@ -214,7 +214,14 @@ def get_video(video_id: int):
                    t.start_char, t.end_char, t.is_punctuation, t.lemma_id,
                    t.start_ms, t.end_ms, t.timing_source, t.confidence,
                    l.lemma, l.mastery_status, l.gloss_zh, l.gloss_en,
-                   wf.stressed_form, wf.stress_confidence, wf.is_ambiguous
+                   COALESCE(NULLIF(t.stressed_surface, ''), wf.stressed_form, '') AS stressed_form,
+                   COALESCE(NULLIF(t.stress_confidence, ''), wf.stress_confidence, 'unknown') AS stress_confidence,
+                   COALESCE(NULLIF(t.stress_source, ''), wf.stress_source, '') AS stress_source,
+                   COALESCE(NULLIF(t.stress_source_ref, ''), wf.stress_source_ref, '') AS stress_source_ref,
+                   COALESCE(NULLIF(t.stress_positions_json, '[]'), wf.stress_positions_json, '[]') AS stress_positions_json,
+                   COALESCE(NULLIF(t.stress_alternatives_json, '[]'), wf.stress_alternatives_json, '[]') AS stress_alternatives_json,
+                   COALESCE(NULLIF(t.stress_conflict, ''), wf.stress_conflict, '') AS stress_conflict,
+                   wf.is_ambiguous
             FROM token_occurrences t
             LEFT JOIN lemmas l ON l.id = t.lemma_id
             LEFT JOIN word_forms wf ON wf.id = t.word_form_id
@@ -227,6 +234,12 @@ def get_video(video_id: int):
     tokens_by_sentence: dict[int, list[dict]] = {}
     for tr in token_rows:
         d = dict(tr)
+        d["stress_positions"] = json.loads(d.pop("stress_positions_json", "[]") or "[]")
+        d["stress_alternatives"] = json.loads(d.pop("stress_alternatives_json", "[]") or "[]")
+        conf = (d.get("stress_confidence") or "unknown").lower()
+        d["stress_confidence"] = conf
+        if conf == "ambiguous":
+            d["is_ambiguous"] = 1
         tokens_by_sentence.setdefault(d["sentence_id"], []).append(d)
 
     sentence_list = []

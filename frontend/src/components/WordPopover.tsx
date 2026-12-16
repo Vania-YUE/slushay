@@ -4,15 +4,20 @@ import {
   AlertTriangle,
   BookmarkPlus, Check, Volume2, Square,
   Columns2,
+  Edit3,
   ExternalLink,
   Play,
+  RotateCw,
+  ShieldCheck,
   Sparkles,
   X,
 } from 'lucide-react';
+import { api } from '../api/client';
 import type {
   LearningLanguage, CompareTranslationItem,
   MasteryStatus,
   MorphAnalysisResponse,
+  StressDetail,
   TranslationResponse,
 } from '../types';
 
@@ -33,6 +38,7 @@ interface WordInspectorProps {
   onReplaySentence: () => void;
   onSaveToCorpus: () => void;
   onUpdateMastery: (status: MasteryStatus) => void;
+  onStressUpdated?: (detail: StressDetail) => void;
   savedNotice?: string;
   onClose?: () => void;
 }
@@ -62,10 +68,17 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
   onReplaySentence,
   onSaveToCorpus,
   onUpdateMastery,
+  onStressUpdated,
   savedNotice,
   onClose,
 }) => {
   const [showParadigm, setShowParadigm] = useState(false);
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [overrideInput, setOverrideInput] = useState('');
+  const [overrideNote, setOverrideNote] = useState('');
+  const [stressBusy, setStressBusy] = useState(false);
+  const [localStress, setLocalStress] = useState<StressDetail | null>(null);
+  const [stressFeedback, setStressFeedback] = useState('');
 
   const primary = analysis?.primary;
   const currentStatus: MasteryStatus = analysis?.db_lemma?.mastery_status || 'New';
@@ -78,6 +91,11 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
   const frame = useRef<HTMLElement>(null);
 
   useEffect(() => {
+    setLocalStress(null);
+    setOverrideOpen(false);
+    setOverrideInput('');
+    setOverrideNote('');
+    setStressFeedback('');
     const pane = frame.current?.parentElement;
     if (pane && pane.scrollHeight > pane.clientHeight) pane.scrollTop = 0;
     return () => {
@@ -155,12 +173,59 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
   const online = valid && valid.source !== 'offline_glossary';
   const comparisons = compareItems?.filter(item => !item.is_mock && item.source !== 'offline_glossary');
   const apiError = '翻译请求失败，请检查网络与设置中的模型配置，再重试。';
+  const stressDetail = localStress || analysis?.stress_detail || null;
+  const stressConf = (stressDetail?.confidence || analysis?.stress_confidence || 'UNKNOWN').toUpperCase();
+  const stressBadgeLabel =
+    stressConf === 'VERIFIED' || stressConf === 'HIGH'
+      ? '已词典核实'
+      : stressConf === 'MULTIPLE_ACCEPTED'
+        ? '多规范变体'
+        : stressConf === 'AMBIGUOUS'
+          ? '语境歧义（未强标）'
+          : stressConf === 'PREDICTED'
+            ? '仅模型推测（未强标）'
+            : '词典未收录';
+  const displayHeadWord =
+    lang === 'ru' && (stressConf === 'VERIFIED' || stressConf === 'HIGH')
+      ? (stressDetail?.stressedForm || analysis?.stressed_form || text)
+      : text;
+
+  const submitStressAction = async (action: 'override' | 'reverify' | 'clear') => {
+    if (stressBusy) return;
+    setStressBusy(true);
+    setStressFeedback('');
+    setError('');
+    try {
+      const updated = await api.overrideStress({
+        surface: analysis?.surface || text,
+        lemma: primary?.lemma || stressDetail?.lemma || '',
+        sentence: sentenceText,
+        stressed_form: action === 'override' ? overrideInput.trim() : '',
+        note: action === 'override' ? overrideNote.trim() : '',
+        action,
+      });
+      setLocalStress(updated);
+      setOverrideOpen(false);
+      setStressFeedback(
+        action === 'override'
+          ? '已保存人工重音纠正'
+          : action === 'clear'
+            ? '已恢复词典默认核验'
+            : '已完成单词重新核验',
+      );
+      onStressUpdated?.(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '重音核验操作失败');
+    } finally {
+      setStressBusy(false);
+    }
+  };
 
   return (
     <section ref={frame} className="study-word" aria-label="词汇解析">
       <div className="study-word-head">
         <div className="study-word-title">
-          <strong className="ru-text" lang={lang}>{analysis?.stressed_form || text}</strong>
+          <strong className="ru-text" lang={lang}>{displayHeadWord}</strong>
           {primary && primary.lemma !== text.toLowerCase() && (
             <span>原形 <b lang={lang}>{primary.stressed_lemma || primary.lemma}</b></span>
           )}
@@ -209,6 +274,121 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
         </div>
       )}
       {!analysis?.is_ambiguous && analysis?.disambiguation_note && <p>{analysis.disambiguation_note}</p>}
+
+      {lang === 'ru' && mode === 'word' && analysis && (
+        <div className="study-stress-card" aria-label="俄语专业重音核验">
+          <div className="study-stress-head">
+            <span
+              className={
+                'study-stress-badge ' +
+                (stressConf === 'VERIFIED' || stressConf === 'HIGH'
+                  ? 'is-verified'
+                  : stressConf === 'AMBIGUOUS' || stressConf === 'MULTIPLE_ACCEPTED'
+                    ? 'is-ambiguous'
+                    : '')
+              }
+            >
+              <ShieldCheck size={12} />
+              {stressBadgeLabel}
+            </span>
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              原形词形：{analysis.surface}
+            </span>
+          </div>
+          <div className="study-stress-meta">
+            <span>
+              来源：
+              {stressDetail?.source === 'manual'
+                ? '人工纠正（本地覆盖）'
+                : stressDetail?.source || '未匹配权威词典'}
+            </span>
+            {stressDetail?.sourceReference && <span>记录：{stressDetail.sourceReference}</span>}
+          </div>
+          {stressDetail?.conflict && (
+            <div className="text-[11.5px] text-amber-400">词典冲突：{stressDetail.conflict}</div>
+          )}
+          {stressDetail?.alternatives && stressDetail.alternatives.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {stressConf === 'MULTIPLE_ACCEPTED' ? '规范允许的重音变体：' : '词典候选重音（需结合语境确认）：'}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {stressDetail.alternatives.slice(0, 6).map((alt, i) => (
+                  <span
+                    key={i}
+                    className="px-2 py-0.5 rounded border text-xs ru-text"
+                    style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    {alt.stressedForm}
+                    {alt.gramTag ? ` (${alt.gramTag})` : ''}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="study-word-actions">
+            <button
+              type="button"
+              disabled={stressBusy}
+              onClick={() => {
+                setOverrideOpen((v) => !v);
+                setOverrideInput(stressDetail?.stressedForm || analysis.surface);
+              }}
+            >
+              <Edit3 size={12} /> 人工纠正
+            </button>
+            <button type="button" disabled={stressBusy} onClick={() => void submitStressAction('reverify')}>
+              <RotateCw size={12} /> 重新核验单词
+            </button>
+            {(stressDetail?.source === 'manual' || stressDetail?.source?.includes('人工')) && (
+              <button type="button" disabled={stressBusy} onClick={() => void submitStressAction('clear')}>
+                恢复词典值
+              </button>
+            )}
+          </div>
+          {overrideOpen && (
+            <form
+              className="study-stress-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (overrideInput.trim()) void submitStressAction('override');
+              }}
+            >
+              <input
+                aria-label="带重音词形"
+                placeholder="输入带重音词形（可用 ' 或 ́，如 челове'ком）"
+                value={overrideInput}
+                onChange={(e) => setOverrideInput(e.target.value)}
+              />
+              <input
+                aria-label="纠正说明"
+                placeholder="备注（可选）"
+                value={overrideNote}
+                onChange={(e) => setOverrideNote(e.target.value)}
+              />
+              <button
+                type="submit"
+                disabled={stressBusy || !overrideInput.trim()}
+                className="px-2.5 py-1 rounded text-white"
+                style={{ backgroundColor: 'var(--accent)' }}
+              >
+                保存纠正
+              </button>
+            </form>
+          )}
+          {stressFeedback && <div className="text-[11px]" style={{ color: 'var(--accent)' }}>{stressFeedback}</div>}
+          {analysis.external_stress_links && analysis.external_stress_links.length > 0 && (
+            <nav className="study-word-actions" aria-label="权威重音核对词典">
+              {analysis.external_stress_links.filter((d) => /^https?:\/\//i.test(d.url)).map((d) => (
+                <a key={d.id} href={d.url} target="_blank" rel="noreferrer">
+                  {d.name}
+                  <ExternalLink size={11} />
+                </a>
+              ))}
+            </nav>
+          )}
+        </div>
+      )}
 
       {mode === 'word' && analysis?.db_lemma && (
         <div className="study-word-actions" role="group" aria-label="掌握程度">

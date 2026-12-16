@@ -55,6 +55,23 @@ class PipelineRunRequest(BaseModel):
     force: bool = False
 
 
+class SemanticResegmentRequest(BaseModel):
+    use_ai: bool = False
+    retranslate: bool = False
+    min_sec: float = Field(default=3.0, ge=1.0, le=15.0)
+    max_sec: float = Field(default=15.0, ge=5.0, le=30.0)
+    hard_max_sec: float = Field(default=25.0, ge=10.0, le=60.0)
+
+
+class StressOverrideRequest(BaseModel):
+    surface: str
+    lemma: str = ""
+    sentence: str = ""
+    stressed_form: str = ""
+    note: str = ""
+    action: Literal["override", "reverify", "clear"] = "override"
+
+
 class MorphAnalyzeRequest(BaseModel):
     word: str
     sentence: str = ""

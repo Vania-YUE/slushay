@@ -49,6 +49,82 @@ export interface VideoItem {
   updated_at: string;
 }
 
+export type StressConfidence = 'VERIFIED' | 'MULTIPLE_ACCEPTED' | 'AMBIGUOUS' | 'PREDICTED' | 'UNKNOWN';
+
+export interface StressAlternative {
+  stressedForm: string;
+  lemma?: string;
+  pos?: string;
+  gramTag?: string;
+  source?: string;
+  sourceReference?: string;
+}
+
+export interface StressDetail {
+  surface: string;
+  lemma: string;
+  stressedForm: string;
+  stressPositions: number[];
+  source: string;
+  sourceReference: string;
+  confidence: StressConfidence | string;
+  ambiguous: boolean;
+  alternatives: StressAlternative[];
+  conflict?: string | null;
+  yoRestored?: boolean;
+}
+
+export interface UpgradeSampleDiff {
+  before: string[];
+  after: string;
+  start_ms: number;
+  end_ms: number;
+}
+
+export interface UpgradePreviewResponse {
+  video_id: number;
+  raw_cues: number;
+  current_sentences: number;
+  new_sentences: number;
+  merged_count: number;
+  split_count: number;
+  verified_stress_count: number;
+  multiple_accepted_count: number;
+  ambiguous_stress_count: number;
+  unknown_stress_count: number;
+  integrity_ok: boolean;
+  integrity_issues: string[];
+  sample_diffs: UpgradeSampleDiff[];
+}
+
+export interface SemanticResegmentResponse {
+  ok: boolean;
+  raw_cues: number;
+  before_sentences: number;
+  after_sentences: number;
+  merged_count: number;
+  split_count: number;
+  token_preservation_rate: number;
+  word_timing_preservation_rate: number;
+  retranslated_count: number;
+  integrity: {
+    ok: boolean;
+    issues: string[];
+    warnings?: string[];
+  };
+}
+
+export interface ReverifyStressResponse {
+  video_id: number;
+  total_words: number;
+  unique_forms: number;
+  verified: number;
+  multiple_accepted: number;
+  ambiguous: number;
+  unknown: number;
+  elapsed_ms: number;
+}
+
 export interface TokenOccurrence {
   id: number;
   sentence_id: number;
@@ -65,6 +141,11 @@ export interface TokenOccurrence {
   gloss_en: string | null;
   stressed_form: string | null;
   stress_confidence: string | null;
+  stress_source?: string | null;
+  stress_source_ref?: string | null;
+  stress_positions?: number[];
+  stress_alternatives?: StressAlternative[];
+  stress_conflict?: string | null;
   is_ambiguous: number | null;
   start_ms?: number | null;
   end_ms?: number | null;
@@ -138,6 +219,8 @@ export interface MorphAnalysisResponse {
   disambiguation_note: string;
   stressed_form: string;
   stress_confidence: string;
+  stress_detail?: StressDetail | null;
+  external_stress_links?: DictionaryLink[];
   paradigm: { form: string; label: string; raw_tag: string }[];
   grammar_features?: {
     mood?: string;

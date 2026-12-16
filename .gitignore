@@ -12,6 +12,7 @@ data/*.sqlite
 data/*.sqlite3
 data/backups/
 data/tmp_audio/
+data/lexicon_raw/
 .codegraph/
 _refs/
 .DS_Store

@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import json
 from collections import Counter
+
 from fastapi import APIRouter, HTTPException
 
-from app.db import get_conn
+from app.db import get_conn, utc_now
 from app.languages.registry import get_adapter, list_languages
-from app.schemas import MorphAnalyzeRequest
+from app.schemas import MorphAnalyzeRequest, StressOverrideRequest
 from app.services.dictionaries import build_dictionary_links
+from app.services.russian_stress import (
+    ACUTE,
+    RussianStressResolver,
+    digest,
+    plain,
+    positions,
+    refresh_tokens,
+)
 
 router = APIRouter(prefix="/api", tags=["nlp"])
 
@@ -19,11 +29,17 @@ def get_languages():
 @router.post("/nlp/analyze")
 def analyze_word_endpoint(payload: MorphAnalyzeRequest):
     adapter = get_adapter(payload.language_code)
-    result = adapter.analyze_word(
-        payload.word,
-        payload.sentence,
-        payload.include_paradigm,
-    )
+    with get_conn() as conn:
+        result = adapter.analyze_word(
+            payload.word,
+            payload.sentence,
+            payload.include_paradigm,
+            **(
+                {"resolver": RussianStressResolver(conn)}
+                if payload.language_code == "ru"
+                else {}
+            ),
+        )
     primary = result.get("primary")
     lemma_str = primary["lemma"] if primary else adapter.normalize(payload.word)
 
@@ -202,3 +218,49 @@ def extract_video_expressions(video_id: int):
             )
 
     return {"video_id": video_id, "language_code": v_lang, "count": len(items), "expressions": items}
+
+
+@router.post("/nlp/stress/override")
+def stress_override(payload: StressOverrideRequest):
+    word = plain(payload.surface)
+    lemma = plain(payload.lemma)
+    ctx = digest(payload.sentence)
+    if not word:
+        raise HTTPException(422, "请输入词形")
+    with get_conn() as conn:
+        if payload.action == "override":
+            form = payload.stressed_form.lower()
+            if (
+                plain(form).replace("ё", "е") != word.replace("ё", "е")
+                or len(positions(form)) != 1
+                or form.count(ACUTE) + form.count("ё") != 1
+            ):
+                raise HTTPException(422, "请保留原词并标注一个重读元音")
+            now = utc_now()
+            conn.execute(
+                """INSERT INTO stress_overrides
+                (normalized_surface,lemma,context_hash,stressed_form,stress_positions_json,note,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(normalized_surface,lemma,context_hash)
+                DO UPDATE SET stressed_form=excluded.stressed_form, stress_positions_json=excluded.stress_positions_json,
+                note=excluded.note,updated_at=excluded.updated_at""",
+                (
+                    word,
+                    lemma,
+                    ctx,
+                    form,
+                    json.dumps(positions(form)),
+                    payload.note,
+                    now,
+                    now,
+                ),
+            )
+        elif payload.action == "clear":
+            conn.execute(
+                "DELETE FROM stress_overrides WHERE normalized_surface=? AND lemma=? AND context_hash=?",
+                (word, lemma, ctx),
+            )
+        conn.execute("DELETE FROM stress_cache WHERE surface=?", (word,))
+        refresh_tokens(conn, word=word)
+        return RussianStressResolver(conn).resolve_word(
+            payload.surface, payload.sentence, lemma
+        )

@@ -6,6 +6,8 @@ from typing import Any
 
 import pymorphy3
 
+from .russian_stress import RussianStressResolver, links
+
 # Preserve Cyrillic + combining acute accent (\u0301) + hyphenated Russian words (по-русски)
 TOKEN_RE = re.compile(
     r"[А-Яа-яЁёA-Za-z0-9]+(?:[\u0301\u0300\u0308\-][А-Яа-яЁёA-Za-z0-9]+)*[\u0301]?|[^\s]",
@@ -97,136 +99,6 @@ OFFLINE_GLOSSARY: dict[str, dict[str, str]] = {
     "потом": {"zh": "然后；后来", "en": "then, afterwards", "stress": "пото́м"},
     "прям": {"zh": "简直；真（口语，= прямо）", "en": "literally, straight up (colloq.)", "stress": "прям"},
     "ну": {"zh": "嗯；那；嘛（语气词）", "en": "well, come on (particle)", "stress": "ну"},
-}
-
-# Unambiguous high-confidence Russian stress forms (surface or lemma -> stressed lowercase)
-RU_STRESS_LEXICON: dict[str, str] = {
-    "познакомился": "познако́мился",
-    "познакомилась": "познако́милась",
-    "познакомились": "познако́мились",
-    "интересным": "интере́сным",
-    "интересный": "интере́сный",
-    "интересная": "интере́сная",
-    "интересное": "интере́сное",
-    "человеком": "челове́ком",
-    "человека": "челове́ка",
-    "человеку": "челове́ку",
-    "человек": "челове́к",
-    "центре": "це́нтре",
-    "москвы": "москвы́",
-    "москве": "москве́",
-    "москва": "москва́",
-    "людей": "люде́й",
-    "люди": "лю́ди",
-    "людям": "лю́дям",
-    "людьми": "людьми́",
-    "каждый": "ка́ждый",
-    "каждого": "ка́ждого",
-    "каждой": "ка́ждой",
-    "слышишь": "слы́шишь",
-    "слышать": "слы́шать",
-    "живую": "живу́ю",
-    "живой": "живо́й",
-    "оказались": "оказа́лись",
-    "оказался": "оказа́лся",
-    "оказалась": "оказа́лась",
-    "оказаться": "оказа́ться",
-    "сложной": "сло́жной",
-    "сложный": "сло́жный",
-    "сложная": "сло́жная",
-    "ситуации": "ситуа́ции",
-    "ситуация": "ситуа́ция",
-    "честно": "че́стно",
-    "быстро": "бы́стро",
-    "разобрались": "разобра́лись",
-    "разобраться": "разобра́ться",
-    "хорошо": "хорошо́",
-    "говорит": "говори́т",
-    "говорю": "говорю́",
-    "говоришь": "говори́шь",
-    "говорят": "говоря́т",
-    "говорить": "говори́ть",
-    "по-русски": "по-ру́сски",
-    "носитель": "носи́тель",
-    "квартиру": "кварти́ру",
-    "квартира": "кварти́ра",
-    "квартире": "кварти́ре",
-    "конце": "конце́",
-    "конец": "коне́ц",
-    "месяца": "ме́сяца",
-    "месяц": "ме́сяц",
-    "иногда": "иногда́",
-    "просто": "про́сто",
-    "счастья": "сча́стья",
-    "счастье": "сча́стье",
-    "когда": "когда́",
-    "получается": "получа́ется",
-    "слушай": "слу́шай",
-    "слушать": "слу́шать",
-    "давно": "давно́",
-    "учишь": "у́чишь",
-    "учить": "учи́ть",
-    "русский": "ру́сский",
-    "язык": "язы́к",
-    "языка": "языка́",
-    "только": "то́лько",
-    "недавно": "неда́вно",
-    "начал": "на́чал",
-    "начали": "на́чали",
-    "сказать": "сказа́ть",
-    "сначала": "снача́ла",
-    "было": "бы́ло",
-    "была": "была́",
-    "были": "бы́ли",
-    "тяжело": "тяжело́",
-    "падежами": "падежа́ми",
-    "падеж": "паде́ж",
-    "потом": "пото́м",
-    "привык": "привы́к",
-    "привыкнуть": "привы́кнуть",
-    "короче": "коро́че",
-    "много": "мно́го",
-    "очень": "о́чень",
-    "сейчас": "сейча́с",
-    "теперь": "тепе́рь",
-    "потому": "потому́",
-    "почему": "почему́",
-    "конечно": "коне́чно",
-    "вообще": "вообще́",
-    "кстати": "кста́ти",
-    "кажется": "ка́жется",
-    "знаешь": "зна́ешь",
-    "думаю": "ду́маю",
-    "понимаю": "понима́ю",
-    "может": "мо́жет",
-    "будет": "бу́дет",
-    "время": "вре́мя",
-    "сегодня": "сего́дня",
-    "вчера": "вчера́",
-    "завтра": "за́втра",
-    "всегда": "всегда́",
-    "никогда": "никогда́",
-    "здесь": "здесь",
-    "тебя": "тебя́",
-    "меня": "меня́",
-    "себя": "себя́",
-    "него": "него́",
-    "неё": "неё",
-    "работать": "рабо́тать",
-    "делает": "де́лает",
-    "делать": "де́лать",
-    "нужно": "ну́жно",
-    "можно": "мо́жно",
-    "должен": "до́лжен",
-    "должна": "должна́",
-    "россия": "росси́я",
-    "россии": "росси́и",
-    "правда": "пра́вда",
-    "история": "исто́рия",
-    "проблема": "пробле́ма",
-    "вопрос": "вопро́с",
-    "ответ": "отве́т",
-    "пример": "приме́р",
 }
 
 # Curated native-speaker colloquial markers, fillers, and idioms for offline M4 extraction
@@ -377,17 +249,6 @@ COLLOQUIAL_PATTERNS: list[tuple[re.Pattern[str], dict[str, str]]] = [
 ]
 
 
-def _apply_stress_preserving_case(surface: str, stressed_lower: str) -> str:
-    """Restore original surface capitalization onto stressed lowercase form."""
-    if not surface or not stressed_lower:
-        return stressed_lower
-    if surface.isupper():
-        return stressed_lower.upper()
-    if surface[0].isupper():
-        return stressed_lower[0].upper() + stressed_lower[1:]
-    return stressed_lower
-
-
 def detect_colloquial_expressions(sentence_text: str) -> list[dict[str, str]]:
     """Extract Russian colloquial markers, fillers, and conversational collocations offline."""
     found: list[dict[str, str]] = []
@@ -407,19 +268,6 @@ def detect_colloquial_expressions(sentence_text: str) -> list[dict[str, str]]:
         seen_expr.add(expr)
         found.append({**meta, "matched_text": m.group(0)})
     return found
-
-# Light context disambiguation rules for common Russian homographs
-HOMOGRAPH_CONTEXT_RULES: dict[str, list[tuple[re.Pattern[str], str, str, str]]] = {
-    "плачу": [
-        (re.compile(r"\b(за|налог|аренд|квартир|кредит|деньг|рубл|счёт|счет|штраф)\w*", re.I), "платить", "плачу́", "上下文含费用/支付对象 (за ...)，判定为 платить (支付)"),
-        (re.compile(r"\b(от|из-за|слёз|слез|счасть|гор|боль|обид|радост)\w*", re.I), "плакать", "пла́чу", "上下文含情绪原因 (от ...)，判定为 плакать (哭泣)"),
-    ],
-    "замок": [
-        (re.compile(r"\b(двер|ключ|закр|откр|слом)\w*", re.I), "замок", "замо́к", "上下文含门/钥匙，判定为 замо́к (锁)"),
-        (re.compile(r"\b(корол|рыцар|старин|средневек|башн)\w*", re.I), "замок", "за́мок", "上下文含古堡语境，判定为 за́мок (城堡)"),
-    ],
-}
-
 
 @lru_cache(maxsize=1)
 def get_analyzer() -> pymorphy3.MorphAnalyzer:
@@ -514,11 +362,16 @@ def _build_paradigm(parse_obj: Any, limit: int = 24) -> list[dict[str, str]]:
     return forms
 
 
-def analyze_word(word: str, sentence: str = "", include_paradigm: bool = True) -> dict[str, Any]:
+def analyze_word(
+    word: str, sentence: str = "", include_paradigm: bool = True, *, resolver=None
+) -> dict[str, Any]:
+    detail = (resolver or RussianStressResolver()).resolve_word(word, sentence)
     clean = normalize_ru(word)
     if not clean or not is_russian_word(clean):
         return {
             "surface": word,
+            "stress_detail": detail,
+            "external_stress_links": links(word),
             "normalized": clean,
             "is_russian": False,
             "primary": None,
@@ -535,6 +388,8 @@ def analyze_word(word: str, sentence: str = "", include_paradigm: bool = True) -
     if not parses:
         return {
             "surface": word,
+            "stress_detail": detail,
+            "external_stress_links": links(word),
             "normalized": clean,
             "is_russian": True,
             "primary": None,
@@ -563,44 +418,21 @@ def analyze_word(word: str, sentence: str = "", include_paradigm: bool = True) -
 
     selected_idx = 0
     disambiguation_note = ""
-    stressed_override = ""
-    stress_confidence = "unknown"
-
-    # Check homograph context rules
-    if sentence and clean in HOMOGRAPH_CONTEXT_RULES:
-        for pattern, target_lemma, stressed_form, note in HOMOGRAPH_CONTEXT_RULES[clean]:
-            if pattern.search(sentence):
-                for idx, cand in enumerate(candidates):
-                    if cand["lemma"] == target_lemma:
-                        selected_idx = idx
-                        disambiguation_note = note
-                        stressed_override = stressed_form
-                        stress_confidence = "context"
-                        break
+    stressed_override = detail["stressedForm"]
+    stress_confidence = "high" if detail["confidence"] == "VERIFIED" else "unknown"
+    if stressed_override and len({c["lemma"] for c in candidates}) > 1:
+        for idx, cand in enumerate(candidates):
+            if cand["lemma"] == detail["lemma"]:
+                selected_idx = idx
+                disambiguation_note = "词典与语境匹配 " + detail["lemma"]
                 break
 
     primary = candidates[selected_idx]
     distinct_lemmas = {c["lemma"] for c in candidates}
-    is_ambiguous = (
+    is_ambiguous = detail["ambiguous"] or (
         (len(distinct_lemmas) > 1 and not disambiguation_note)
         or (len(candidates) > 1 and primary["score"] < 0.75 and not disambiguation_note)
     )
-
-    if not stressed_override and not is_ambiguous:
-        # 1. Russian 'ё' is always stressed when unambiguous
-        if "ё" in clean:
-            stressed_override = word
-            stress_confidence = "high"
-        # 2. High-confidence exact surface stress lexicon
-        elif clean in RU_STRESS_LEXICON:
-            stressed_override = _apply_stress_preserving_case(word, RU_STRESS_LEXICON[clean])
-            stress_confidence = "high"
-        else:
-            # 3. Unambiguous glossary hit where lemma matches surface
-            gloss = OFFLINE_GLOSSARY.get(primary["lemma"])
-            if gloss and gloss.get("stress") and normalize_ru(gloss["stress"]) == clean:
-                stressed_override = _apply_stress_preserving_case(word, gloss["stress"])
-                stress_confidence = "high"
 
     if is_ambiguous and not disambiguation_note:
         disambiguation_note = "存在多个可能词形/词元候选，当前仅凭单词无法完全确定，请结合语境或使用 AI 深度解析。"
@@ -609,6 +441,8 @@ def analyze_word(word: str, sentence: str = "", include_paradigm: bool = True) -
 
     return {
         "surface": word,
+        "stress_detail": detail,
+        "external_stress_links": links(word),
         "normalized": clean,
         "is_russian": True,
         "primary": primary,

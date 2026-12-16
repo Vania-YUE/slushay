@@ -3,6 +3,7 @@ import {
   BookOpen,
   Bookmark,
   Check,
+  Copy,
   Edit3,
   Eye,
   EyeOff,
@@ -48,10 +49,13 @@ interface SentenceRowProps {
   isRevealed: boolean;
   isTranslationCollapsed: boolean;
   stressMode: StressMode;
+  showAmbiguousHint: boolean;
+  copyWithStress: boolean;
   showMasteryColors: boolean;
   ruFontSize: number;
   setElRef: (id: number, el: HTMLDivElement | null) => void;
   onPlaySentence: (s: SentenceItem) => void;
+  onCopySentence: (s: SentenceItem, withStress: boolean) => void;
   onClickWord: (tok: TokenOccurrence, s: SentenceItem) => void;
   onOpenWordContextMenu: (e: React.MouseEvent, tok: TokenOccurrence, s: SentenceItem) => void;
   onPlayWordOnly: (tok: TokenOccurrence, s: SentenceItem) => void;
@@ -98,10 +102,13 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
   isRevealed,
   isTranslationCollapsed,
   stressMode,
+  showAmbiguousHint,
+  copyWithStress,
   showMasteryColors,
   ruFontSize,
   setElRef,
   onPlaySentence,
+  onCopySentence,
   onClickWord,
   onOpenWordContextMenu,
   onPlayWordOnly,
@@ -148,17 +155,27 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
   const focusedToken =
     focusedTokenId !== null ? s.tokens?.find((t) => t.id === focusedTokenId && !t.is_punctuation) ?? null : null;
 
+  const isVerifiedStress = (tok: TokenOccurrence) => {
+    if (videoLang !== 'ru' || tok.is_punctuation || !tok.stressed_form) return false;
+    const conf = (tok.stress_confidence || '').toLowerCase();
+    return conf === 'verified' || conf === 'high' || conf === 'context';
+  };
+
+  const hasStressHint = (tok: TokenOccurrence) => {
+    if (videoLang !== 'ru' || !showAmbiguousHint || tok.is_punctuation) return false;
+    const conf = (tok.stress_confidence || '').toLowerCase();
+    return conf === 'ambiguous' || conf === 'multiple_accepted';
+  };
+
   const tokenDisplayText = (tok: TokenOccurrence) => {
-    if (tok.is_punctuation || !tok.stressed_form) return tok.surface;
-    if (stressMode === 'off') return tok.surface;
+    if (videoLang !== 'ru' || tok.is_punctuation || stressMode === 'off') return tok.surface;
+    if (!isVerifiedStress(tok)) return tok.surface;
     if (stressMode === 'new_only') {
-      return tok.mastery_status === 'New' || tok.mastery_status === 'Learning'
-        ? tok.stressed_form
+      return !tok.mastery_status || tok.mastery_status === 'New' || tok.mastery_status === 'Learning'
+        ? (tok.stressed_form || tok.surface)
         : tok.surface;
     }
-    return tok.stress_confidence === 'high' || tok.stress_confidence === 'context'
-      ? tok.stressed_form
-      : tok.surface;
+    return tok.stressed_form || tok.surface;
   };
 
   const tokenBgColor = (tok: TokenOccurrence) => {
@@ -258,6 +275,17 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
 
           <button
             type="button"
+            onClick={() => onCopySentence(s, videoLang === 'ru' && copyWithStress)}
+            className="p-1 rounded cursor-pointer hover:bg-[var(--bg-subtle)]"
+            style={{ color: 'var(--text-muted)' }}
+            title={videoLang === 'ru' && copyWithStress ? '复制带重音原文' : '复制纯原文（不含重音符号）'}
+            aria-label={videoLang === 'ru' && copyWithStress ? '复制带重音原文' : '复制纯原文'}
+          >
+            <Copy size={13} />
+          </button>
+
+          <button
+            type="button"
             onClick={() => onStartEdit(s)}
             className="p-1 rounded cursor-pointer hover:bg-[var(--bg-subtle)]"
             style={{ color: 'var(--text-muted)' }}
@@ -352,6 +380,15 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
               onPointerDown={(e) => {
                 pointerDownXY.current = { x: e.clientX, y: e.clientY };
               }}
+              onCopy={(e) => {
+                if (videoLang === 'ru' && !copyWithStress) {
+                  const sel = window.getSelection()?.toString() || '';
+                  if (sel.includes('\u0301')) {
+                    e.preventDefault();
+                    e.clipboardData.setData('text/plain', sel.replace(/\u0301/g, ''));
+                  }
+                }
+              }}
               onMouseUp={(e) => onPhraseMouseUp(s, e.currentTarget)}
               className="ru-text select-text"
               style={{ fontSize: `${ruFontSize}px` }}
@@ -374,12 +411,14 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
                   const isUpcoming = isActive && activeTokenIndex >= 0 && i > activeTokenIndex;
                   const isFocused = focusedTokenId === tok.id;
 
+                  const hintStress = hasStressHint(tok);
                   const cls = [
                     'word-token',
                     isSpeaking ? 'is-speaking' : '',
                     isSpoken ? 'is-spoken' : '',
                     isUpcoming ? 'is-upcoming' : '',
                     isFocused ? 'is-focused' : '',
+                    hintStress ? 'has-stress-hint' : '',
                   ]
                     .filter(Boolean)
                     .join(' ');
@@ -393,6 +432,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
                         data-token-id={tok.id}
                         data-timing-source={tok.timing_source || 'estimated'}
                         data-start-ms={tok.start_ms ?? s.start_ms}
+                        data-stress-confidence={(tok.stress_confidence || 'unknown').toLowerCase()}
                         onMouseDown={onDismissHover}
                         onMouseEnter={(e) => onHoverStart(e, tok)}
                         onMouseLeave={onHoverEnd}
@@ -415,9 +455,11 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
                         className={cls}
                         style={bg ? { backgroundColor: bg } : undefined}
                         title={
-                          tok.start_ms != null
-                            ? `点击精听单词 (${formatMsPrecise(tok.start_ms)} · ${timingBadgeText(tok)}) · 右键更多操作`
-                            : '点击精听并查看解析'
+                          hintStress
+                            ? `存在多规范或语境歧义重音（未强行标注，点词卡查看） · ${tok.start_ms != null ? `${formatMsPrecise(tok.start_ms)} · ${timingBadgeText(tok)}` : '点击查看'}`
+                            : tok.start_ms != null
+                              ? `点击精听单词 (${formatMsPrecise(tok.start_ms)} · ${timingBadgeText(tok)}) · 右键更多操作`
+                              : '点击精听并查看解析'
                         }
                       >
                         {tokenDisplayText(tok)}

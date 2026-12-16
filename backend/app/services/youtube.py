@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
-from dataclasses import dataclass, field
 import difflib
 import os
 import re
 import statistics
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
@@ -29,13 +29,12 @@ from app.services.captions import (
     PreparedSentence,
     TimedWord,
     align_words_to_sentences,
-    clean_and_segment_cues,
     clean_caption_text,
     norm_match_token,
     parse_captions,
     parse_json3_payload,
-    segment_words_into_sentences,
 )
+from app.services.segmenter import SemanticSentenceSegmenter
 
 _ACTIVE_JOB_CTX: ContextVar[dict[str, Any] | None] = ContextVar("_ACTIVE_JOB_CTX", default=None)
 
@@ -293,14 +292,14 @@ def _build_bundle_from_tracks(
     duration_ms: int,
     job_id: str,
 ) -> TrackBundle:
-    if words and is_generated:
-        sentences = segment_words_into_sentences(words, raw_cues)
+    if words:
+        sentences = SemanticSentenceSegmenter(course_lang).segment(raw_cues, words)
         word_source = "caption"
-        coverage = 1.0
+        coverage = sum(w.timing_source != "estimated" for w in words) / max(1,sum(len(c.text.split()) for c in raw_cues))
         ver_level = "stage2_structural_semantic"
         ver_msg = f"YouTube 自动字幕 ({track_lang}) · {len(sentences)} 句 · 含精确词级时间戳"
     else:
-        sentences = clean_and_segment_cues(raw_cues, is_auto=is_generated)
+        sentences = SemanticSentenceSegmenter(course_lang).segment(raw_cues)
         if companion_asr_words:
             coverage = align_words_to_sentences(sentences, companion_asr_words, course_lang, source_tag="caption")
             word_source = "caption" if coverage >= 0.4 else "estimated"
@@ -486,6 +485,8 @@ def _retrieve_via_ytdlp(yt_id: str, lang: str, job_id: str, update_cb: Callable[
 
 def retrieve_asr_word_stream(yt_id: str, lang: str) -> list[TimedWord]:
     """Best-effort fetch of JSON3 auto-generated word offsets to enrich historical lessons without altering text."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return []  # Offline tests supply word streams by replacing this fetcher.
     try:
         with TimedSession() as session:
             tracks = list(YouTubeTranscriptApi(http_client=session).list(yt_id))
@@ -687,7 +688,7 @@ def retrieve(yt: str, lang: str):
         if not raw_cues or not words:
             raise NoSource("本地语音识别未能检测到可辨识的对应语言语音内容")
 
-        sentences = segment_words_into_sentences(words, raw_cues)
+        sentences = SemanticSentenceSegmenter(lang).segment(raw_cues, words)
         bundle = TrackBundle(
             video_id=yt,
             course_lang=lang,
@@ -738,7 +739,11 @@ def enqueue(conn, tasks, video, action: str = "full", force: bool = False):
 
 
 def process(video: dict[str, Any], job: str, action: str = "full", force: bool = False):
-    from app.routers.captions import _upsert_tokens_for_sentence, ingest_sentences_for_video
+    from app.routers.captions import (
+        _upsert_tokens_for_sentence,
+        ingest_sentences_for_video,
+        save_raw_words,
+    )
     from app.services.translation import translate_video_sentences
 
     vid = video["id"]
@@ -840,6 +845,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                                     _upsert_tokens_for_sentence(
                                         conn, vid, s_row["id"], s_row["text_ru"], lang, aligned_words=ps.words
                                     )
+                                save_raw_words(conn,vid,[w for ps in prepared for w in ps.words])
                                 conn.execute(
                                     """
                                     UPDATE videos

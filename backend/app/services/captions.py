@@ -357,7 +357,7 @@ def parse_json3_payload(data: dict) -> tuple[list[ParsedCue], list[TimedWord]]:
         ev_end = t_start + d_dur
 
         seg_texts: list[str] = []
-        ev_tokens: list[tuple[str, int, float]] = []
+        ev_tokens: list[tuple[str, int, float, str]] = []
         for sg in segs:
             if not isinstance(sg, dict):
                 continue
@@ -375,13 +375,13 @@ def parse_json3_payload(data: dict) -> tuple[list[ParsedCue], list[TimedWord]]:
                 conf = round(max(0.1, min(1.0, float(conf_raw) / 255.0)), 3) if isinstance(conf_raw, (int, float)) and conf_raw > 0 else 0.92
                 parts = cleaned_seg.split()
                 if len(parts) == 1:
-                    ev_tokens.append((parts[0], t_start + offset, conf))
+                    ev_tokens.append((parts[0], t_start + offset, conf, "caption" if "tOffsetMs" in sg or len(seg_texts)==1 else "estimated"))
                 elif len(parts) > 1 and "tOffsetMs" in sg:
-                    # Rare multi-word seg inside an offset event: split with small intra-offset, only anchor first tightly
+                    # Multiword offsets cannot establish individual word boundaries.
                     span = max(250, min(1800, len(parts) * 260))
                     step = span / len(parts)
                     for pi, p in enumerate(parts):
-                        ev_tokens.append((p, t_start + offset + int(pi * step), conf * 0.75))
+                        ev_tokens.append((p, t_start + offset + int(pi * step), conf * 0.75, "estimated"))
 
         full_text = re.sub(r"\s+", " ", " ".join(seg_texts)).strip()
         if not full_text:
@@ -391,18 +391,16 @@ def parse_json3_payload(data: dict) -> tuple[list[ParsedCue], list[TimedWord]]:
         cue = ParsedCue(cue_index=len(raw_cues), start_ms=t_start, end_ms=ev_end, text=full_text)
         raw_cues.append(cue)
 
-        for w_text, w_start, conf in ev_tokens:
+        for w_text, w_start, conf, source in ev_tokens:
             if STAGE_NOISE_RE.match(w_text):
                 continue
             if words:
                 prev_w = words[-1]
-                if norm_match_token(w_text) == norm_match_token(prev_w.text) and 0 <= w_start - prev_w.start_ms <= 160:
-                    continue
-                if w_start < prev_w.start_ms:
+                if w_start < prev_w.start_ms and source == "estimated":
                     w_start = prev_w.start_ms + 30
-            words.append(TimedWord(text=w_text, start_ms=w_start, end_ms=w_start + 300, timing_source="caption", confidence=conf))
+            words.append(TimedWord(text=w_text, start_ms=w_start, end_ms=w_start + 300, timing_source=source, confidence=conf))
 
-    if not has_word_offsets or len(words) < max(3, len(raw_cues) // 2):
+    if not has_word_offsets:
         words = []
     else:
         for i, w in enumerate(words):
@@ -524,6 +522,7 @@ def align_words_to_sentences(
     adapter = get_adapter(lang)
     total_words = 0
     anchored_words = 0
+    last_end = 0
 
     for sent in sentences:
         tokens = [t for t in adapter.tokenize(sent.text) if not t["is_punctuation"]]
@@ -533,7 +532,7 @@ def align_words_to_sentences(
         total_words += len(tokens)
         win_start = sent.start_ms - 2200
         win_end = sent.end_ms + 2200
-        candidates = [w for w in ref_words if w.end_ms >= win_start and w.start_ms <= win_end]
+        candidates = [w for w in ref_words if w.timing_source != "estimated" and w.start_ms >= last_end and w.end_ms >= win_start and w.start_ms <= win_end]
         if not candidates:
             sent.words = _interpolate_tokens_in_bounds(tokens, sent.start_ms, sent.end_ms, "estimated")
             sent.timing_source = "estimated"
@@ -568,6 +567,8 @@ def align_words_to_sentences(
                             confidence=round(rw.confidence * 0.85, 3),
                         )
 
+        if matched:
+            last_end = max(w.start_ms for w in matched.values())+1
         anchored_words += len(matched)
         # Fill unmatched slots between nearest anchored neighbors inside sentence window
         out_words: list[TimedWord | None] = [matched.get(i) for i in range(len(tokens))]
@@ -590,6 +591,8 @@ def align_words_to_sentences(
         final_words = [w for w in out_words if w is not None]
         # Guarantee monotonic timestamps within the sentence
         for k in range(1, len(final_words)):
+            if final_words[k].timing_source != "estimated":
+                continue
             if final_words[k].start_ms < final_words[k - 1].start_ms:
                 final_words[k].start_ms = final_words[k - 1].start_ms + 40
             if final_words[k].end_ms <= final_words[k].start_ms:

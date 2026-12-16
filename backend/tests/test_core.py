@@ -24,6 +24,7 @@ from app.services.translation import translate_text
 def temp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_file = tmp_path / "test_slushay.db"
     monkeypatch.setenv("SLUSHAY_DB_PATH", str(db_file))
+    monkeypatch.setattr("app.routers.videos.enqueue", lambda *args, **kwargs: None)
     init_db(db_file)
     return db_file
 

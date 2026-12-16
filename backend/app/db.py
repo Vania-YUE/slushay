@@ -272,6 +272,30 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS stress_cache (
+    cache_key TEXT PRIMARY KEY,
+    surface TEXT NOT NULL,
+    lemma TEXT DEFAULT '',
+    context_hash TEXT DEFAULT '',
+    lexicon_version TEXT NOT NULL DEFAULT '',
+    result_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stress_overrides (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    normalized_surface TEXT NOT NULL,
+    lemma TEXT NOT NULL DEFAULT '',
+    context_hash TEXT NOT NULL DEFAULT '',
+    stressed_form TEXT NOT NULL,
+    stress_positions_json TEXT NOT NULL DEFAULT '[]',
+    note TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(normalized_surface, lemma, context_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_stress_overrides_norm ON stress_overrides(normalized_surface, lemma);
 """
 
 DEFAULT_DICTIONARIES = [
@@ -280,6 +304,7 @@ DEFAULT_DICTIONARIES = [
     ("Мультитран", "https://www.multitran.com/m.exe?s={word}&l1=2&l2=1", "external", 1, 3, "ru"),
     ("Reverso Context", "https://context.reverso.net/translation/russian-english/{word}", "external", 1, 4, "ru"),
     ("OpenRussian", "https://en.openrussian.org/ru/{word}", "external", 1, 5, "ru"),
+    ("Академос (РАН)", "https://orfo.ruslang.ru/search/word?search={word}", "external", 1, 6, "ru"),
     ("RAE / DLE", "https://dle.rae.es/{word}", "external", 1, 1, "es"),
     ("WordReference", "https://www.wordreference.com/es/en/translation.asp?spen={word}", "external", 1, 2, "es"),
     ("SpanishDict", "https://www.spanishdict.com/translate/{word}", "external", 1, 3, "es"),
@@ -302,6 +327,10 @@ BACKUP_TABLES = [
     "translation_cache",
     "dictionary_sources",
     "app_settings",
+]
+
+OPTIONAL_BACKUP_TABLES = [
+    "stress_overrides",
 ]
 
 
@@ -331,6 +360,21 @@ def init_db(db_path: Path | None = None) -> None:
         _ensure_column(conn, "corpus_items", "language_code", "TEXT NOT NULL DEFAULT 'ru'")
         _ensure_column(conn, "translation_cache", "source_lang", "TEXT NOT NULL DEFAULT 'ru'")
         _ensure_column(conn, "dictionary_sources", "language_code", "TEXT NOT NULL DEFAULT 'ru'")
+        # Non-destructive semantic segmentation & dictionary-verified Russian stress columns
+        _ensure_column(conn, "raw_cues", "words_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(conn, "sentences", "segmentation_source", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "word_forms", "stress_source", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "word_forms", "stress_source_ref", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "word_forms", "stress_positions_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(conn, "word_forms", "stress_alternatives_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(conn, "word_forms", "stress_conflict", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "token_occurrences", "stressed_surface", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "token_occurrences", "stress_confidence", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "token_occurrences", "stress_source", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "token_occurrences", "stress_source_ref", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "token_occurrences", "stress_positions_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(conn, "token_occurrences", "stress_alternatives_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(conn, "token_occurrences", "stress_conflict", "TEXT NOT NULL DEFAULT ''")
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_videos_lang ON videos(language_code)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_lemmas_lang_norm ON lemmas(language_code, normalized)")
@@ -356,7 +400,7 @@ def export_backup(db_path: Path | None = None) -> dict[str, Any]:
             "exported_at": utc_now(),
             "tables": {},
         }
-        for table in BACKUP_TABLES:
+        for table in BACKUP_TABLES + OPTIONAL_BACKUP_TABLES:
             rows = conn.execute(f"SELECT * FROM {table}").fetchall()
             data["tables"][table] = [dict(r) for r in rows]
         return data
@@ -365,11 +409,16 @@ def export_backup(db_path: Path | None = None) -> dict[str, Any]:
 def restore_backup(payload: dict[str, Any], db_path: Path | None = None) -> dict[str, int]:
     if "tables" not in payload or not isinstance(payload["tables"], dict):
         raise ValueError("Invalid backup payload: missing 'tables'")
-    if payload.get("schema_version") != 1 or set(payload["tables"]) != set(BACKUP_TABLES):
+    required_tables = set(BACKUP_TABLES)
+    allowed_tables = required_tables | set(OPTIONAL_BACKUP_TABLES)
+    provided_tables = set(payload["tables"])
+    if payload.get("schema_version") != 1 or not required_tables.issubset(provided_tables) or not provided_tables.issubset(allowed_tables):
         raise ValueError("备份不完整或版本不兼容，原数据已保留")
+    restore_order = [t for t in (BACKUP_TABLES + OPTIONAL_BACKUP_TABLES) if t in provided_tables]
     counts: dict[str, int] = {}
     with get_conn(db_path) as conn:
-        for table, rows in payload["tables"].items():
+        for table in restore_order:
+            rows = payload["tables"][table]
             allowed = {col["name"] for col in conn.execute(f"PRAGMA table_info({table})")}
             if not isinstance(rows, list) or any(not isinstance(row, dict) or not row or
                     not set(row).issubset(allowed) or row.keys() != rows[0].keys() for row in rows):
@@ -377,9 +426,9 @@ def restore_backup(payload: dict[str, Any], db_path: Path | None = None) -> dict
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("PRAGMA defer_foreign_keys = ON;")
         try:
-            for table in reversed(BACKUP_TABLES):
+            for table in reversed(restore_order):
                 conn.execute(f"DELETE FROM {table}")
-            for table in BACKUP_TABLES:
+            for table in restore_order:
                 rows = payload["tables"].get(table, [])
                 if not isinstance(rows, list) or not rows:
                     counts[table] = 0

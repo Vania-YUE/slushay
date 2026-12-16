@@ -46,14 +46,18 @@ import type {
   LearningLanguage,
   MasteryStatus,
   MorphAnalysisResponse,
+  SemanticResegmentResponse,
   SentenceItem,
+  StressDetail,
   StressMode,
   TokenOccurrence,
   TranslationResponse,
+  UpgradePreviewResponse,
   VideoItem,
 } from '../types';
 import { formatMs, formatMsPrecise } from '../utils/time';
 import { SubtitleImportModal } from './SubtitleImportModal';
+import { UpgradePreviewModal } from './UpgradePreviewModal';
 import { VideoInsightsModal } from './VideoInsightsModal';
 import { WordInspector } from './WordPopover';
 
@@ -156,7 +160,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     const raw = Number(localStorage.getItem('slushay_word_lead_ms') ?? '140');
     return Number.isFinite(raw) && raw >= 0 && raw <= 400 ? raw : 140;
   });
-  const [stressMode, setStressMode] = useState<StressMode>('reliable');
+  const [stressMode, setStressMode] = useState<StressMode>(() => {
+    const saved = localStorage.getItem('slushay_stress_mode');
+    return saved === 'off' || saved === 'new_only' || saved === 'reliable' ? saved : 'reliable';
+  });
+  const [showAmbiguousHint, setShowAmbiguousHint] = useState(() => localStorage.getItem('slushay_stress_hint') === '1');
+  const [copyWithStress, setCopyWithStress] = useState(() => localStorage.getItem('slushay_copy_stress') === '1');
   const [autoFollow, setAutoFollow] = useState(true);
   const [userScrolledAway, setUserScrolledAway] = useState(false);
   const [ruFontSize, setRuFontSize] = useState(() => Number(localStorage.getItem("slushay_font")) || 21);
@@ -167,12 +176,22 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     localStorage.setItem('slushay_word_color', showMasteryColors ? '1' : '0');
     localStorage.setItem('slushay_display_mode', displayMode);
     localStorage.setItem('slushay_word_lead_ms', String(wordLeadMs));
-  }, [ruFontSize, lineHeight, showMasteryColors, displayMode, wordLeadMs]);
+    localStorage.setItem('slushay_stress_mode', stressMode);
+    localStorage.setItem('slushay_stress_hint', showAmbiguousHint ? '1' : '0');
+    localStorage.setItem('slushay_copy_stress', copyWithStress ? '1' : '0');
+  }, [ruFontSize, lineHeight, showMasteryColors, displayMode, wordLeadMs, stressMode, showAmbiguousHint, copyWithStress]);
 
   // Modals & batch translate & pipeline repair menu
   const [showImport, setShowImport] = useState(false);
   const [showInsights, setShowInsights] = useState(false);
   const [showRepairMenu, setShowRepairMenu] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [upgradePreview, setUpgradePreview] = useState<UpgradePreviewResponse | null>(null);
+  const [upgradeLoading, setUpgradeLoading] = useState(false);
+  const [upgradeApplying, setUpgradeApplying] = useState(false);
+  const [upgradeError, setUpgradeError] = useState('');
+  const [upgradeResult, setUpgradeResult] = useState<SemanticResegmentResponse | null>(null);
+  const [stressReverifying, setStressReverifying] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchStatus, setBatchStatus] = useState('');
 
@@ -1036,6 +1055,103 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     };
   }, [contextMenu]);
 
+  const openUpgradePreview = async () => {
+    if (!video) return;
+    setShowRepairMenu(false);
+    setShowUpgradeModal(true);
+    setUpgradeLoading(true);
+    setUpgradeError('');
+    setUpgradeResult(null);
+    setUpgradePreview(null);
+    try {
+      const data = await api.upgradePreview(video.id);
+      setUpgradePreview(data);
+    } catch (err) {
+      setUpgradeError(err instanceof Error ? err.message : '生成升级预览失败');
+    } finally {
+      setUpgradeLoading(false);
+    }
+  };
+
+  const applySemanticUpgrade = async (opts: { retranslate: boolean }) => {
+    if (!video || upgradeApplying) return;
+    setUpgradeApplying(true);
+    setUpgradeError('');
+    try {
+      const res = await api.resegmentSemantic(video.id, { retranslate: opts.retranslate });
+      setUpgradeResult(res);
+      await loadData(true);
+      setNotice(`语义断句升级完成：${res.before_sentences} → ${res.after_sentences} 句（原词保留 ${Math.round(res.token_preservation_rate * 100)}%）`);
+    } catch (err) {
+      setUpgradeError(err instanceof Error ? err.message : '语义断句升级失败，原课程数据未变更');
+    } finally {
+      setUpgradeApplying(false);
+    }
+  };
+
+  const handleReverifyStress = async () => {
+    if (!video || stressReverifying) return;
+    setShowRepairMenu(false);
+    setStressReverifying(true);
+    try {
+      const res = await api.reverifyStress(video.id);
+      await loadData(true);
+      setNotice(`俄语重音核验完成：已核实 ${res.verified} · 多规范 ${res.multiple_accepted} · 歧义 ${res.ambiguous} · 未收录 ${res.unknown} (${res.elapsed_ms}ms)`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '重音核验失败');
+    } finally {
+      setStressReverifying(false);
+    }
+  };
+
+  const handleRestoreRawCues = async () => {
+    if (!video) return;
+    if (!window.confirm('将恢复为导入时的原始字幕分段（原始语料完整保留）。继续？')) return;
+    setShowRepairMenu(false);
+    try {
+      const res = await api.restoreRawCues(video.id);
+      await loadData(true);
+      setNotice(`已恢复原始字幕分段（${res.restored_sentences} 句）`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '恢复原始字幕失败');
+    }
+  };
+
+  const handleCopySentence = useCallback((s: SentenceItem, withStress: boolean) => {
+    let textToCopy = s.text_ru.replace(/\u0301/g, '');
+    if (withStress && s.tokens && s.tokens.length > 0) {
+      const parts: string[] = [];
+      s.tokens.forEach((tok, i) => {
+        const prev = i > 0 ? s.tokens[i - 1] : null;
+        if (prev && tok.start_char > prev.end_char) parts.push(' ');
+        const conf = (tok.stress_confidence || '').toLowerCase();
+        const verified = !tok.is_punctuation && tok.stressed_form && (conf === 'verified' || conf === 'high' || conf === 'context');
+        parts.push(verified ? (tok.stressed_form || tok.surface) : tok.surface);
+      });
+      textToCopy = parts.join('');
+    }
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(textToCopy).then(
+        () => setNotice(withStress ? '已复制带重音原文' : '已复制纯原文（不含重音符号）'),
+        () => setNotice('复制失败，请手动选中复制'),
+      );
+    }
+  }, []);
+
+  const handleStressUpdated = useCallback((detail: StressDetail) => {
+    setAnalysis((prev) =>
+      prev
+        ? {
+            ...prev,
+            stressed_form: detail.stressedForm,
+            stress_confidence: detail.confidence.toLowerCase(),
+            stress_detail: detail,
+          }
+        : prev,
+    );
+    void loadData(true);
+  }, [loadData]);
+
   const runRepair = async (action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio', force = false) => {
     if (!video) return;
     if (action === 'refetch_captions' && sentences.length && !confirm('重新获取成功后将替换当前原文（保留笔记和收藏）。失败时保留现有字幕。继续？')) {
@@ -1182,10 +1298,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                     isRevealed={revealedSentences.has(s.id)}
                     isTranslationCollapsed={collapsedTransIds.has(s.id)}
                     stressMode={stressMode}
+                    showAmbiguousHint={showAmbiguousHint}
+                    copyWithStress={copyWithStress}
                     showMasteryColors={showMasteryColors}
                     ruFontSize={ruFontSize}
                     setElRef={setRowRef}
                     onPlaySentence={(row) => seekToSentence(row, true)}
+                    onCopySentence={handleCopySentence}
                     onClickWord={handleClickWord}
                     onOpenWordContextMenu={(e, tok, row) => setContextMenu({
                       x: Math.min(e.clientX, window.innerWidth - 196),
@@ -1244,8 +1363,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             )}
   </>), [video, filteredSentences, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
     focusedWord, wordLoopWindow, singleLoop, playbackRate, editingSentenceId, editDraft, noteId, noteDraft, noteBusy,
-    displayMode, revealedSentences, collapsedTransIds, stressMode, showMasteryColors, ruFontSize,
-    setRowRef, seekToSentence, handleClickWord, seekToWordAt, handleQuickSaveWord, openLookup,
+    displayMode, revealedSentences, collapsedTransIds, stressMode, showAmbiguousHint, copyWithStress, showMasteryColors, ruFontSize,
+    setRowRef, seekToSentence, handleCopySentence, handleClickWord, seekToWordAt, handleQuickSaveWord, openLookup,
     handleTokenHoverStart, handleTokenHoverEnd, handleSentenceMouseUp, handleToggleBookmark,
     toggleSentenceTranslation, handleSaveNote, handleSaveEdit, handleMergeNext, handleRestoreOriginal]);
 
@@ -1640,6 +1759,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onReplaySentence={() => seekToSentence(selectedLookup.sentence, true)}
                 onSaveToCorpus={handleSaveToCorpus}
                 onUpdateMastery={handleUpdateMastery}
+                onStressUpdated={handleStressUpdated}
                 savedNotice={savedNotice}
                 onClose={closeLookup}
               />
@@ -1747,17 +1867,46 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <button title="只看笔记" aria-pressed={notesOnly} className="study-options" onClick={() => setNotesOnly(v=>!v)}><StickyNote size={14}/></button>
             {readingOptions && <div className="study-menu">
             {supportsStress && (
-              <select
-                value={stressMode}
-                onChange={(e) => setStressMode(e.target.value as StressMode)}
-                className="px-1.5 py-1 rounded border"
-                style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                title="重音显示模式"
-              >
-                <option value="off">重音: 隐藏</option>
-                <option value="new_only">重音: 仅生词</option>
-                <option value="reliable">重音: 可靠标注</option>
-              </select>
+              <>
+                <select
+                  aria-label="重音显示模式"
+                  value={stressMode}
+                  onChange={(e) => setStressMode(e.target.value as StressMode)}
+                  className="px-1.5 py-1 rounded border"
+                  style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                  title="俄语词典重音显示模式（仅展示已词典核实重音）"
+                >
+                  <option value="reliable">重音: 全部已核实</option>
+                  <option value="new_only">重音: 仅未掌握词</option>
+                  <option value="off">重音: 隐藏</option>
+                </select>
+                <button
+                  type="button"
+                  aria-pressed={showAmbiguousHint}
+                  onClick={() => setShowAmbiguousHint((v) => !v)}
+                  className="px-2 py-1 rounded border cursor-pointer"
+                  style={{
+                    borderColor: showAmbiguousHint ? 'var(--accent)' : 'var(--border-subtle)',
+                    color: showAmbiguousHint ? 'var(--accent)' : 'var(--text-muted)',
+                  }}
+                  title="对多规范变体或语境歧义词显示轻量虚线下划线提示（不强行标唯一重音）"
+                >
+                  歧义提示
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={copyWithStress}
+                  onClick={() => setCopyWithStress((v) => !v)}
+                  className="px-2 py-1 rounded border cursor-pointer"
+                  style={{
+                    borderColor: copyWithStress ? 'var(--accent)' : 'var(--border-subtle)',
+                    color: copyWithStress ? 'var(--accent)' : 'var(--text-muted)',
+                  }}
+                  title="默认复制纯原文（自动去掉重音符号），开启后复制带重音俄语文本"
+                >
+                  {copyWithStress ? '复制: 带重音' : '复制: 纯原文'}
+                </button>
+              </>
             )}
 
             <button
@@ -1833,7 +1982,23 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             )}
           </div>
 
-          {video.channel === 'Слушай Built-in Fixture' && !localFile && <p className="study-fixture">练习字幕示例 · 与 YouTube 演示视频的原声无关</p>}
+          {video.channel === 'Слушай Built-in Fixture' && !localFile && (
+            <div className="study-fixture flex items-center justify-between gap-2">
+              <span>练习字幕示例 · 与 YouTube 演示视频的原声无关</span>
+              {sentences.length > 0 && (
+                <div className="flex items-center gap-3 shrink-0">
+                  <button type="button" className="underline cursor-pointer" onClick={() => void openUpgradePreview()}>
+                    智能断句预览
+                  </button>
+                  {supportsStress && (
+                    <button type="button" disabled={stressReverifying} className="underline cursor-pointer" onClick={() => void handleReverifyStress()}>
+                      {stressReverifying ? '核验中…' : '核验重音'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {video.channel !== 'Слушай Built-in Fixture' && (
             <>
               <div role="status" className="study-fixture flex items-center gap-2 justify-between relative">
@@ -1865,6 +2030,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                     </button>
                     {showRepairMenu && (
                       <div className="word-context-menu" style={{ position: 'absolute', right: 0, top: '100%', marginTop: 4 }}>
+                        <button type="button" onClick={() => void openUpgradePreview()}>
+                          智能断句{supportsStress ? '与重音' : ''}升级预览
+                        </button>
+                        {supportsStress && (
+                          <button type="button" disabled={stressReverifying} onClick={() => void handleReverifyStress()}>
+                            {stressReverifying ? '正在核验全课重音…' : '重新核验全课俄语重音'}
+                          </button>
+                        )}
+                        <button type="button" onClick={() => void handleRestoreRawCues()}>
+                          恢复原始字幕分段
+                        </button>
                         <button type="button" onClick={() => void runRepair('auto_repair', false)}>
                           自动补全缺失项（词轴/翻译）
                         </button>
@@ -1998,6 +2174,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           languageCode={videoLang}
           onClose={() => setShowImport(false)}
           onImported={() => loadData(true)}
+        />
+      )}
+
+      {showUpgradeModal && (
+        <UpgradePreviewModal
+          languageCode={videoLang}
+          preview={upgradePreview}
+          loading={upgradeLoading}
+          applying={upgradeApplying}
+          error={upgradeError}
+          applyResult={upgradeResult}
+          onApply={applySemanticUpgrade}
+          onClose={() => setShowUpgradeModal(false)}
         />
       )}
 

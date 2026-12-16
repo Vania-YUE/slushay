@@ -8,8 +8,12 @@ import type {
   LearningLanguage,
   MasteryStatus,
   MorphAnalysisResponse,
+  ReverifyStressResponse,
+  SemanticResegmentResponse,
   SentenceItem,
+  StressDetail,
   TranslationResponse,
+  UpgradePreviewResponse,
   VideoDifficultyResponse,
   VideoItem,
   VocabStats,
@@ -232,6 +236,36 @@ export const api = {
     request<{ reanalyzed_sentences: number }>(`/api/videos/${videoId}/reanalyze`, { method: 'POST' }),
   resegmentVideo: (videoId: number) =>
     request<{ raw_cues: number; sentences: number }>(`/api/videos/${videoId}/resegment`, { method: 'POST' }),
+  upgradePreview: (videoId: number) =>
+    request<UpgradePreviewResponse>(`/api/videos/${videoId}/upgrade-preview`, { method: 'POST' }),
+  resegmentSemantic: (
+    videoId: number,
+    payload?: {
+      use_ai?: boolean;
+      retranslate?: boolean;
+      min_sec?: number;
+      max_sec?: number;
+      hard_max_sec?: number;
+    },
+  ) =>
+    request<SemanticResegmentResponse>(`/api/videos/${videoId}/resegment-semantic`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  reverifyStress: (videoId: number) =>
+    request<ReverifyStressResponse>(`/api/videos/${videoId}/reverify-stress`, { method: 'POST' }),
+  overrideStress: (payload: {
+    surface: string;
+    lemma?: string;
+    sentence?: string;
+    stressed_form?: string;
+    note?: string;
+    action: 'override' | 'reverify' | 'clear';
+  }) =>
+    request<StressDetail>('/api/nlp/stress/override', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   restoreRawCues: (videoId: number) =>
     request<{ restored_sentences: number }>(`/api/videos/${videoId}/restore-raw-cues`, { method: 'POST' }),
   getVideoDifficulty: (videoId: number) =>
