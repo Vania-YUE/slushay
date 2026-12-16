@@ -978,10 +978,49 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   // Pipeline polling with progressive sentence reload as translations stream in
   const status = video?.caption_state || '';
   const stage = video?.pipeline_stage || '';
-  const working = status === 'fetching' || status === 'checking' || ['parsing_video', 'fetching_captions', 'transcribing_audio', 'verifying_captions', 'aligning_words', 'translating_zh', 'translating_en'].includes(stage);
+  const working =
+    status === 'fetching' ||
+    status === 'checking' ||
+    [
+      'parsing_video',
+      'fetching_captions',
+      'transcribing_audio',
+      'verifying_captions',
+      'aligning_words',
+      'translating_zh',
+      'translating_en',
+      'FETCHING_METADATA',
+      'FETCHING_TRACKS',
+      'DOWNLOADING_CAPTIONS',
+      'PARSING',
+      'VERIFYING',
+      'SEGMENTING',
+      'TRANSCRIBING',
+      'ALIGNING',
+      'TRANSLATING',
+      'SAVING',
+    ].includes(stage);
   const [pollError, setPollError] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [showDiag, setShowDiag] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const lastSeenTranslatedRef = useRef(-1);
+
+  useEffect(() => {
+    if (!working) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedMs = video?.caption_started_at ? Date.parse(video.caption_started_at) : Date.now();
+    const tick = () => {
+      const diff = Math.max(0, Math.floor((Date.now() - (Number.isFinite(startedMs) ? startedMs : Date.now())) / 1000));
+      setElapsedSec(diff);
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [working, video?.caption_started_at]);
 
   useEffect(() => {
     if (!working) return;
@@ -1004,6 +1043,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   ...v,
                   caption_state: data.state,
                   caption_message: data.message,
+                  caption_error_code: data.error_code,
+                  caption_started_at: data.started_at,
+                  caption_heartbeat_at: data.heartbeat_at,
+                  caption_attempt_count: data.attempt_count,
+                  caption_diagnostics: data.diagnostics,
                   pipeline_stage: data.pipeline_stage,
                   pipeline_progress: data.pipeline_progress,
                   verification_level: data.verification_level,
@@ -1151,6 +1195,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     );
     void loadData(true);
   }, [loadData]);
+
+  const handleCancelCaptions = async () => {
+    if (!video || cancelling) return;
+    setCancelling(true);
+    try {
+      await api.cancelCaptions(video.id);
+      await loadData(true);
+    } catch {
+      setNotice('取消任务失败，请稍后重试');
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const runRepair = async (action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio', force = false) => {
     if (!video) return;
@@ -2006,9 +2063,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   {working
                     ? pollError
                       ? '服务连接中断，正在重连…'
-                      : `${video.caption_message || '正在自动处理课程…'}${video.pipeline_progress ? ` (${video.pipeline_progress}%)` : ''}`
-                    : status === 'failed'
-                      ? `${video.caption_message}${sentences.length ? ' · 已保留原字幕' : ''}`
+                      : `${video.caption_message || '正在自动处理课程…'}${elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ''}`
+                    : status === 'failed' || status === 'cancelled'
+                      ? `${video.caption_message || '字幕获取未完成'}${video.caption_error_code ? ` [${video.caption_error_code}]` : ''}${sentences.length ? ' · 已保留原字幕' : ''}`
                       : sentences.length
                         ? `${video.caption_message || '字幕已就绪'}${
                             video.word_timing_coverage
@@ -2017,9 +2074,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                           }`
                         : '尚未获取原文'}
                 </span>
-                {!working && (
+                {working ? (
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    onClick={() => void handleCancelCaptions()}
+                    className="underline shrink-0 cursor-pointer text-xs"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {cancelling ? '取消中…' : '取消任务'}
+                  </button>
+                ) : (
                   <div className="relative shrink-0 flex items-center gap-3">
-                    {status === 'failed' && sentences.length === 0 ? (
+                    {(status === 'failed' || status === 'cancelled') && sentences.length === 0 ? (
                       <>
                         <button
                           type="button"
@@ -2038,6 +2105,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                         >
                           手动导入字幕
                         </button>
+                        {video.caption_diagnostics?.events && video.caption_diagnostics.events.length > 0 && (
+                          <button
+                            type="button"
+                            className="underline cursor-pointer"
+                            style={{ color: 'var(--text-muted)' }}
+                            onClick={() => setShowDiag((v) => !v)}
+                          >
+                            {showDiag ? '收起诊断' : '诊断详情'}
+                          </button>
+                        )}
                       </>
                     ) : (
                       <>
@@ -2085,6 +2162,25 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   </div>
                 )}
               </div>
+              {showDiag && video.caption_diagnostics?.events && video.caption_diagnostics.events.length > 0 && (
+                <div
+                  className="px-4 py-2 border-b text-[11px] font-mono space-y-1 max-h-36 overflow-y-auto"
+                  style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                >
+                  <div>
+                    任务 {video.caption_diagnostics.task_id?.slice(0, 8)} · 耗时 {video.caption_diagnostics.elapsed_ms ?? 0}ms · 来源 {video.caption_diagnostics.provider || '—'}
+                  </div>
+                  {video.caption_diagnostics.events.map((ev, i) => (
+                    <div key={i}>
+                      [{ev.elapsed_ms ?? 0}ms] {ev.stage} ({ev.provider || '-'}) → {ev.status}
+                      {ev.error_code ? ` [${ev.error_code}]` : ''}
+                      {ev.tracks_count != null ? ` tracks=${ev.tracks_count}` : ''}
+                      {ev.cues_count != null ? ` cues=${ev.cues_count}` : ''}
+                      {ev.detail ? ` · ${ev.detail}` : ''}
+                    </div>
+                  ))}
+                </div>
+              )}
               {working && (
                 <div className="study-pipeline-bar" aria-hidden="true">
                   <div style={{ width: `${Math.max(8, video.pipeline_progress || 15)}%` }} />

@@ -343,8 +343,10 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: s
 def init_db(db_path: Path | None = None) -> None:
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
-        for name in ('caption_state','caption_message','caption_job','pipeline_stage','verification_level','word_timing_source'):
+        for name in ('caption_state','caption_message','caption_job','pipeline_stage','verification_level','word_timing_source','caption_error_code','caption_started_at','caption_heartbeat_at'):
             _ensure_column(conn, "videos", name, "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "videos", "caption_attempt_count", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "videos", "caption_diagnostics_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(conn, "videos", "pipeline_progress", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "videos", "word_timing_coverage", "REAL NOT NULL DEFAULT 0")
         _ensure_column(conn, "sentences", "timing_source", "TEXT NOT NULL DEFAULT ''")

@@ -21,9 +21,37 @@ export interface LanguageConfig {
   capabilities: LanguageCapabilities;
 }
 
+export interface CaptionDiagnosticEvent {
+  stage: string;
+  provider?: string;
+  status: string;
+  elapsed_ms?: number;
+  http_status?: number;
+  error_code?: string;
+  tracks_count?: number;
+  cues_count?: number;
+  detail?: string;
+  at?: string;
+}
+
+export interface CaptionDiagnostics {
+  task_id?: string;
+  video_id?: string;
+  language?: string;
+  provider?: string;
+  started_at?: string;
+  elapsed_ms?: number;
+  events?: CaptionDiagnosticEvent[];
+}
+
 export interface VideoItem {
   caption_state?: string;
   caption_message?: string;
+  caption_error_code?: string;
+  caption_started_at?: string;
+  caption_heartbeat_at?: string;
+  caption_attempt_count?: number;
+  caption_diagnostics?: CaptionDiagnostics;
   pipeline_stage?: string;
   pipeline_progress?: number;
   verification_level?: string;

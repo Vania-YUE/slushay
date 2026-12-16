@@ -1,5 +1,6 @@
 import type {
   AIProviderItem,
+  CaptionDiagnostics,
   ColloquialExpressionItem,
   CompareTranslationItem,
   CorpusItem,
@@ -62,9 +63,16 @@ export const api = {
       verification_level: string;
       word_timing_source: string;
       word_timing_coverage: number;
+      error_code?: string;
+      started_at?: string;
+      heartbeat_at?: string;
+      attempt_count?: number;
+      diagnostics?: CaptionDiagnostics;
       sentence_count: number;
       translated_count: number;
     }>(`/api/videos/${id}/captions/status`, { cache: 'no-store' }),
+  cancelCaptions: (id: number) =>
+    request<{ cancelled: boolean; state: string }>(`/api/videos/${id}/captions/cancel`, { method: 'POST' }),
   runPipelineAction: (
     id: number,
     action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio',

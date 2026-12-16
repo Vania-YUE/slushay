@@ -84,10 +84,10 @@ class SemanticSentenceSegmenter:
         self.hard = hard_max_sec * 1000
         self.hook = boundary_hook if use_ai else None
 
-    def segment(self, cues, words=None):
+    def segment(self, cues, words=None, *, strict_words=True):
         texts = [p for cue in cues for p in cue.text.split()]
         aligned = match_words_grouped(texts, words or [])
-        if sum(len(v) for v in aligned.values()) != len(words or []):
+        if strict_words and sum(len(v) for v in aligned.values()) != len(words or []):
             raise ValueError("Word timings cannot be mapped without loss")
         units = []
         cursor = 0

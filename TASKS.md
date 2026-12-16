@@ -11,6 +11,8 @@
 - [x] 接入本地 Agent HUD 并落地永久多 Agent 协作记忆体系（`AGENTS.md` + `.agent/*`）
 - [x] 自然语义断句引擎（`SemanticSentenceSegmenter` + `SentenceIntegrityValidator`）与非破坏性老课程升级预览
 - [x] OpenRussian (CC BY-SA 4.0) 权威离线俄语重音词典 + `RussianStressResolver` + 484 例金标测试 + 前端重音核验/纯文本复制/人工纠错
+- [x] P0 根治 YouTube 字幕 15% 卡死（阶段进度、心跳超时自动释放、75s 预算、取消任务、18 类错误码与脱敏诊断面板、`socksio`/`PySocks`、JSON3 对齐容错）
+- [x] 左下角多义项+带重音变格/变位小词典与全视频连续三语自动降级（`#study/4` 303/303 已补全）
 
 - [ ] 在开放语料（播客口语、新闻专有名词）上持续扩充独立于 OpenRussian 的人工校对金标集
 - [ ] 在用户需要时一键对历史课程执行事务级语义断句升级（目前保留原 396 句并在弹窗中随时可预览/应用/回滚）

@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from app.services.captions import fill_estimated_token_timings
-from app.services.youtube import enqueue, extract_youtube_id as parse_youtube_id
+from app.services.youtube import cancel_job, enqueue, extract_youtube_id as parse_youtube_id, recover_stale_job
 from fastapi import BackgroundTasks, APIRouter, HTTPException
 
 from app.db import ROOT_DIR, get_conn, utc_now
@@ -86,6 +86,7 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
 @router.get("/{video_id}/captions/status")
 def caption_status(video_id: int):
     with get_conn() as conn:
+        recover_stale_job(conn, video_id)
         row = conn.execute(
             """
             SELECT caption_state AS state,
@@ -95,6 +96,11 @@ def caption_status(video_id: int):
                    verification_level,
                    word_timing_source,
                    word_timing_coverage,
+                   caption_error_code AS error_code,
+                   caption_started_at AS started_at,
+                   caption_heartbeat_at AS heartbeat_at,
+                   caption_attempt_count AS attempt_count,
+                   caption_diagnostics_json,
                    (SELECT COUNT(*) FROM sentences s WHERE s.video_id = videos.id) AS sentence_count,
                    (SELECT COUNT(*) FROM sentences s WHERE s.video_id = videos.id AND COALESCE(s.text_zh,'') != '' AND COALESCE(s.text_en,'') != '') AS translated_count
             FROM videos WHERE id = ?
@@ -103,7 +109,22 @@ def caption_status(video_id: int):
         ).fetchone()
         if not row:
             raise HTTPException(404, "课程不存在")
-        return dict(row)
+        d = dict(row)
+        try:
+            d["diagnostics"] = json.loads(d.pop("caption_diagnostics_json", "{}") or "{}")
+        except Exception:
+            d["diagnostics"] = {}
+        return d
+
+
+@router.post("/{video_id}/captions/cancel")
+def cancel_captions(video_id: int):
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, caption_job FROM videos WHERE id = ?", (video_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "课程不存在")
+        cancelled = cancel_job(conn, video_id, row["caption_job"])
+    return {"cancelled": cancelled, "state": "cancelled"}
 
 
 @router.post("/{video_id}/captions/retry")
@@ -250,7 +271,12 @@ def get_video(video_id: int):
         sd["tokens"] = fill_estimated_token_timings(sd["start_ms"], sd["end_ms"], toks)
         sentence_list.append(sd)
 
-    return {"video": dict(video), "sentences": sentence_list}
+    vid_dict = dict(video)
+    try:
+        vid_dict["caption_diagnostics"] = json.loads(vid_dict.pop("caption_diagnostics_json", "{}") or "{}")
+    except Exception:
+        vid_dict["caption_diagnostics"] = {}
+    return {"video": vid_dict, "sentences": sentence_list}
 
 
 @router.patch("/{video_id}")

@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import json
 import os
 import re
+import sqlite3
 import statistics
+import threading
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
@@ -25,6 +30,7 @@ from youtube_transcript_api._errors import (
 from app.db import get_conn, utc_now
 from app.services import asr
 from app.services.captions import (
+    CaptionParseError,
     ParsedCue,
     PreparedSentence,
     TimedWord,
@@ -37,6 +43,14 @@ from app.services.captions import (
 from app.services.segmenter import SemanticSentenceSegmenter
 
 _ACTIVE_JOB_CTX: ContextVar[dict[str, Any] | None] = ContextVar("_ACTIVE_JOB_CTX", default=None)
+_CANCEL_LOCK = threading.Lock()
+_CANCELLED_JOBS: set[str] = set()
+
+CONNECT_TIMEOUT_SEC = 8.0
+READ_TIMEOUT_SEC = 18.0
+CAPTION_BUDGET_SEC = 75.0
+STALE_HEARTBEAT_SEC = 120.0
+STALE_ASR_HEARTBEAT_SEC = 600.0
 
 YT_URL_PATTERNS = [
     re.compile(r"(?:[?&]v=|/v/|/embed/|youtu\.be/|/shorts/|/live/)([A-Za-z0-9_-]{11})(?:[?&#/]|$)"),
@@ -51,6 +65,198 @@ class InvalidTrack(ValueError):
 
 class NoSource(ValueError):
     pass
+
+
+class JobCancelled(RuntimeError):
+    pass
+
+
+class CaptionTimeout(TimeoutError):
+    pass
+
+
+def is_cancelled(job_id: str | None) -> bool:
+    if not job_id:
+        return False
+    with _CANCEL_LOCK:
+        return job_id in _CANCELLED_JOBS
+
+
+def cancel_job(conn: sqlite3.Connection, video_id: int, job_id: str | None) -> bool:
+    if job_id:
+        with _CANCEL_LOCK:
+            _CANCELLED_JOBS.add(job_id)
+    now = utc_now()
+    cur = conn.execute(
+        """
+        UPDATE videos
+        SET caption_state = CASE WHEN caption_state IN ('fetching', 'checking') THEN 'cancelled' ELSE caption_state END,
+            pipeline_stage = CASE WHEN caption_state IN ('fetching', 'checking') THEN 'CANCELLED' ELSE pipeline_stage END,
+            caption_job = '',
+            caption_message = CASE WHEN caption_state IN ('fetching', 'checking') THEN '已取消字幕获取任务' ELSE caption_message END,
+            caption_error_code = CASE WHEN caption_state IN ('fetching', 'checking') THEN 'TASK_INTERRUPTED' ELSE caption_error_code END,
+            caption_heartbeat_at = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (now, now, video_id),
+    )
+    return cur.rowcount > 0
+
+
+def recover_stale_job(conn: sqlite3.Connection, video_id: int | None = None) -> int:
+    """Detect and release zombie fetching/checking jobs whose heartbeat has gone stale."""
+    where = "WHERE caption_state IN ('fetching', 'checking')"
+    params: list[Any] = []
+    if video_id is not None:
+        where += " AND id = ?"
+        params.append(video_id)
+    rows = conn.execute(
+        f"SELECT id, caption_job, pipeline_stage, caption_heartbeat_at, updated_at FROM videos {where}",
+        params,
+    ).fetchall()
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    recovered = 0
+    for r in rows:
+        ts_raw = r["caption_heartbeat_at"] or r["updated_at"] or ""
+        if not ts_raw:
+            continue
+        try:
+            last_dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        stage = (r["pipeline_stage"] or "").lower()
+        limit = STALE_ASR_HEARTBEAT_SEC if "transcrib" in stage else STALE_HEARTBEAT_SEC
+        if (now_dt - last_dt).total_seconds() > limit:
+            if r["caption_job"]:
+                with _CANCEL_LOCK:
+                    _CANCELLED_JOBS.add(r["caption_job"])
+            conn.execute(
+                """
+                UPDATE videos
+                SET caption_state = 'failed',
+                    pipeline_stage = 'FAILED',
+                    caption_job = '',
+                    caption_error_code = 'TASK_INTERRUPTED',
+                    caption_message = '任务长时间无心跳响应，已自动释放，请点击「重试获取字幕」',
+                    caption_heartbeat_at = ?,
+                    updated_at = ?
+                WHERE id = ? AND caption_state IN ('fetching', 'checking')
+                """,
+                (now_iso, now_iso, r["id"]),
+            )
+            recovered += 1
+    return recovered
+
+
+def classify_caption_error(exc: Exception) -> tuple[str, str]:
+    """Map any exception to the unified 18-code taxonomy + clear Chinese user message (no secrets/URLs)."""
+    raw = str(exc or "").strip()
+    low = raw.lower()
+    if isinstance(exc, JobCancelled):
+        return "TASK_INTERRUPTED", "已取消字幕获取任务。"
+    if isinstance(exc, (CaptionTimeout, TimeoutError, httpx.TimeoutException)) or "timed out" in low or "timeout" in low:
+        return "NETWORK_TIMEOUT", "字幕获取已超时，视频和已有学习记录已保留，请点击重试。"
+    if isinstance(exc, sqlite3.OperationalError) and "locked" in low:
+        return "DATABASE_LOCKED", "本地数据库暂时繁忙，请稍后重试。"
+    if "socks" in low or "proxy" in low:
+        return "PROXY_ERROR", "当前网络代理无法连接字幕服务，请检查代理节点或设置。"
+    if "getaddrinfo" in low or "name or service not known" in low or "dns" in low:
+        return "DNS_ERROR", "域名解析失败，请检查网络连接或代理 DNS 设置。"
+    if "ssl" in low or "certificate" in low or "tls" in low:
+        return "TLS_ERROR", "安全连接（TLS）校验失败，请检查系统时间或网络环境。"
+    if isinstance(exc, RequestBlocked) or "人机验证" in raw or "not a bot" in low or "confirm you’re not a bot" in low or "confirm you're not a bot" in low:
+        return "REQUEST_BLOCKED", "当前网络节点触发了 YouTube 字幕访问限制（本工具不绕过验证）。请切换代理节点后重试，或点击「手动导入字幕」。"
+    if "429" in low or "too many requests" in low or "rate limit" in low:
+        return "RATE_LIMITED", "YouTube 暂时限流，请稍后再试。"
+    if "private video" in low or "私有视频" in raw:
+        return "PRIVATE_VIDEO", "该视频为私有视频，无权访问。"
+    if "sign in" in low or "登录" in raw or "年龄验证" in raw or "会员专享" in raw:
+        return "LOGIN_REQUIRED", "视频需要登录、会员权限或年龄验证，当前平台不绕过访问限制。"
+    if isinstance(exc, VideoUnavailable) or "unavailable" in low or "已下架" in raw:
+        return "VIDEO_UNAVAILABLE", "视频不可用、已删除或已下架。"
+    if isinstance(exc, TranscriptsDisabled) or "disabled" in low:
+        return "CAPTIONS_DISABLED", "该视频已关闭字幕功能，可尝试本地语音识别或手动导入字幕。"
+    if isinstance(exc, NoTranscriptFound) or "未提供原语言字幕" in raw or "未提供可用字幕" in raw:
+        return "NO_MATCHING_LANGUAGE", "该视频未提供匹配语言的字幕轨道。"
+    if "为空" in raw or "empty" in low:
+        return "EMPTY_CAPTION_RESPONSE", "字幕轨道存在，但暂时没有返回有效内容，请稍后重试。"
+    if isinstance(exc, CaptionParseError):
+        return "INVALID_CAPTION_FORMAT", f"字幕格式解析失败：{raw[:80]}"
+    if isinstance(exc, InvalidTrack):
+        return "VALIDATION_FAILED", f"字幕复验失败 · {raw[:100]}"
+    if isinstance(exc, asr.AudioDownloadError) or "语音识别" in raw:
+        return "TRANSCRIPTION_UNAVAILABLE", raw[:140] or "本地语音识别暂时不可用。"
+    if isinstance(exc, NoSource):
+        return "NO_MATCHING_LANGUAGE", raw[:140] or "未能获取到可用原语言字幕。"
+    return "INTERNAL_ERROR", f"字幕处理异常（{type(exc).__name__}），已有学习数据已保留，请点击重试。"
+
+
+class _JobTracer:
+    """Collects sanitized per-stage telemetry persisted into caption_diagnostics_json."""
+
+    def __init__(self, task_id: str, video_id: str, language: str):
+        self.task_id = task_id
+        self.video_id = video_id
+        self.language = language
+        self.started_at = utc_now()
+        self._t0 = time.monotonic()
+        self.provider = ""
+        self.events: list[dict[str, Any]] = []
+
+    def record(
+        self,
+        stage: str,
+        *,
+        provider: str = "",
+        status: str = "ok",
+        http_status: int | None = None,
+        error_code: str = "",
+        tracks_count: int | None = None,
+        cues_count: int | None = None,
+        detail: str = "",
+    ) -> None:
+        if provider:
+            self.provider = provider
+        ev: dict[str, Any] = {
+            "stage": stage,
+            "provider": provider or self.provider,
+            "status": status,
+            "elapsed_ms": int((time.monotonic() - self._t0) * 1000),
+            "at": utc_now(),
+        }
+        if http_status is not None:
+            ev["http_status"] = http_status
+        if error_code:
+            ev["error_code"] = error_code
+        if tracks_count is not None:
+            ev["tracks_count"] = tracks_count
+        if cues_count is not None:
+            ev["cues_count"] = cues_count
+        if detail:
+            # Never log URLs, tokens, or secrets
+            safe = re.sub(r"https?://\S+", "[url]", str(detail))
+            ev["detail"] = safe[:140]
+        self.events.append(ev)
+        if len(self.events) > 25:
+            self.events = self.events[-25:]
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "task_id": self.task_id,
+                "video_id": self.video_id,
+                "language": self.language,
+                "provider": self.provider,
+                "started_at": self.started_at,
+                "elapsed_ms": int((time.monotonic() - self._t0) * 1000),
+                "events": self.events,
+            },
+            ensure_ascii=False,
+        )
 
 
 @dataclass
@@ -293,13 +499,14 @@ def _build_bundle_from_tracks(
     job_id: str,
 ) -> TrackBundle:
     if words:
-        sentences = SemanticSentenceSegmenter(course_lang).segment(raw_cues, words)
+        sentences = SemanticSentenceSegmenter(course_lang).segment(raw_cues, words, strict_words=False)
         word_source = "caption"
-        coverage = sum(w.timing_source != "estimated" for w in words) / max(1,sum(len(c.text.split()) for c in raw_cues))
+        aligned_cnt = sum(1 for s in sentences for w in s.words if w.timing_source != "estimated")
+        coverage = aligned_cnt / max(1, sum(len(c.text.split()) for c in raw_cues))
         ver_level = "stage2_structural_semantic"
         ver_msg = f"YouTube 自动字幕 ({track_lang}) · {len(sentences)} 句 · 含精确词级时间戳"
     else:
-        sentences = SemanticSentenceSegmenter(course_lang).segment(raw_cues)
+        sentences = SemanticSentenceSegmenter(course_lang).segment(raw_cues, strict_words=False)
         if companion_asr_words:
             coverage = align_words_to_sentences(sentences, companion_asr_words, course_lang, source_tag="caption")
             word_source = "caption" if coverage >= 0.4 else "estimated"
@@ -340,20 +547,30 @@ def _build_bundle_from_tracks(
     return bundle
 
 
-def _retrieve_via_ytdlp(yt_id: str, lang: str, job_id: str, update_cb: Callable[[str, int, str], None] | None) -> TrackBundle | None:
+def _retrieve_via_ytdlp(yt_id: str, lang: str, job_id: str, update_cb: Callable[[str, int, str], None] | None, *, deadline: float | None = None, tracer: _JobTracer | None = None) -> TrackBundle | None:
     import yt_dlp
+
+    if is_cancelled(job_id):
+        raise JobCancelled("cancelled")
+    if deadline and time.monotonic() > deadline:
+        raise CaptionTimeout("字幕获取超出时间预算")
+    if update_cb:
+        update_cb("FETCHING_TRACKS", 28, "主接口受限，正在通过备用引擎（yt-dlp）查询字幕轨道…")
 
     ydl_opts = {
         "skip_download": True,
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "socket_timeout": 18,
+        "socket_timeout": 14,
     }
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=False)
     except Exception as exc:
+        if tracer:
+            code, _ = classify_caption_error(exc)
+            tracer.record("FETCHING_TRACKS", provider="yt-dlp", status="error", error_code=code, detail=str(exc))
         raise NoSource(asr.classify_ytdlp_error(str(exc))) from exc
 
     title = str(info.get("title") or "").strip()
@@ -374,24 +591,47 @@ def _retrieve_via_ytdlp(yt_id: str, lang: str, job_id: str, update_cb: Callable[
                 return k, fmts
         return None
 
+    last_dl_status: int | None = None
+
     def _download_fmts(fmts: list[dict]) -> tuple[list[ParsedCue], list[TimedWord]]:
+        nonlocal last_dl_status
         priority = {"json3": 0, "vtt": 1, "srv3": 2, "ttml": 3, "srv1": 4}
         ordered = sorted(fmts, key=lambda f: priority.get(str(f.get("ext", "")).lower(), 99))
         for f in ordered:
+            if is_cancelled(job_id):
+                raise JobCancelled("cancelled")
+            if deadline and time.monotonic() > deadline:
+                raise CaptionTimeout("下载字幕超时")
             ext = str(f.get("ext", "")).lower()
             try:
-                r = httpx.get(str(f["url"]), timeout=14.0, follow_redirects=True)
+                r = httpx.get(
+                    str(f["url"]),
+                    timeout=httpx.Timeout(connect=CONNECT_TIMEOUT_SEC, read=READ_TIMEOUT_SEC, write=8.0, pool=8.0),
+                    follow_redirects=True,
+                )
+                last_dl_status = r.status_code
                 if r.status_code != 200 or not r.text.strip():
+                    if tracer:
+                        tracer.record("DOWNLOADING_CAPTIONS", provider=f"yt-dlp:{ext}", status="empty", http_status=r.status_code)
+                    if r.status_code == 429:
+                        break
                     continue
                 if ext == "json3" or r.text.lstrip().startswith("{"):
                     cues, words = parse_json3_payload(r.json())
                     if cues:
+                        if tracer:
+                            tracer.record("DOWNLOADING_CAPTIONS", provider="yt-dlp:json3", status="ok", http_status=200, cues_count=len(cues))
                         return cues, words
                 elif ext in ("vtt", "srt"):
                     _, cues = parse_captions(r.text, "auto")
                     if cues:
+                        if tracer:
+                            tracer.record("DOWNLOADING_CAPTIONS", provider=f"yt-dlp:{ext}", status="ok", http_status=200, cues_count=len(cues))
                         return cues, []
-            except Exception:
+            except Exception as exc:
+                if tracer:
+                    code, _ = classify_caption_error(exc)
+                    tracer.record("DOWNLOADING_CAPTIONS", provider=f"yt-dlp:{ext}", status="error", error_code=code)
                 continue
         return [], []
 
@@ -456,6 +696,11 @@ def _retrieve_via_ytdlp(yt_id: str, lang: str, job_id: str, update_cb: Callable[
                 job_id=job_id,
             )
 
+    if manual_pick or auto_pick:
+        if last_dl_status == 429:
+            raise NoSource("YouTube 字幕接口返回 429 限流，请稍后或切换代理节点后重试")
+        raise NoSource("字幕轨道存在，但 YouTube 暂时返回了空内容，请稍后或切换代理节点后重试")
+
     # No matching captions via yt-dlp -> update metadata context before falling back to L4 ASR
     if update_cb and title:
         update_cb("transcribing_audio", 20, "该视频暂无原语言字幕，准备下载音轨执行本地语音识别…")
@@ -500,11 +745,25 @@ def retrieve(yt: str, lang: str):
     ctx = _ACTIVE_JOB_CTX.get() or {}
     job_id = str(ctx.get("job_id") or uuid4().hex)
     update_cb: Callable[[str, int, str], None] | None = ctx.get("update_cb")
+    tracer: _JobTracer | None = ctx.get("tracer")
+    deadline = time.monotonic() + CAPTION_BUDGET_SEC
+    lang_label = "俄语" if lang == "ru" else "西班牙语"
 
+    if is_cancelled(job_id):
+        raise JobCancelled("cancelled")
+    if update_cb:
+        update_cb("FETCHING_METADATA", 10, "正在读取视频信息…")
     meta = fetch_youtube_metadata(yt)
     title = meta["title"]
     channel = meta["channel"]
     duration_ms = 0
+    if tracer:
+        tracer.record("FETCHING_METADATA", provider="oembed", status="ok" if title else "empty", detail=title[:40])
+
+    if is_cancelled(job_id):
+        raise JobCancelled("cancelled")
+    if update_cb:
+        update_cb("FETCHING_TRACKS", 18, f"正在查找{lang_label}人工与自动字幕轨道…")
 
     yta_blocked = False
     try:
@@ -520,6 +779,14 @@ def retrieve(yt: str, lang: str):
             auto_tracks = [t for t in tracks if _lang_rank(t.language_code, lang) >= 0 and t.is_generated and _is_valid_source_track(getattr(t, "_url", ""), yt, t.language_code)]
             manual_tracks.sort(key=lambda t: _lang_rank(t.language_code, lang))
             auto_tracks.sort(key=lambda t: _lang_rank(t.language_code, lang))
+            if tracer:
+                tracer.record(
+                    "FETCHING_TRACKS",
+                    provider="youtube-transcript-api",
+                    status="ok",
+                    tracks_count=len(tracks),
+                    detail=f"manual={len(manual_tracks)} auto={len(auto_tracks)}",
+                )
 
             # Optional human aux tracks (strictly manual first, secondary tlang fallback if needed)
             aux_zh: list[ParsedCue] = []
@@ -564,13 +831,21 @@ def retrieve(yt: str, lang: str):
                                 pass
 
             if manual_tracks:
+                if update_cb:
+                    update_cb("DOWNLOADING_CAPTIONS", 35, f"已找到{lang_label}人工字幕，正在下载内容…")
                 for m_track in manual_tracks:
+                    if is_cancelled(job_id):
+                        raise JobCancelled("cancelled")
+                    if time.monotonic() > deadline:
+                        raise CaptionTimeout("字幕下载超时")
                     try:
                         m_cues, m_words = _fetch_yta_track(session, m_track, yt)
                         if not m_cues:
                             continue
+                        if update_cb:
+                            update_cb("SEGMENTING", 55, f"已获取 {len(m_cues)} 条人工字幕，正在智能断句与时间轴对齐…")
                         asr_words: list[TimedWord] = []
-                        if auto_tracks:
+                        if auto_tracks and time.monotonic() < deadline - 10:
                             try:
                                 _, asr_words = _fetch_yta_track(session, auto_tracks[0], yt)
                             except Exception:
@@ -594,15 +869,28 @@ def retrieve(yt: str, lang: str):
                     except RequestBlocked:
                         yta_blocked = True
                         break
-                    except Exception:
+                    except (JobCancelled, CaptionTimeout):
+                        raise
+                    except Exception as exc:
+                        if tracer:
+                            code, _ = classify_caption_error(exc)
+                            tracer.record("DOWNLOADING_CAPTIONS", provider="L1_manual", status="error", error_code=code, detail=str(exc))
                         continue
 
             if auto_tracks and not yta_blocked:
+                if update_cb:
+                    update_cb("DOWNLOADING_CAPTIONS", 38, f"正在下载{lang_label}自动字幕与词级时间轴…")
                 for a_track in auto_tracks:
+                    if is_cancelled(job_id):
+                        raise JobCancelled("cancelled")
+                    if time.monotonic() > deadline:
+                        raise CaptionTimeout("字幕下载超时")
                     try:
                         a_cues, a_words = _fetch_yta_track(session, a_track, yt)
                         if not a_cues:
                             continue
+                        if update_cb:
+                            update_cb("SEGMENTING", 58, f"已获取 {len(a_cues)} 条自动字幕，正在智能语义断句…")
                         return _build_bundle_from_tracks(
                             yt_id=yt,
                             course_lang=lang,
@@ -622,21 +910,32 @@ def retrieve(yt: str, lang: str):
                     except RequestBlocked:
                         yta_blocked = True
                         break
-                    except Exception:
+                    except (JobCancelled, CaptionTimeout):
+                        raise
+                    except Exception as exc:
+                        if tracer:
+                            code, _ = classify_caption_error(exc)
+                            tracer.record("DOWNLOADING_CAPTIONS", provider="L2_auto", status="error", error_code=code, detail=str(exc))
                         continue
-    except (TranscriptsDisabled, NoTranscriptFound):
-        pass
-    except RequestBlocked:
+    except (TranscriptsDisabled, NoTranscriptFound) as exc:
+        if tracer:
+            tracer.record("FETCHING_TRACKS", provider="youtube-transcript-api", status="empty", error_code=classify_caption_error(exc)[0])
+    except RequestBlocked as exc:
         yta_blocked = True
+        if tracer:
+            tracer.record("FETCHING_TRACKS", provider="youtube-transcript-api", status="blocked", error_code="REQUEST_BLOCKED")
     except VideoUnavailable as exc:
         raise NoSource("视频不可访问或已下架") from exc
-    except InvalidTrack:
+    except (InvalidTrack, JobCancelled, CaptionTimeout):
         raise
-    except Exception:
+    except Exception as exc:
         yta_blocked = True
+        if tracer:
+            code, _ = classify_caption_error(exc)
+            tracer.record("FETCHING_TRACKS", provider="youtube-transcript-api", status="error", error_code=code, detail=str(exc))
 
     # Level 3: yt-dlp extractor fallback
-    ytdlp_res = _retrieve_via_ytdlp(yt, lang, job_id, update_cb)
+    ytdlp_res = _retrieve_via_ytdlp(yt, lang, job_id, update_cb, deadline=deadline, tracer=tracer)
     if ytdlp_res and ytdlp_res.extractor_level != "NO_CAPTIONS_META":
         return ytdlp_res
     if ytdlp_res and ytdlp_res.extractor_level == "NO_CAPTIONS_META":
@@ -677,7 +976,7 @@ def retrieve(yt: str, lang: str):
         if not raw_cues or not words:
             raise NoSource("本地语音识别未能检测到可辨识的对应语言语音内容")
 
-        sentences = SemanticSentenceSegmenter(lang).segment(raw_cues, words)
+        sentences = SemanticSentenceSegmenter(lang).segment(raw_cues, words, strict_words=False)
         bundle = TrackBundle(
             video_id=yt,
             course_lang=lang,
@@ -712,6 +1011,7 @@ def enqueue(conn, tasks, video, action: str = "full", force: bool = False):
         "align_words": "正在补全单词级时间戳…",
         "verify_audio": "正在执行音频抽样复验…",
     }.get(action, "正在解析视频信息与字幕轨道…")
+    now = utc_now()
     conn.execute(
         """
         UPDATE videos
@@ -719,10 +1019,14 @@ def enqueue(conn, tasks, video, action: str = "full", force: bool = False):
             caption_state = 'fetching',
             pipeline_stage = ?,
             pipeline_progress = ?,
-            caption_message = ?
+            caption_message = ?,
+            caption_error_code = '',
+            caption_started_at = ?,
+            caption_heartbeat_at = ?,
+            caption_attempt_count = COALESCE(caption_attempt_count, 0) + 1
         WHERE id = ?
         """,
-        (job, stage, prog, msg, video["id"]),
+        (job, stage, prog, msg, now, now, video["id"]),
     )
     tasks.add_task(process, dict(video), job, action, force)
 
@@ -738,6 +1042,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
     vid = video["id"]
     yt = video["youtube_id"]
     lang = video.get("language_code") or "ru"
+    tracer = _JobTracer(job, yt, lang)
 
     def mark(
         state: str,
@@ -745,17 +1050,28 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
         *,
         stage: str | None = None,
         progress: int | None = None,
+        error_code: str | None = None,
         clear_job: bool = False,
     ) -> int:
+        now = utc_now()
         with get_conn() as conn:
-            sets = ["caption_state = ?", "caption_message = ?", "updated_at = ?"]
-            vals: list[Any] = [state, msg, utc_now()]
+            sets = [
+                "caption_state = ?",
+                "caption_message = ?",
+                "caption_heartbeat_at = ?",
+                "caption_diagnostics_json = ?",
+                "updated_at = ?",
+            ]
+            vals: list[Any] = [state, msg, now, tracer.to_json(), now]
             if stage is not None:
                 sets.append("pipeline_stage = ?")
                 vals.append(stage)
             if progress is not None:
                 sets.append("pipeline_progress = ?")
                 vals.append(max(0, min(100, int(progress))))
+            if error_code is not None:
+                sets.append("caption_error_code = ?")
+                vals.append(error_code)
             if clear_job:
                 sets.append("caption_job = ''")
             vals.extend([vid, job])
@@ -765,9 +1081,11 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             ).rowcount
 
     def update_progress(stage: str, pct: int, msg: str) -> None:
+        if is_cancelled(job):
+            raise JobCancelled("cancelled")
         mark("fetching", msg, stage=stage, progress=pct, clear_job=False)
 
-    token = _ACTIVE_JOB_CTX.set({"job_id": job, "update_cb": update_progress})
+    token = _ACTIVE_JOB_CTX.set({"job_id": job, "update_cb": update_progress, "tracer": tracer})
     try:
         if action in ("auto_repair", "retranslate", "align_words", "verify_audio"):
             with get_conn() as conn:
@@ -976,19 +1294,37 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                 """,
                 ("partial" if still_missing else "completed", final_msg, utc_now(), vid, job),
             )
-    except InvalidTrack as e:
-        mark("failed", "字幕复验失败 · " + str(e), stage="failed", progress=0, clear_job=True)
-    except asr.AudioDownloadError as e:
-        mark("failed", str(e), stage="failed", progress=0, clear_job=True)
-    except NoSource as e:
-        mark("failed", str(e), stage="failed", progress=0, clear_job=True)
-    except (TranscriptsDisabled, NoTranscriptFound):
-        mark("failed", "未提供可用字幕，且语音识别未能完成", stage="failed", progress=0, clear_job=True)
-    except RequestBlocked:
-        mark("failed", "YouTube 暂时拒绝字幕请求，请稍后重试", stage="failed", progress=0, clear_job=True)
-    except VideoUnavailable:
-        mark("failed", "视频不可访问或已下架", stage="failed", progress=0, clear_job=True)
+    except JobCancelled:
+        tracer.record("CANCELLED", status="cancelled", error_code="TASK_INTERRUPTED")
+        mark("cancelled", "已取消字幕获取任务", stage="CANCELLED", progress=0, error_code="TASK_INTERRUPTED", clear_job=True)
     except Exception as e:
-        mark("failed", f"字幕获取或处理失败（{type(e).__name__}: {str(e)[:80]}），请检查网络后重试", stage="failed", progress=0, clear_job=True)
+        code, msg = classify_caption_error(e)
+        tracer.record("FAILED", status="error", error_code=code, detail=str(e))
+        mark("failed", msg, stage="FAILED", progress=0, error_code=code, clear_job=True)
     finally:
+        # Absolute guarantee: never leave this job stuck in fetching/checking
+        with get_conn() as conn:
+            stuck = conn.execute(
+                "SELECT caption_state FROM videos WHERE id = ? AND caption_job = ?",
+                (vid, job),
+            ).fetchone()
+            if stuck and stuck["caption_state"] in ("fetching", "checking"):
+                now = utc_now()
+                conn.execute(
+                    """
+                    UPDATE videos
+                    SET caption_state = 'failed',
+                        pipeline_stage = 'FAILED',
+                        caption_job = '',
+                        caption_error_code = 'TASK_INTERRUPTED',
+                        caption_message = '任务异常结束，已自动释放状态，请点击重试',
+                        caption_heartbeat_at = ?,
+                        caption_diagnostics_json = ?,
+                        updated_at = ?
+                    WHERE id = ? AND caption_job = ?
+                    """,
+                    (now, tracer.to_json(), now, vid, job),
+                )
+        with _CANCEL_LOCK:
+            _CANCELLED_JOBS.discard(job)
         _ACTIVE_JOB_CTX.reset(token)
