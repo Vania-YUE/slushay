@@ -331,3 +331,21 @@ def test_opt_in_translation(video, monkeypatch):
         ]
         == 2
     )
+
+
+def test_fine_phrase_protection_for_future_imports():
+    raw = [
+        ParsedCue(0, 0, 3200, "на этом канале в первый раз, то добро"),
+        ParsedCue(1, 3400, 6800, "пожаловать в нашу дружную компанию! А если"),
+        ParsedCue(2, 7000, 10200, "не в первый раз, то я снова рада вас"),
+        ParsedCue(3, 10400, 12800, "видеть! Последствия"),
+        ParsedCue(4, 13700, 15800, "– то, что было."),
+    ]
+    out = SemanticSentenceSegmenter("ru").segment(raw)
+    texts = [s.text for s in out]
+    assert texts == [
+        "на этом канале в первый раз, то добро пожаловать в нашу дружную компанию!",
+        "А если не в первый раз, то я снова рада вас видеть!",
+        "Последствия – то, что было.",
+    ]
+    assert SentenceIntegrityValidator().validate(raw, out)["ok"]

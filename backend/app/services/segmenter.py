@@ -12,7 +12,7 @@ from .russian_nlp import get_analyzer
 REAL = {"caption", "aligned", "asr"}
 ABBR = re.compile(r"(?:^|\s)(?:т|т\.\s*[едп]|г|ул|им|sr|sra|dr|etc)\.$", re.I)
 JOIN = set(
-    "и но или что чтобы потому если когда хотя который которая которые как так ведь пока где а в на к из от с по за без до для о об буду будет нужно можно que porque aunque si como cuando pero y o de en a para por con el la los las un una voy va".split()
+    "и но или что чтобы потому если когда хотя который которая которые как так ведь пока где а в на к из от с по за без до для о об не ни то бы ли же вот этот эта это эти этой этого мой моя моё мои наш наша наше наши ваш ваша свой своя добро буду будет нужно можно que porque aunque si como cuando pero y o de en a para por con el la los las un una no ni muy más menos me te se nos os lo le les mi mis tu tus su sus este esta estos estas ese esa voy va".split()
 )
 SUB = set(
     "что чтобы потому если когда хотя который которая которые где que porque aunque cuando".split()
@@ -105,6 +105,8 @@ class SemanticSentenceSegmenter:
         boundaries = set()
         if self.lang == "ru":
             boundaries = {s.stop for s in sentenize(" ".join(texts))}
+        term_count = sum(1 for t in texts if re.search(r'[.!?]["»”]*$', t))
+        is_punctuated = len(texts) > 0 and (term_count / max(1, len(texts))) >= 0.03
         hints = set(self.hook(tuple(texts))) if self.hook else set()
         out = []
         begin = offset = 0
@@ -156,13 +158,14 @@ class SemanticSentenceSegmenter:
             gap = units[i + 1][0] - units[i][1]
             duration = units[i][1] - units[begin][0]
             change = units[i][2] != units[i + 1][2]
+            abbr = ABBR.search(tail) or re.fullmatch(r"[А-ЯЁA-Z]\.", current)
+            terminal = bool(re.search(r'\.["»”]*$', current) and not abbr)
+            prev_ended = terminal or bool(re.search(r'[?!…]["»”]*$', current))
             turn = bool(
                 re.search(r'[?!]["»”]*$', current)
                 or nxt.startswith(("¿", "¡"))
-                or (change and nxt.startswith(("—", "–", "-")))
+                or (change and nxt.startswith(("—", "–", "-")) and (prev_ended or gap >= 1200))
             )
-            abbr = ABBR.search(tail) or re.fullmatch(r"[А-ЯЁA-Z]\.", current)
-            terminal = re.search(r'\.["»”]*$', current) and not abbr
             filler = current.endswith("...") and nxt[0].islower()
             if filler:
                 terminal = False
@@ -172,24 +175,52 @@ class SemanticSentenceSegmenter:
                 and (change or duration >= self.minimum)
                 and not terminal
             ):
+                pa, pb = pos(a), pos(b)
                 protected = (
                     protected
-                    or pos(a) == "PREP"
-                    or (pos(a) == "VERB" and pos(b) == "INFN")
-                    or (current.istitle() and nxt.istitle() and pos(a) == "NOUN")
+                    or pa in ("PREP", "ADJF")
+                    or (pa == "VERB" and pb == "INFN")
+                    or (pa == "ADJS" and pb in ("NPRO", "INFN"))
+                    or (pa == "NPRO" and pb == "INFN")
+                    or (current.istitle() and nxt.istitle() and pa == "NOUN")
                 )
             if (a, b) in {
                 ("таким", "образом"),
                 ("несмотря", "на"),
                 ("потому", "что"),
                 ("так", "как"),
+                ("добро", "пожаловать"),
+                ("до", "свидания"),
+                ("может", "быть"),
+                ("слава", "богу"),
+                ("то", "есть"),
+                ("в", "первый"),
+                ("первый", "раз"),
+                ("в", "общем"),
+                ("самом", "деле"),
                 ("sin", "embargo"),
                 ("por", "ejemplo"),
+                ("por", "favor"),
+                ("sin", "duda"),
+                ("de", "hecho"),
                 ("tener", "que"),
+                ("darse", "cuenta"),
+                ("lo", "mejor"),
             }:
                 protected = True
             if not protected:
                 safe = i + 1
+            mid_sentence_lower = is_punctuated and nxt[0].islower() and not current.endswith((",", ":", ";"))
+            pause_break = (
+                (gap >= 1600 if not mid_sentence_lower else gap >= 2800)
+                or (
+                    duration >= self.minimum
+                    and (
+                        (gap >= 750 and not (is_punctuated and nxt[0].islower()))
+                        or offset - 1 in boundaries
+                    )
+                )
+            )
             if (
                 turn
                 or terminal
@@ -197,11 +228,7 @@ class SemanticSentenceSegmenter:
                     not protected
                     and (
                         i + 1 in hints
-                        or gap >= 1600
-                        or (
-                            duration >= self.minimum
-                            and (gap >= 750 or offset - 1 in boundaries)
-                        )
+                        or pause_break
                         or (
                             duration >= self.target
                             and (change or current.endswith((",", ":", ";")))
