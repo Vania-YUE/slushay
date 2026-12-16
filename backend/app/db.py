@@ -314,8 +314,16 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: s
 def init_db(db_path: Path | None = None) -> None:
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
-        for name in ('caption_state','caption_message','caption_job'):
+        for name in ('caption_state','caption_message','caption_job','pipeline_stage','verification_level','word_timing_source'):
             _ensure_column(conn, "videos", name, "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "videos", "pipeline_progress", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "videos", "word_timing_coverage", "REAL NOT NULL DEFAULT 0")
+        _ensure_column(conn, "sentences", "timing_source", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "sentences", "translation_state", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "token_occurrences", "start_ms", "INTEGER")
+        _ensure_column(conn, "token_occurrences", "end_ms", "INTEGER")
+        _ensure_column(conn, "token_occurrences", "timing_source", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "token_occurrences", "confidence", "REAL NOT NULL DEFAULT 0")
         # Non-destructive incremental V2.1 migrations (existing data defaults safely to 'ru')
         _ensure_column(conn, "videos", "language_code", "TEXT NOT NULL DEFAULT 'ru'")
         _ensure_column(conn, "lemmas", "language_code", "TEXT NOT NULL DEFAULT 'ru'")

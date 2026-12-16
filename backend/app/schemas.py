@@ -50,6 +50,11 @@ class SentenceMergeRequest(BaseModel):
     next_sentence_id: int
 
 
+class PipelineRunRequest(BaseModel):
+    action: Literal["auto_repair", "refetch_captions", "retranslate", "align_words", "verify_audio"] = "auto_repair"
+    force: bool = False
+
+
 class MorphAnalyzeRequest(BaseModel):
     word: str
     sentence: str = ""

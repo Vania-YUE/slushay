@@ -17,7 +17,30 @@ async def lifespan(_app: FastAPI):
     init_db()
     from app.db import get_conn
     with get_conn() as conn:
-        conn.execute("UPDATE videos SET caption_state='failed',caption_message='上次处理被中断，请重试',caption_job='' WHERE caption_state IN ('fetching','checking')")
+        conn.execute(
+            """
+            UPDATE videos
+            SET caption_state = CASE
+                    WHEN EXISTS(SELECT 1 FROM sentences s WHERE s.video_id = videos.id) THEN 'ready'
+                    ELSE 'failed'
+                END,
+                pipeline_stage = CASE
+                    WHEN EXISTS(SELECT 1 FROM sentences s WHERE s.video_id = videos.id) THEN 'partial'
+                    ELSE 'failed'
+                END,
+                caption_message = CASE
+                    WHEN EXISTS(SELECT 1 FROM sentences s WHERE s.video_id = videos.id)
+                        THEN '上次后台补全被中断，可点击继续自动补全'
+                    ELSE '上次处理被中断，请点击重试'
+                END,
+                caption_job = ''
+            WHERE caption_state IN ('fetching', 'checking')
+               OR pipeline_stage IN (
+                   'parsing_video', 'fetching_captions', 'transcribing_audio',
+                   'verifying_captions', 'aligning_words', 'translating_zh', 'translating_en'
+               )
+            """
+        )
     yield
 
 

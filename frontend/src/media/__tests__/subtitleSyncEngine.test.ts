@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { SubtitleSyncEngine, type SyncCue } from '../subtitleSyncEngine';
+import {
+  computeWordSeekMs,
+  findActiveTokenIndex,
+  SubtitleSyncEngine,
+  type SyncCue,
+} from '../subtitleSyncEngine';
 
 const FIXTURE_CUES: SyncCue[] = [
   { id: 1, start_ms: 1000, end_ms: 4500 },
@@ -170,4 +175,27 @@ it('adopts a distant position after seeking with native player controls', () => 
   expect(e.tick(18010, true).seekToMs).toBe(14500);
   expect(e.tick(2300, true, Date.now()+900).command).toBe('none');
   expect(e.tick(4550, true, Date.now()+3200).seekToMs).toBe(1000);
+});
+
+describe('Word-level intensive listening sync', () => {
+  it('computes non-negative pre-roll word seek targets with subtitle offset', () => {
+    expect(computeWordSeekMs(12960, 0, 140)).toBe(12820);
+    expect(computeWordSeekMs(80, 0, 140)).toBe(0);
+    expect(computeWordSeekMs(12960, 200, 150)).toBe(13010);
+  });
+
+  it('tracks active token across speech, punctuation skips, and micro-gaps', () => {
+    const tokens = [
+      { is_punctuation: 0, start_ms: 12100, end_ms: 12350 },
+      { is_punctuation: 0, start_ms: 12380, end_ms: 12900 },
+      { is_punctuation: 0, start_ms: 12960, end_ms: 13480 },
+      { is_punctuation: 1, start_ms: null, end_ms: null },
+    ];
+    expect(findActiveTokenIndex(tokens, 12000)).toBe(-1);
+    expect(findActiveTokenIndex(tokens, 12100)).toBe(0);
+    expect(findActiveTokenIndex(tokens, 12365)).toBe(0); // 15ms micro-gap stays steady
+    expect(findActiveTokenIndex(tokens, 12960)).toBe(2);
+    expect(findActiveTokenIndex(tokens, 13479)).toBe(2);
+    expect(findActiveTokenIndex(tokens, 13900)).toBe(-1);
+  });
 });

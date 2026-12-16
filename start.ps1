@@ -22,13 +22,13 @@ if ($Rebuild -or -not (Test-Path "$Root\frontend\dist\index.html")) {
 Push-Location "$Root\backend"
 try {
     $Python = Join-Path $PWD ".venv\Scripts\python.exe"
-    if (!(Test-Path $Python) -or !(Test-Path ".venv\Lib\site-packages\youtube_transcript_api") -or !(Test-Path ".venv\Lib\site-packages\pymorphy3")) {
+    if (!(Test-Path $Python) -or !(Test-Path ".venv\Lib\site-packages\youtube_transcript_api") -or !(Test-Path ".venv\Lib\site-packages\yt_dlp") -or !(Test-Path ".venv\Lib\site-packages\faster_whisper") -or !(Test-Path ".venv\Lib\site-packages\pymorphy3")) {
         $Base = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
         $Uv = (Get-Command uv.exe -ErrorAction SilentlyContinue).Source
         if (!$Uv) { $Uv = "$HOME\.local\bin\uv.exe" }
         if (!(Test-Path $Uv)) { throw "Install uv first: https://docs.astral.sh/uv/" }
-        if (Test-Path $Base) { & $Uv sync --frozen --python $Base }
-        else { & $Uv sync --frozen }
+        if (Test-Path $Base) { & $Uv sync --python $Base }
+        else { & $Uv sync }
         if ($LASTEXITCODE) {throw "Backend dependency install failed"}
     }
     $Url = "http://127.0.0.1:$Port"

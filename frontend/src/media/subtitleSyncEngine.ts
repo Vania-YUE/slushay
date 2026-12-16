@@ -232,3 +232,46 @@ export class SubtitleSyncEngine {
     return { ...current, command: 'seek', seekToMs };
   }
 }
+
+export interface TimedTokenLike {
+  is_punctuation?: number;
+  start_ms?: number | null;
+  end_ms?: number | null;
+}
+
+/**
+ * Compute target player seek position for a clicked word (with pre-roll lead and global subtitle offset).
+ */
+export function computeWordSeekMs(
+  wordStartMs: number,
+  subtitleOffsetMs = 0,
+  wordLeadMs = 140,
+): number {
+  return Math.max(0, Math.round(wordStartMs + subtitleOffsetMs - wordLeadMs));
+}
+
+/**
+ * Find the currently spoken non-punctuation token index inside an active sentence.
+ * Expects timeMs already adjusted by -subtitleOffsetMs (matching raw token timestamps).
+ */
+export function findActiveTokenIndex(tokens: TimedTokenLike[] | undefined, rawTimeMs: number): number {
+  if (!tokens || tokens.length === 0) return -1;
+  let lastStarted = -1;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.is_punctuation || t.start_ms === null || t.start_ms === undefined) continue;
+    const end = t.end_ms ?? t.start_ms + 250;
+    if (t.start_ms <= rawTimeMs && rawTimeMs < end) {
+      return i;
+    }
+    if (t.start_ms <= rawTimeMs) {
+      lastStarted = i;
+    }
+  }
+  // If playback is inside a short micro-gap (< 280ms) right after a token, keep that token lit without flickering
+  if (lastStarted >= 0) {
+    const prevEnd = tokens[lastStarted].end_ms ?? (tokens[lastStarted].start_ms ?? 0) + 250;
+    if (rawTimeMs - prevEnd < 260) return lastStarted;
+  }
+  return -1;
+}

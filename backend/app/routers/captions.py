@@ -16,7 +16,11 @@ from app.schemas import (
 from app.services.captions import (
     CaptionParseError,
     ParsedCue,
+    PreparedSentence,
+    TimedWord,
     align_translation_by_interval,
+    align_words_to_sentences,
+    norm_match_token,
     parse_captions,
     resegment_raw_cues,
 )
@@ -35,13 +39,34 @@ def _upsert_tokens_for_sentence(
     sentence_id: int,
     text: str,
     language_code: str = "ru",
+    aligned_words: list[TimedWord] | None = None,
 ) -> None:
     conn.execute("DELETE FROM token_occurrences WHERE sentence_id = ?", (sentence_id,))
     adapter = get_adapter(language_code)
     tokens = adapter.tokenize(text)
     now = utc_now()
 
-    for tok in tokens:
+    non_punct_indices = [idx for idx, t in enumerate(tokens) if not t["is_punctuation"]]
+    word_map: dict[int, TimedWord] = {}
+    if aligned_words:
+        if len(aligned_words) == len(non_punct_indices):
+            for tok_idx, tw in zip(non_punct_indices, aligned_words):
+                word_map[tok_idx] = tw
+        else:
+            # Best-effort monotonic match when punctuation/hyphens differ slightly
+            wi = 0
+            for tok_idx in non_punct_indices:
+                t_norm = norm_match_token(tokens[tok_idx]["surface"])
+                while wi < len(aligned_words) and norm_match_token(aligned_words[wi].text) != t_norm:
+                    if wi + 1 < len(aligned_words) and norm_match_token(aligned_words[wi + 1].text) == t_norm:
+                        wi += 1
+                        break
+                    break
+                if wi < len(aligned_words):
+                    word_map[tok_idx] = aligned_words[wi]
+                    wi += 1
+
+    for tok_pos, tok in enumerate(tokens):
         word_form_id = None
         lemma_id = None
         if not tok["is_punctuation"] and adapter.is_target_word(tok["surface"]):
@@ -152,12 +177,14 @@ def _upsert_tokens_for_sentence(
                         )
                         word_form_id = cur.lastrowid
 
+        tw = word_map.get(tok_pos) if not tok["is_punctuation"] else None
         conn.execute(
             """
             INSERT INTO token_occurrences (
                 sentence_id, video_id, token_index, surface, normalized,
-                start_char, end_char, word_form_id, lemma_id, is_punctuation
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                start_char, end_char, word_form_id, lemma_id, is_punctuation,
+                start_ms, end_ms, timing_source, confidence
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 sentence_id,
@@ -170,6 +197,10 @@ def _upsert_tokens_for_sentence(
                 word_form_id,
                 lemma_id,
                 1 if tok["is_punctuation"] else 0,
+                tw.start_ms if tw else None,
+                tw.end_ms if tw else None,
+                tw.timing_source if tw else "",
+                tw.confidence if tw else 0.0,
             ),
         )
 
@@ -297,9 +328,13 @@ def ingest_sentences_for_video(
     track_lang: str = "ru",
     replace_existing: bool = True,
     verified=None,
+    bundle=None,
 ) -> dict:
     try:
-        if verified:
+        if bundle is not None:
+            cues = bundle.raw_cues
+            resolved_fmt = bundle.extractor_level
+        elif verified:
             job, yt, cues, kind, reason, duration = verified
             resolved_fmt = "youtube_asr" if kind == "自动" else "youtube_manual"
         else:
@@ -310,9 +345,15 @@ def ingest_sentences_for_video(
     now = utc_now()
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        if verified and not conn.execute("SELECT 1 FROM videos WHERE id=? AND caption_job=? AND youtube_id=? AND language_code=?", (video_id,job,yt,track_lang)).fetchone():
+        if bundle is not None:
+            if not conn.execute(
+                "SELECT 1 FROM videos WHERE id=? AND caption_job=? AND youtube_id=? AND language_code=?",
+                (video_id, bundle.job_id, bundle.video_id, bundle.course_lang),
+            ).fetchone():
+                return {}
+        elif verified and not conn.execute("SELECT 1 FROM videos WHERE id=? AND caption_job=? AND youtube_id=? AND language_code=?", (video_id,job,yt,track_lang)).fetchone():
             return {}
-        vid = conn.execute("SELECT id, language_code FROM videos WHERE id = ?", (video_id,)).fetchone()
+        vid = conn.execute("SELECT id, title, channel, youtube_id, language_code FROM videos WHERE id = ?", (video_id,)).fetchone()
         if not vid:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
         video_lang = vid["language_code"] or "ru"
@@ -336,47 +377,130 @@ def ingest_sentences_for_video(
             )
             cue_ids.append(cur.lastrowid)
 
+        if bundle is not None:
+            for aux_lang, aux_cues in (("zh", bundle.aux_zh_cues), ("en", bundle.aux_en_cues)):
+                if aux_cues:
+                    conn.execute("DELETE FROM raw_cues WHERE video_id = ? AND track_lang = ?", (video_id, aux_lang))
+                    for ac in aux_cues:
+                        conn.execute(
+                            """
+                            INSERT INTO raw_cues (video_id, track_lang, cue_index, start_ms, end_ms, raw_text, source_type, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (video_id, aux_lang, ac.cue_index, ac.start_ms, ac.end_ms, ac.text, "youtube_manual_aux", now),
+                        )
+
         if is_primary_track:
             if replace_existing:
                 saved = _snapshot(conn, video_id)
                 conn.execute("DELETE FROM sentences WHERE video_id = ?", (video_id,))
             created_sentences = 0
-            for idx, (cue, cid) in enumerate(zip(cues, cue_ids)):
-                cur = conn.execute(
-                    """
-                    INSERT INTO sentences (
-                        video_id, seq_index, start_ms, end_ms, text_ru,
-                        raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-                    """,
-                    (
-                        video_id,
-                        idx,
-                        cue.start_ms,
-                        cue.end_ms,
-                        cue.text,
-                        json.dumps([cid]),
-                        cue.text,
-                        cue.start_ms,
-                        cue.end_ms,
-                    ),
-                )
-                _upsert_tokens_for_sentence(conn, video_id, cur.lastrowid, cue.text, video_lang)
-                created_sentences += 1
+            if bundle is not None:
+                for idx, sent in enumerate(bundle.sentences):
+                    mapped_cue_ids = [cue_ids[i] for i in sent.raw_cue_indices if 0 <= i < len(cue_ids)]
+                    if not mapped_cue_ids and cue_ids:
+                        mapped_cue_ids = [cue_ids[min(idx, len(cue_ids) - 1)]]
+                    cur = conn.execute(
+                        """
+                        INSERT INTO sentences (
+                            video_id, seq_index, start_ms, end_ms, text_ru, timing_source,
+                            raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                        """,
+                        (
+                            video_id,
+                            idx,
+                            sent.start_ms,
+                            sent.end_ms,
+                            sent.text,
+                            sent.timing_source or bundle.word_timing_source,
+                            json.dumps(mapped_cue_ids),
+                            sent.text,
+                            sent.start_ms,
+                            sent.end_ms,
+                        ),
+                    )
+                    _upsert_tokens_for_sentence(conn, video_id, cur.lastrowid, sent.text, video_lang, aligned_words=sent.words)
+                    created_sentences += 1
+            else:
+                for idx, (cue, cid) in enumerate(zip(cues, cue_ids)):
+                    cur = conn.execute(
+                        """
+                        INSERT INTO sentences (
+                            video_id, seq_index, start_ms, end_ms, text_ru,
+                            raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms
+                        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                        """,
+                        (
+                            video_id,
+                            idx,
+                            cue.start_ms,
+                            cue.end_ms,
+                            cue.text,
+                            json.dumps([cid]),
+                            cue.text,
+                            cue.start_ms,
+                            cue.end_ms,
+                        ),
+                    )
+                    _upsert_tokens_for_sentence(conn, video_id, cur.lastrowid, cue.text, video_lang)
+                    created_sentences += 1
 
             if replace_existing:
                 _realign_secondary_tracks(conn, video_id)
                 _relink(conn, video_id, saved)
             max_end = max((c.end_ms for c in cues), default=0)
-            conn.execute(
-                "UPDATE videos SET duration_ms = MAX(duration_ms, ?), updated_at = ? WHERE id = ?",
-                (max_end, now, video_id),
-            )
-            if verified:
-                conn.execute("""UPDATE videos SET caption_state='ready',caption_message=?,caption_job='',
-                    duration_ms=CASE WHEN ?>0 THEN ? ELSE duration_ms END WHERE id=?""",(reason,duration,duration,video_id))
+            if bundle is not None:
+                placeholder_prefix = f"({vid['youtube_id']})"
+                new_title = bundle.title if (bundle.title and (not vid["title"] or placeholder_prefix in vid["title"])) else vid["title"]
+                new_channel = bundle.channel or vid["channel"]
+                conn.execute(
+                    """
+                    UPDATE videos
+                    SET title = ?,
+                        channel = ?,
+                        duration_ms = CASE WHEN ? > 0 THEN MAX(duration_ms, ?) ELSE MAX(duration_ms, ?) END,
+                        caption_state = 'ready',
+                        caption_message = ?,
+                        verification_level = ?,
+                        word_timing_source = ?,
+                        word_timing_coverage = ?,
+                        pipeline_stage = 'translating_zh',
+                        pipeline_progress = 74,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        new_title,
+                        new_channel,
+                        bundle.duration_ms,
+                        bundle.duration_ms,
+                        max_end,
+                        bundle.verification_summary,
+                        bundle.verification_level,
+                        bundle.word_timing_source,
+                        bundle.word_timing_coverage,
+                        now,
+                        video_id,
+                    ),
+                )
             else:
-                conn.execute("UPDATE videos SET caption_state='manual',caption_message='手动导入',caption_job='' WHERE id=?",(video_id,))
+                conn.execute(
+                    "UPDATE videos SET duration_ms = MAX(duration_ms, ?), updated_at = ? WHERE id = ?",
+                    (max_end, now, video_id),
+                )
+                if verified:
+                    conn.execute(
+                        """UPDATE videos SET caption_state='ready',caption_message=?,caption_job='',
+                           pipeline_stage='completed', pipeline_progress=100,
+                           duration_ms=CASE WHEN ?>0 THEN ? ELSE duration_ms END WHERE id=?""",
+                        (reason, duration, duration, video_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE videos SET caption_state='manual',caption_message='手动导入',caption_job='',pipeline_stage='completed',pipeline_progress=100 WHERE id=?",
+                        (video_id,),
+                    )
             return {"format": resolved_fmt, "track_lang": effective_track, "imported_cues": len(cues), "sentences": created_sentences}
 
         # Secondary track alignment (zh / en) by time interval

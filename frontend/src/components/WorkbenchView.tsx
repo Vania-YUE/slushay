@@ -3,13 +3,11 @@ import './workbench.css';
 import { LocalMediaAdapter } from '../media/localMediaAdapter';
 import {
   StickyNote, RotateCw, SlidersHorizontal, X, MonitorPlay, BookOpenText, ArrowLeft,
-  Bookmark,
   BookMarked,
-  Check,
   ChevronLeft,
   ChevronRight,
-  Edit3,
   ExternalLink,
+  EyeOff,
   FileUp,
   Languages,
   Lock,
@@ -26,6 +24,7 @@ import {
   Volume1,
   Volume2,
   VolumeX,
+  Wrench,
 } from 'lucide-react';
 import { api } from '../api/client';
 import {
@@ -34,9 +33,15 @@ import {
   type PlayerErrorInfo,
   type PlayerState,
 } from '../media/playerAdapter';
-import { SubtitleSyncEngine } from '../media/subtitleSyncEngine';
+import { SentenceRow, type EditDraftState } from './SentenceRow';
+import {
+  computeWordSeekMs,
+  findActiveTokenIndex,
+  SubtitleSyncEngine,
+} from '../media/subtitleSyncEngine';
 import type {
   CompareTranslationItem,
+  DisplayMode,
   LanguageConfig,
   LearningLanguage,
   MasteryStatus,
@@ -136,11 +141,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [abStartMs, setAbStartMs] = useState<number | null>(null);
   const [abEndMs, setAbEndMs] = useState<number | null>(null);
 
-  // Right pane display settings
+  // Right pane display settings (5 trilingual/blind modes persisted in localStorage)
   const [searchText, setSearchText] = useState('');
-  const [showRu, setShowRu] = useState(true);
-  const [showZh, setShowZh] = useState(true);
-  const [showEn, setShowEn] = useState(true);
+  const [displayMode, setDisplayMode] = useState<DisplayMode>(() => {
+    const saved = localStorage.getItem('slushay_display_mode');
+    if (saved && ['all', 'source_zh', 'source_en', 'source_only', 'blind'].includes(saved)) {
+      return saved as DisplayMode;
+    }
+    return 'all';
+  });
+  const [revealedSentences, setRevealedSentences] = useState<Set<number>>(() => new Set());
+  const [collapsedTransIds, setCollapsedTransIds] = useState<Set<number>>(() => new Set());
+  const [wordLeadMs, setWordLeadMs] = useState<number>(() => {
+    const raw = Number(localStorage.getItem('slushay_word_lead_ms') ?? '140');
+    return Number.isFinite(raw) && raw >= 0 && raw <= 400 ? raw : 140;
+  });
   const [stressMode, setStressMode] = useState<StressMode>('reliable');
   const [autoFollow, setAutoFollow] = useState(true);
   const [userScrolledAway, setUserScrolledAway] = useState(false);
@@ -150,17 +165,44 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     localStorage.setItem('slushay_font', String(ruFontSize));
     localStorage.setItem('slushay_leading', String(lineHeight));
     localStorage.setItem('slushay_word_color', showMasteryColors ? '1' : '0');
-  }, [ruFontSize, lineHeight, showMasteryColors]);
+    localStorage.setItem('slushay_display_mode', displayMode);
+    localStorage.setItem('slushay_word_lead_ms', String(wordLeadMs));
+  }, [ruFontSize, lineHeight, showMasteryColors, displayMode, wordLeadMs]);
 
-  // Modals & batch translate
+  // Modals & batch translate & pipeline repair menu
   const [showImport, setShowImport] = useState(false);
   const [showInsights, setShowInsights] = useState(false);
+  const [showRepairMenu, setShowRepairMenu] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchStatus, setBatchStatus] = useState('');
 
+  // Word-level intensive listening drill state & right-click menu
+  const [focusedWord, setFocusedWord] = useState<{
+    sentenceId: number;
+    token: TokenOccurrence;
+    sentence: SentenceItem;
+  } | null>(null);
+  const [wordLoopWindow, setWordLoopWindow] = useState<{
+    mode: 'once' | 'loop' | 'context';
+    startMs: number;
+    endMs: number;
+    sentenceId: number;
+    tokenId: number;
+  } | null>(null);
+  const wordLoopRef = useRef<typeof wordLoopWindow>(null);
+  wordLoopRef.current = wordLoopWindow;
+  const wordSeekCooldownRef = useRef(0);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    sentence: SentenceItem;
+    token: TokenOccurrence;
+  } | null>(null);
+  const autoRepairedVideoRef = useRef<number>(0);
+
   // Inline sentence editor
   const [editingSentenceId, setEditingSentenceId] = useState<number | null>(null);
-  const [editDraft, setEditDraft] = useState({ text_ru: '', text_zh: '', text_en: '', start_ms: 0, end_ms: 0 });
+  const [editDraft, setEditDraft] = useState<EditDraftState>({ text_ru: '', text_zh: '', text_en: '', start_ms: 0, end_ms: 0 });
 
   // Word / Phrase Inspector & Hover Tooltip
   const [selectedLookup, setSelectedLookup] = useState<{
@@ -185,6 +227,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     lemma: string;
     zh: string;
     en: string;
+    startMs?: number | null;
+    timingSource?: string;
     x: number;
     y: number;
     above: boolean;
@@ -330,6 +374,26 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         setMuted(adapter.isMuted());
         setPlaybackRate(adapter.getPlaybackRate());
       }
+
+      // Word-level bounded playback / loop guard
+      const wl = wordLoopRef.current;
+      if (wl && isPlaying) {
+        const nowWall = Date.now();
+        if (tMs >= wl.endMs - 30 && nowWall - wordSeekCooldownRef.current > 240) {
+          wordSeekCooldownRef.current = nowWall;
+          if (wl.mode === 'loop') {
+            adapter.seek(wl.startMs);
+            setActiveSentenceId(wl.sentenceId);
+            return;
+          } else {
+            engineRef.current.markPaused('auto_sentence');
+            adapter.pause();
+            setWordLoopWindow(null);
+            return;
+          }
+        }
+      }
+
       const action = engineRef.current.tick(tMs, isPlaying, Date.now());
       setActiveSentenceId(action.activeCueId);
 
@@ -560,7 +624,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   // Word click & phrase selection lookup
   const openLookup = useCallback(
-    async (mode: 'word' | 'phrase', text: string, sentence: SentenceItem) => {
+    async (mode: 'word' | 'phrase', text: string, sentence: SentenceItem, silentPlay = false) => {
       const trimmed = text.trim();
       if (!trimmed) return;
 
@@ -569,7 +633,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       setLookupTrans(null);
       setDeepLoading(false);
       setCompareLoading(false);
-      if (pauseOnLookup && playerState === 'playing' && adapterRef.current) {
+      if (!silentPlay && pauseOnLookup && playerState === 'playing' && adapterRef.current) {
         engineRef.current.markPaused('lookup');
         adapterRef.current.pause();
       }
@@ -714,49 +778,152 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     await loadData(true);
   };
 
+  const seekToWordAt = useCallback(
+    (tok: TokenOccurrence, sentence: SentenceItem, windowMode: 'continuous' | 'once' | 'loop' | 'context' = 'continuous') => {
+      const adapter = adapterRef.current;
+      const rawStart = tok.start_ms ?? sentence.start_ms;
+      const rawEnd = tok.end_ms ?? Math.min(sentence.end_ms, rawStart + 420);
+      const startMs = computeWordSeekMs(rawStart, subtitleOffsetMs, wordLeadMs);
+      const ctxStartMs = Math.max(0, Math.min(sentence.start_ms + subtitleOffsetMs, startMs), rawStart + subtitleOffsetMs - 1800);
+      const ctxEndMs = Math.min(durationMs || Infinity, Math.max(sentence.end_ms + subtitleOffsetMs, rawEnd + subtitleOffsetMs + 1800));
+
+      setContextMenu(null);
+      setFocusedWord({ sentenceId: sentence.id, token: tok, sentence });
+      engineRef.current.onUserSeek();
+      setActiveSentenceId(sentence.id);
+
+      if (windowMode === 'continuous') {
+        setWordLoopWindow(null);
+        setCurrentTimeMs(startMs);
+        if (adapter) {
+          adapter.seek(startMs);
+          engineRef.current.markPlaying();
+          adapter.play();
+        }
+        return;
+      }
+
+      if (windowMode === 'once') {
+        const endMs = Math.max(startMs + 380, rawEnd + subtitleOffsetMs + 90);
+        setWordLoopWindow({ mode: 'once', startMs, endMs, sentenceId: sentence.id, tokenId: tok.id });
+        setCurrentTimeMs(startMs);
+        wordSeekCooldownRef.current = Date.now();
+        if (adapter) {
+          adapter.seek(startMs);
+          engineRef.current.markPlaying();
+          adapter.play();
+        }
+        return;
+      }
+
+      if (windowMode === 'loop') {
+        if (wordLoopWindow && wordLoopWindow.mode === 'loop' && wordLoopWindow.tokenId === tok.id) {
+          setWordLoopWindow(null);
+          return;
+        }
+        const endMs = Math.max(startMs + 480, rawEnd + subtitleOffsetMs + 110);
+        setWordLoopWindow({ mode: 'loop', startMs, endMs, sentenceId: sentence.id, tokenId: tok.id });
+        setCurrentTimeMs(startMs);
+        wordSeekCooldownRef.current = Date.now();
+        if (adapter) {
+          adapter.seek(startMs);
+          engineRef.current.markPlaying();
+          adapter.play();
+        }
+        return;
+      }
+
+      // context mode
+      setWordLoopWindow({ mode: 'context', startMs: ctxStartMs, endMs: ctxEndMs, sentenceId: sentence.id, tokenId: tok.id });
+      setCurrentTimeMs(ctxStartMs);
+      wordSeekCooldownRef.current = Date.now();
+      if (adapter) {
+        adapter.seek(ctxStartMs);
+        engineRef.current.markPlaying();
+        adapter.play();
+      }
+    },
+    [subtitleOffsetMs, wordLeadMs, durationMs, wordLoopWindow],
+  );
+
+  const handleClickWord = useCallback(
+    (tok: TokenOccurrence, s: SentenceItem) => {
+      seekToWordAt(tok, s, 'continuous');
+      void openLookup('word', tok.surface, s, true);
+    },
+    [seekToWordAt, openLookup],
+  );
+
+  const handleQuickSaveWord = useCallback(
+    async (tok: TokenOccurrence, s: SentenceItem) => {
+      if (!video) return;
+      const idx = sentences.findIndex((x) => x.id === s.id);
+      await api.createCorpusItem({
+        language_code: video.language_code || activeLanguage,
+        item_type: 'word',
+        text_ru: tok.surface,
+        lemma_text: tok.lemma || '',
+        word_form_text: tok.surface,
+        meaning_zh: tok.gloss_zh || '',
+        meaning_en: tok.gloss_en || '',
+        sentence_id: s.id,
+        sentence_text: s.text_ru,
+        context_before: idx > 0 ? sentences[idx - 1].text_ru : '',
+        context_after: idx >= 0 && idx + 1 < sentences.length ? sentences[idx + 1].text_ru : '',
+        video_id: video.id,
+        video_title: video.title,
+        timestamp_ms: tok.start_ms ?? s.start_ms,
+        mastery_status: 'Learning',
+      });
+      setNotice(`已收藏单词「${tok.surface}」到个人语料库`);
+      void loadData(true);
+    },
+    [video, sentences, activeLanguage, loadData],
+  );
+
   // Hover 300ms debounce (local offline glossary/token DB only — zero paid AI!)
-  const handleTokenHoverStart = (e: React.MouseEvent, tok: TokenOccurrence) => {
+  const handleTokenHoverStart = useCallback((e: React.MouseEvent, tok: TokenOccurrence) => {
     if (e.buttons || matchMedia('(hover: none)').matches) return;
-    if (tok.is_punctuation || (!tok.gloss_zh && !tok.gloss_en && !tok.lemma)) return;
+    if (tok.is_punctuation || (!tok.gloss_zh && !tok.gloss_en && !tok.lemma && tok.start_ms == null)) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = window.setTimeout(() => {
       setHoverTip({
         word: tok.stressed_form || tok.surface,
         lemma: tok.lemma || tok.normalized,
-        zh: tok.gloss_zh || '点击查看完整词形分析',
+        zh: tok.gloss_zh || '点击单词精听并查看完整词形分析',
         en: tok.gloss_en || '',
+        startMs: tok.start_ms,
+        timingSource: tok.timing_source,
         x: Math.max(8, Math.min(rect.left, window.innerWidth - 308)),
         y: rect.top > 180 ? rect.top - 8 : rect.bottom + 8, above: rect.top > 180,
       });
     }, 300);
-  };
+  }, []);
 
-  const handleTokenHoverEnd = () => {
+  const handleTokenHoverEnd = useCallback(() => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = window.setTimeout(() => {
       setHoverTip(null);
     }, 150);
-  };
+  }, []);
 
   // Multi-word drag selection (never triggers seek!)
-  const handleSentenceMouseUp = (sentence: SentenceItem, el: HTMLElement) => {
+  const handleSentenceMouseUp = useCallback((sentence: SentenceItem, el: HTMLElement) => {
     const sel = window.getSelection();
     const text = sel?.toString().trim() || '';
     if (sel && el.contains(sel.anchorNode) && el.contains(sel.focusNode) && text.includes(' ') && text.length <= 120) {
       openLookup('phrase', video?.language_code === 'ru' ? text.replace(/\u0301/g, '') : text, sentence);
     }
-  };
+  }, [openLookup, video?.language_code]);
 
   const handleBatchTranslate = async () => {
     if (!video || sentences.length === 0) return;
-    const pending = sentences.filter(s=>!s.text_zh || !s.text_en).length;
-    if (pending && !confirm('将向已配置的模型发送 '+pending+' 句及相邻上下文，可能产生费用。仅补全缺失的译文，继续？')) return;
     setBatchBusy(true);
-    setBatchStatus('正在批量翻译（优先命中缓存）...');
+    setBatchStatus('正在补全中英文翻译（优先命中缓存与免费翻译）...');
     try {
       const res = await api.translateBatch({ video_id: video.id });
-      setBatchStatus(`完成 ${res.translated} 句（缓存命中 ${res.cache_hits}，Token ${res.total_tokens}）`);
+      setBatchStatus(`完成 ${res.translated} 句（缓存命中 ${res.cache_hits}${res.total_tokens ? ` · Token ${res.total_tokens}` : ''}）`);
       await loadData(true);
     } catch (err) {
       setBatchStatus(err instanceof Error ? err.message : '批量翻译失败');
@@ -778,68 +945,200 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     );
   }, [sentences, searchText, notesOnly]);
 
-  const tokenDisplayText = (tok: TokenOccurrence) => {
-    if (tok.is_punctuation || !tok.stressed_form) return tok.surface;
-    if (stressMode === 'off') return tok.surface;
-    if (stressMode === 'new_only') {
-      return tok.mastery_status === 'New' || tok.mastery_status === 'Learning'
-        ? tok.stressed_form
-        : tok.surface;
-    }
-    return tok.stress_confidence === 'high' || tok.stress_confidence === 'context'
-      ? tok.stressed_form
-      : tok.surface;
-  };
-
-  const tokenBgColor = (tok: TokenOccurrence) => {
-    if (!showMasteryColors || tok.is_punctuation || !tok.mastery_status) return 'transparent';
-    if (tok.mastery_status === 'New') return 'var(--status-new)';
-    if (tok.mastery_status === 'Learning') return 'var(--status-learning)';
-    if (tok.mastery_status === 'Reviewing') return 'var(--status-reviewing)';
-    return 'transparent';
-  };
+  const activeTokenIdx = useMemo(() => {
+    if (activeSentenceId === null) return -1;
+    const s = sentences.find((x) => x.id === activeSentenceId);
+    if (!s) return -1;
+    return findActiveTokenIndex(s.tokens, currentTimeMs - subtitleOffsetMs);
+  }, [sentences, activeSentenceId, currentTimeMs, subtitleOffsetMs]);
 
   const videoLang: LearningLanguage = video?.language_code || activeLanguage;
   const langCaps = languages.find((l) => l.language_code === videoLang)?.capabilities;
   const supportsStress = langCaps ? langCaps.supportsStressAnnotation : videoLang === 'ru';
 
-  // The transport refreshes several times a second. Only update the transcript when the visible content changes.
+  // Pipeline polling with progressive sentence reload as translations stream in
   const status = video?.caption_state || '';
-  const working = status === 'fetching' || status === 'checking';
-  const [pollError,setPollError] = useState(false);
-  const [starting,setStarting] = useState(false);
-  useEffect(()=>{
+  const stage = video?.pipeline_stage || '';
+  const working = status === 'fetching' || status === 'checking' || ['parsing_video', 'fetching_captions', 'transcribing_audio', 'verifying_captions', 'aligning_words', 'translating_zh', 'translating_en'].includes(stage);
+  const [pollError, setPollError] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const lastSeenTranslatedRef = useRef(-1);
+
+  useEffect(() => {
     if (!working) return;
-    let live=true;
-    let timer=0;
-    const poll=async()=>{
+    let live = true;
+    let timer = 0;
+    const poll = async () => {
       try {
-        const r=await fetch('/api/videos/'+videoId+'/captions/status',{cache:'no-store'});
-        if(!r.ok) throw Error();
-        const data=await r.json();
-        if(!live) return;
+        const data = await api.getPipelineStatus(videoId);
+        if (!live) return;
         setPollError(false);
-        if(data.state!=='checking' && data.state!=='fetching'){
+        const stillWorking = data.state === 'checking' || data.state === 'fetching';
+        const trChanged = data.translated_count !== lastSeenTranslatedRef.current;
+        if (!stillWorking) {
+          lastSeenTranslatedRef.current = data.translated_count;
           await loadData(true);
-        } else if (data.state!==status) {
-          setVideo(v=>v?{...v,caption_state:data.state}:v);
+        } else {
+          setVideo((v) =>
+            v
+              ? {
+                  ...v,
+                  caption_state: data.state,
+                  caption_message: data.message,
+                  pipeline_stage: data.pipeline_stage,
+                  pipeline_progress: data.pipeline_progress,
+                  verification_level: data.verification_level,
+                  word_timing_source: data.word_timing_source,
+                  word_timing_coverage: data.word_timing_coverage,
+                }
+              : v,
+          );
+          if (trChanged || (data.sentence_count > 0 && sentences.length === 0)) {
+            lastSeenTranslatedRef.current = data.translated_count;
+            await loadData(true);
+          }
         }
-      } catch { if(live) setPollError(true); }
-      if(live) timer=window.setTimeout(poll,1100);
+      } catch {
+        if (live) setPollError(true);
+      }
+      if (live) timer = window.setTimeout(poll, 1100);
     };
-    timer=window.setTimeout(poll,450);
-    return ()=>{live=false;clearTimeout(timer)};
-  },[working,status,videoId,loadData]);
-  const retryCaptions=async()=>{
-    if(sentences.length && !confirm('重新获取成功后将替换当前原文。失败时保留现有字幕。继续？')) return;
+    timer = window.setTimeout(poll, 450);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [working, videoId, loadData, sentences.length]);
+
+  // Automatic backfill when opening an untranslated historical real YouTube lesson
+  useEffect(() => {
+    if (!video || working || video.channel === 'Слушай Built-in Fixture') return;
+    if (autoRepairedVideoRef.current === video.id) return;
+    if (sentences.length > 0) {
+      const missingAll = sentences.every((s) => !s.text_zh || !s.text_en);
+      if (missingAll && video.pipeline_stage !== 'completed') {
+        autoRepairedVideoRef.current = video.id;
+        api.runPipelineAction(video.id, 'auto_repair').then(() => loadData(true)).catch(() => {});
+      }
+    }
+  }, [video, sentences, working, loadData]);
+
+  // Dismiss right-click word menu on outside click / Escape
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onDown = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setContextMenu(null); };
+    window.addEventListener('click', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
+
+  const runRepair = async (action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio', force = false) => {
+    if (!video) return;
+    if (action === 'refetch_captions' && sentences.length && !confirm('重新获取成功后将替换当前原文（保留笔记和收藏）。失败时保留现有字幕。继续？')) {
+      return;
+    }
+    setShowRepairMenu(false);
     setStarting(true);
     try {
-      const res=await fetch('/api/videos/'+videoId+'/captions/retry',{method:'POST'});
-      if(!res.ok) throw Error();
+      await api.runPipelineAction(video.id, action, force);
       await loadData(true);
-    }catch{setNotice('未能启动字幕获取，请检查本地服务')}
-    finally{setStarting(false)}
+    } catch {
+      setNotice('未能启动课程处理任务，请检查本地服务');
+    } finally {
+      setStarting(false);
+    }
   };
+
+  const toggleSentenceTranslation = useCallback((sentenceId: number) => {
+    if (displayMode === 'blind' || displayMode === 'source_only') {
+      setRevealedSentences((prev) => {
+        const next = new Set(prev);
+        if (next.has(sentenceId)) next.delete(sentenceId);
+        else next.add(sentenceId);
+        return next;
+      });
+    } else {
+      setCollapsedTransIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(sentenceId)) next.delete(sentenceId);
+        else next.add(sentenceId);
+        return next;
+      });
+    }
+  }, [displayMode]);
+
+  const handleToggleBookmark = useCallback(async (s: SentenceItem) => {
+    const bookmarked = s.bookmarked ? 0 : 1;
+    try {
+      await api.updateSentence(s.id, { bookmarked });
+      setSentences((rows) => rows.map((row) => (row.id === s.id ? { ...row, bookmarked } : row)));
+    } catch {
+      setNotice('收藏未保存，请检查本地服务后重试。');
+    }
+  }, []);
+
+  const handleSaveNote = useCallback(async (s: SentenceItem) => {
+    if (noteBusy) return;
+    const note = noteDraft.trim();
+    setNoteBusy(true);
+    try {
+      await api.updateSentence(s.id, { note });
+      setSentences((rows) => rows.map((row) => (row.id === s.id ? { ...row, note } : row)));
+      setNoteId((id) => (id === s.id ? null : id));
+    } catch {
+      setNotice('笔记保存失败，请重试。');
+    } finally {
+      setNoteBusy(false);
+    }
+  }, [noteBusy, noteDraft]);
+
+  const handleSaveEdit = useCallback(async (s: SentenceItem) => {
+    try {
+      if (!editDraft.text_ru.trim()) throw new Error('请填写原文');
+      await api.updateSentence(s.id, editDraft);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '修改未保存');
+      return;
+    }
+    setEditingSentenceId(null);
+    await loadData(true);
+  }, [editDraft, loadData]);
+
+  const handleMergeNext = useCallback(async (s: SentenceItem, next: SentenceItem) => {
+    if (next.note || next.bookmarked) {
+      setNotice('下一句已有笔记或收藏，请先保留独立句子。');
+      return;
+    }
+    if (!window.confirm('合并后将移除下一句，是否继续？')) return;
+    try {
+      await api.mergeSentences(s.id, next.id);
+    } catch {
+      setNotice('合并失败');
+      return;
+    }
+    setEditingSentenceId(null);
+    await loadData(true);
+  }, [loadData]);
+
+  const handleRestoreOriginal = useCallback(async (s: SentenceItem) => {
+    try {
+      await api.restoreSentence(s.id);
+    } catch {
+      setNotice('恢复失败');
+      return;
+    }
+    setEditingSentenceId(null);
+    await loadData(true);
+  }, [loadData]);
+
+  const setRowRef = useCallback((id: number, el: HTMLDivElement | null) => {
+    if (el) sentenceElMap.current.set(id, el);
+    else sentenceElMap.current.delete(id);
+  }, []);
 
   const transcript = useMemo(() => video && (<>
             {!filteredSentences.length && sentences.length > 0 ? (
@@ -861,280 +1160,94 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             ) : (
               filteredSentences.map((s, idx) => {
                 const isActive = s.id === activeSentenceId;
-                const isEditing = editingSentenceId === s.id;
-                const nextSentence = !searchText && !notesOnly ? sentences[idx + 1] : null;
-
+                const nextSentence = !searchText && !notesOnly ? sentences[idx + 1] ?? null : null;
                 return (
-                  <div
+                  <SentenceRow
                     key={s.id}
-                    ref={(el) => {
-                      if (el) sentenceElMap.current.set(s.id, el);
-                      else sentenceElMap.current.delete(s.id);
+                    sentence={s}
+                    nextSentence={nextSentence}
+                    videoLang={videoLang}
+                    isActive={isActive}
+                    activeTokenIndex={isActive ? activeTokenIdx : -1}
+                    focusedTokenId={focusedWord?.sentenceId === s.id ? focusedWord.token.id : null}
+                    wordLoopActive={Boolean(wordLoopWindow && wordLoopWindow.mode === 'loop' && wordLoopWindow.sentenceId === s.id)}
+                    singleLoopActive={singleLoop}
+                    playbackRate={playbackRate}
+                    isEditing={editingSentenceId === s.id}
+                    editDraft={editDraft}
+                    isNoteOpen={noteId === s.id}
+                    noteDraft={noteDraft}
+                    noteBusy={noteBusy}
+                    displayMode={displayMode}
+                    isRevealed={revealedSentences.has(s.id)}
+                    isTranslationCollapsed={collapsedTransIds.has(s.id)}
+                    stressMode={stressMode}
+                    showMasteryColors={showMasteryColors}
+                    ruFontSize={ruFontSize}
+                    setElRef={setRowRef}
+                    onPlaySentence={(row) => seekToSentence(row, true)}
+                    onClickWord={handleClickWord}
+                    onOpenWordContextMenu={(e, tok, row) => setContextMenu({
+                      x: Math.min(e.clientX, window.innerWidth - 196),
+                      y: Math.min(e.clientY, window.innerHeight - 250),
+                      sentence: row,
+                      token: tok,
+                    })}
+                    onPlayWordOnly={(tok, row) => seekToWordAt(tok, row, 'once')}
+                    onToggleWordLoop={(tok, row) => seekToWordAt(tok, row, 'loop')}
+                    onPlayWordContext={(tok, row) => seekToWordAt(tok, row, 'context')}
+                    onToggleSentenceLoop={() => setSingleLoop((v) => !v)}
+                    onChangeDrillRate={(r) => {
+                      setPlaybackRate(r);
+                      adapterRef.current?.setPlaybackRate(r);
                     }}
-                    className="study-cue group py-3 px-4 rounded-md border-l-2 transition-colors"
-                    aria-current={isActive ? 'true' : undefined}
-                    style={{
-                      backgroundColor: isActive ? 'var(--bg-active)' : 'transparent',
-                      borderLeftColor: isActive ? 'var(--accent)' : 'transparent',
+                    onQuickSaveWord={handleQuickSaveWord}
+                    onOpenWordInspector={(tok, row) => {
+                      void openLookup('word', tok.surface, row, true);
+                      inspectRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                     }}
-                  >
-                    {/* Top micro row: Play button + Timestamp + Actions */}
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => seekToSentence(s, true)}
-                          className="px-2 py-0.5 rounded text-xs font-mono flex items-center gap-1 cursor-pointer hover:opacity-85"
-                          style={{
-                            backgroundColor: isActive ? 'var(--accent)' : 'var(--bg-subtle)',
-                            color: isActive ? 'var(--study-on-accent)' : 'var(--text-secondary)',
-                          }}
-                          title="点击跳转到该句并播放"
-                        >
-                          <Play size={10} />
-                          {formatMsPrecise(s.start_ms).replace(/\.000$/, "")}
-                        </button>
-                        {s.is_edited ? (
-                          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>已编辑</span>
-                        ) : null}
-                      </div>
-
-                      <div className="flex items-center gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
-                        <button
-                          type="button"
-                          aria-pressed={Boolean(s.bookmarked)}
-                          onClick={async () => {
-                            const bookmarked = s.bookmarked ? 0 : 1;
-                            try {
-                              await api.updateSentence(s.id, {bookmarked});
-                              setSentences(rows => rows.map(row=>row.id===s.id ? {...row, bookmarked} : row));
-                            } catch { setNotice('收藏未保存，请检查本地服务后重试。'); }
-                          }}
-                          className="p-1 rounded cursor-pointer hover:bg-[var(--bg-subtle)]"
-                          style={{ color: s.bookmarked ? 'var(--accent)' : 'var(--text-muted)' }}
-                          title="收藏句子到语料库"
-                        >
-                          <Bookmark size={14} fill={s.bookmarked ? 'currentColor' : 'none'} />
-                        </button>
-
-                        <button type="button" title="句子笔记" aria-expanded={noteId===s.id}
-                          className="p-1 rounded cursor-pointer" style={{color:s.note?'var(--accent)':'var(--text-muted)'}}
-                          onClick={() => {setNoteId(noteId===s.id ? null : s.id);setNoteDraft(s.note||'');}}>
-                          <StickyNote size={15}/>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isEditing) {
-                              setEditingSentenceId(null);
-                            } else {
-                              setEditingSentenceId(s.id);
-                              setEditDraft({
-                                text_ru: s.text_ru,
-                                text_zh: s.text_zh,
-                                text_en: s.text_en,
-                                start_ms: s.start_ms,
-                                end_ms: s.end_ms,
-                              });
-                            }
-                          }}
-                          className="p-1 rounded cursor-pointer hover:bg-[var(--bg-subtle)]"
-                          style={{ color: 'var(--text-muted)' }}
-                          title="编辑文本、修正时间、合并/恢复原文"
-                        >
-                          <Edit3 size={14} />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Sentence Content OR Inline Editor */}
-                    {isEditing ? (
-                      <div className="space-y-2 mt-2 text-xs">
-                        <textarea
-                          value={editDraft.text_ru}
-                          onChange={(e) => setEditDraft((d) => ({ ...d, text_ru: e.target.value }))}
-                          rows={2}
-                          className="w-full p-2 rounded border ru-text text-sm"
-                          style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                        />
-                        <input
-                          value={editDraft.text_zh}
-                          onChange={(e) => setEditDraft((d) => ({ ...d, text_zh: e.target.value }))}
-                          placeholder="中文翻译"
-                          className="w-full px-2 py-1 rounded border"
-                          style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                        />
-                        <input
-                          value={editDraft.text_en}
-                          onChange={(e) => setEditDraft((d) => ({ ...d, text_en: e.target.value }))}
-                          placeholder="英文翻译"
-                          className="w-full px-2 py-1 rounded border"
-                          style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                        />
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <label className="flex items-center gap-1">
-                            起(ms):
-                            <input
-                              type="number"
-                              value={editDraft.start_ms}
-                              onChange={(e) => setEditDraft((d) => ({ ...d, start_ms: Number(e.target.value) }))}
-                              className="w-24 px-1.5 py-0.5 rounded border"
-                              style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                            />
-                          </label>
-                          <label className="flex items-center gap-1">
-                            止(ms):
-                            <input
-                              type="number"
-                              value={editDraft.end_ms}
-                              onChange={(e) => setEditDraft((d) => ({ ...d, end_ms: Number(e.target.value) }))}
-                              className="w-24 px-1.5 py-0.5 rounded border"
-                              style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                if (!editDraft.text_ru.trim()) throw new Error('请填写原文');
-                                await api.updateSentence(s.id, editDraft);
-                              } catch (err) {
-                                setNotice(err instanceof Error ? err.message : '修改未保存');
-                                return;
-                              }
-                              setEditingSentenceId(null);
-                              await loadData(true);
-                            }}
-                            className="px-2.5 py-1 rounded text-white flex items-center gap-1 cursor-pointer"
-                            style={{ backgroundColor: 'var(--accent)' }}
-                          >
-                            <Check size={12} />
-                            保存
-                          </button>
-                          {nextSentence && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (nextSentence.note || nextSentence.bookmarked) {
-                                  setNotice('下一句已有笔记或收藏，请先保留独立句子。');
-                                  return;
-                                }
-                                if (!window.confirm('合并后将移除下一句，是否继续？')) return;
-                                try { await api.mergeSentences(s.id, nextSentence.id); }
-                                catch { setNotice('合并失败'); return; }
-                                setEditingSentenceId(null);
-                                await loadData(true);
-                              }}
-                              className="px-2 py-1 rounded border cursor-pointer"
-                              style={{ borderColor: 'var(--border-subtle)' }}
-                            >
-                              与下一句合并
-                            </button>
-                          )}
-                          {s.is_edited ? (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try { await api.restoreSentence(s.id); } catch { setNotice('恢复失败'); return; }
-                                setEditingSentenceId(null);
-                                await loadData(true);
-                              }}
-                              className="px-2 py-1 rounded border cursor-pointer"
-                              style={{ borderColor: 'var(--border-subtle)' }}
-                            >
-                              恢复原文
-                            </button>
-                          ) : null}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="study-copy" onClick={() => {
-                        if (!window.getSelection()?.toString().trim()) seekToSentence(s);
-                      }}>
-                        {/* Russian interactive tokens — clicking words NEVER seeks! */}
-                        {showRu && (
-                          <div lang={videoLang} onMouseUp={e => handleSentenceMouseUp(s,e.currentTarget)} className="ru-text select-text" style={{ fontSize: `${ruFontSize}px` }}>
-                            {s.tokens && s.tokens.length > 0 ? (
-                              s.tokens.map((tok, i) => {
-                                const prev = i > 0 ? s.tokens[i - 1] : null;
-                                const needSpace = prev && tok.start_char > prev.end_char;
-                                if (tok.is_punctuation) {
-                                  return (
-                                    <React.Fragment key={tok.id}>
-                                      {needSpace ? ' ' : ''}
-                                      <span>{tok.surface}</span>
-                                    </React.Fragment>
-                                  );
-                                }
-                                return (
-                                  <React.Fragment key={tok.id}>
-                                    {needSpace ? ' ' : ''}
-                                    <span
-                                      onMouseDown={dismissHover}
-                                      onMouseEnter={(e) => handleTokenHoverStart(e, tok)}
-                                      onMouseLeave={handleTokenHoverEnd}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        const sel = window.getSelection()?.toString().trim();
-                                        if (sel && sel.includes(' ')) return;
-                                        openLookup('word', tok.surface, s);
-                                      }}
-                                      className="rounded px-0.5 cursor-pointer hover:underline decoration-[var(--accent)] underline-offset-4 transition-colors"
-                                      style={{ backgroundColor: tokenBgColor(tok) }}
-                                    >
-                                      {tokenDisplayText(tok)}
-                                    </span>
-                                  </React.Fragment>
-                                );
-                              })
-                            ) : (
-                              <span>{s.text_ru}</span>
-                            )}
-                          </div>
-                        )}
-
-                        {showZh && s.text_zh && (
-                          <div
-                            className="mt-1 leading-relaxed"
-                            style={{ fontSize: `${Math.max(14, ruFontSize - 5)}px`, color: 'var(--text-secondary)' }}
-                          >
-                            {s.text_zh}
-                          </div>
-                        )}
-
-                        {showEn && s.text_en && (
-                          <div
-                            className="mt-0.5 leading-relaxed"
-                            style={{ fontSize: `${Math.max(13, ruFontSize - 6)}px`, color: 'var(--text-muted)' }}
-                          >
-                            {s.text_en}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {noteId === s.id ? <form className="study-note" onSubmit={async e=>{
-                      e.preventDefault();
-                      if (noteBusy) return;
-                      const note = noteDraft.trim();
-                      setNoteBusy(true);
-                      try {
-                        await api.updateSentence(s.id,{note});
-                        setSentences(rows=>rows.map(row=>row.id===s.id ? {...row,note} : row));
-                        setNoteId(id=>id===s.id ? null : id);
-                      } catch { setNotice('笔记保存失败，请重试。'); }
-                      finally { setNoteBusy(false); }
-                    }}>
-                      <textarea autoFocus aria-label="句子笔记" placeholder="记下用法、搭配或疑问…" value={noteDraft} onChange={e=>setNoteDraft(e.target.value)} rows={2}/>
-                      <button type="button" onClick={()=>setNoteId(null)}>取消</button>
-                      <button disabled={noteBusy} type="submit">保存笔记</button>
-                    </form> : s.note && <p className="study-note-text">{s.note}</p>}
-                  </div>
+                    onDismissFocusedWord={() => {
+                      setFocusedWord(null);
+                      setWordLoopWindow(null);
+                    }}
+                    onHoverStart={handleTokenHoverStart}
+                    onHoverEnd={handleTokenHoverEnd}
+                    onDismissHover={dismissHover}
+                    onPhraseMouseUp={handleSentenceMouseUp}
+                    onToggleBookmark={handleToggleBookmark}
+                    onToggleSentenceTranslation={toggleSentenceTranslation}
+                    onOpenNote={(row) => { setNoteId(row.id); setNoteDraft(row.note || ''); }}
+                    onCloseNote={() => setNoteId(null)}
+                    onChangeNoteDraft={setNoteDraft}
+                    onSaveNote={handleSaveNote}
+                    onStartEdit={(row) => {
+                      if (editingSentenceId === row.id) {
+                        setEditingSentenceId(null);
+                      } else {
+                        setEditingSentenceId(row.id);
+                        setEditDraft({
+                          text_ru: row.text_ru,
+                          text_zh: row.text_zh,
+                          text_en: row.text_en,
+                          start_ms: row.start_ms,
+                          end_ms: row.end_ms,
+                        });
+                      }
+                    }}
+                    onChangeEditDraft={setEditDraft}
+                    onSaveEdit={handleSaveEdit}
+                    onMergeNext={handleMergeNext}
+                    onRestoreOriginal={handleRestoreOriginal}
+                  />
                 );
               })
             )}
-  </>), [video, filteredSentences, sentences, notesOnly, searchText, videoLang, activeSentenceId,
-    editingSentenceId, editDraft, noteId, noteDraft, noteBusy, showRu, showZh, showEn, stressMode,
-    showMasteryColors, ruFontSize, openLookup, seekToSentence, loadData]);
+  </>), [video, filteredSentences, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
+    focusedWord, wordLoopWindow, singleLoop, playbackRate, editingSentenceId, editDraft, noteId, noteDraft, noteBusy,
+    displayMode, revealedSentences, collapsedTransIds, stressMode, showMasteryColors, ruFontSize,
+    setRowRef, seekToSentence, handleClickWord, seekToWordAt, handleQuickSaveWord, openLookup,
+    handleTokenHoverStart, handleTokenHoverEnd, handleSentenceMouseUp, handleToggleBookmark,
+    toggleSentenceTranslation, handleSaveNote, handleSaveEdit, handleMergeNext, handleRestoreOriginal]);
 
   if (loading) {
     return (
@@ -1482,10 +1595,25 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
                 title="句前提前量与句后延后量"
               >
-                <option value={0}>缓冲: 0ms</option>
-                <option value={150}>缓冲: ±150ms</option>
-                <option value={300}>缓冲: ±300ms</option>
-                <option value={500}>缓冲: ±500ms</option>
+                <option value={0}>句缓冲: 0ms</option>
+                <option value={150}>句缓冲: ±150ms</option>
+                <option value={300}>句缓冲: ±300ms</option>
+                <option value={500}>句缓冲: ±500ms</option>
+              </select>
+
+              <select
+                aria-label="词前提前量"
+                value={wordLeadMs}
+                onChange={(e) => setWordLeadMs(Number(e.target.value))}
+                className="px-1.5 py-1 rounded border text-xs"
+                style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                title="点击单词起播前提前量（防吞辅音）"
+              >
+                <option value={0}>词提前: 0ms</option>
+                <option value={100}>词提前: 100ms</option>
+                <option value={140}>词提前: 140ms</option>
+                <option value={200}>词提前: 200ms</option>
+                <option value={250}>词提前: 250ms</option>
               </select>
               </>}
             </div>
@@ -1517,8 +1645,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               />
             ) : (
               <div className="study-hints">
-                <strong><BookOpenText size={17}/> 随文查词</strong>
-                <p>点选单词查看原形和语法，划选短语了解上下文。</p>
+                <strong><BookOpenText size={17}/> 单词精听 & 随文查词</strong>
+                <p>单击任意单词立即定位原声重听（悬停看释义，拖动划选译词组，右键或下方精听条可单听/循环/调速）。</p>
                 <div><kbd>Space</kbd>播放 / 暂停 <kbd>←</kbd><kbd>→</kbd>切换句子 <kbd>R</kbd>重听 <kbd>L</kbd>循环</div>
               </div>
             )}
@@ -1552,25 +1680,68 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               />
             </div>
 
-            {/* Trilingual independent switches (never 4 languages at once) */}
-            {[
-              [videoLang === 'es' ? 'ES' : 'RU', showRu, setShowRu],
-              ['中', showZh, setShowZh],
-              ['EN', showEn, setShowEn],
-            ].map(([label, active, setter]) => (
-              <button
-                key={String(label)} aria-pressed={Boolean(active)}
-                onClick={() => (setter as React.Dispatch<React.SetStateAction<boolean>>)((v) => !v)}
-                className="px-2 py-1 rounded border cursor-pointer font-medium"
-                style={{
-                  borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
-                  backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
-                  color: active ? 'var(--accent)' : 'var(--text-muted)',
-                }}
-              >
-                {String(label)}
-              </button>
-            ))}
+            {/* 5 Trilingual Display Modes + quick toggles */}
+            <select
+              aria-label="字幕显示模式"
+              value={displayMode}
+              onChange={(e) => setDisplayMode(e.target.value as DisplayMode)}
+              className="px-2 py-1 rounded border text-xs"
+              style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+              title="切换字幕显示模式（自动记忆）"
+            >
+              <option value="all">{videoLang === 'es' ? '西' : '俄'} + 中 + 英</option>
+              <option value="source_zh">原文 + 中文</option>
+              <option value="source_en">原文 + 英文</option>
+              <option value="source_only">仅原文</option>
+              <option value="blind">盲听隐藏</option>
+            </select>
+
+            <button
+              aria-pressed={displayMode === 'all' || displayMode === 'source_zh'}
+              onClick={() =>
+                setDisplayMode((m) =>
+                  m === 'all' ? 'source_en' : m === 'source_zh' ? 'source_only' : m === 'source_en' ? 'all' : 'source_zh',
+                )
+              }
+              className="px-2 py-1 rounded border cursor-pointer font-medium"
+              style={{
+                borderColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--border-subtle)',
+                backgroundColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent-soft)' : 'transparent',
+                color: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--text-muted)',
+              }}
+            >
+              中
+            </button>
+            <button
+              aria-pressed={displayMode === 'all' || displayMode === 'source_en'}
+              onClick={() =>
+                setDisplayMode((m) =>
+                  m === 'all' ? 'source_zh' : m === 'source_en' ? 'source_only' : m === 'source_zh' ? 'all' : 'source_en',
+                )
+              }
+              className="px-2 py-1 rounded border cursor-pointer font-medium"
+              style={{
+                borderColor: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent)' : 'var(--border-subtle)',
+                backgroundColor: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent-soft)' : 'transparent',
+                color: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent)' : 'var(--text-muted)',
+              }}
+            >
+              EN
+            </button>
+            <button
+              aria-pressed={displayMode === 'blind'}
+              onClick={() => setDisplayMode((m) => (m === 'blind' ? 'all' : 'blind'))}
+              className="px-2 py-1 rounded border cursor-pointer flex items-center gap-1"
+              style={{
+                borderColor: displayMode === 'blind' ? 'var(--accent)' : 'var(--border-subtle)',
+                backgroundColor: displayMode === 'blind' ? 'var(--accent-soft)' : 'transparent',
+                color: displayMode === 'blind' ? 'var(--accent)' : 'var(--text-muted)',
+              }}
+              title="盲听模式：隐藏字幕文本"
+            >
+              <EyeOff size={12} />
+              盲听
+            </button>
 
             <button className="study-options" onClick={() => setReadingOptions(v=>!v)} aria-expanded={readingOptions}><SlidersHorizontal size={14}/>阅读</button>
             <button title="只看笔记" aria-pressed={notesOnly} className="study-options" onClick={() => setNotesOnly(v=>!v)}><StickyNote size={14}/></button>
@@ -1664,14 +1835,63 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
           {video.channel === 'Слушай Built-in Fixture' && !localFile && <p className="study-fixture">练习字幕示例 · 与 YouTube 演示视频的原声无关</p>}
           {video.channel !== 'Слушай Built-in Fixture' && (
-            <div role="status" className="study-fixture flex items-center gap-2 justify-between">
-              <span>{working ? (pollError?'服务连接中断，正在重连…':status==='checking'?'正在复验原文与时间戳…':'正在获取字幕…') :
-                status==='failed' ? video.caption_message+(sentences.length?' · 已保留原字幕':' · 暂无音频转写') :
-                sentences.length ? '字幕已就绪 · '+(video.caption_message||'已有字幕')+(status==='ready'?' · 未核对音频':'') : '尚未获取原文'}</span>
-              {!working && <button disabled={starting} className="shrink-0 underline" onClick={retryCaptions}>
-                {status==='failed'?'重试':sentences.length?'重新获取':'获取字幕'}
-              </button>}
-            </div>)}
+            <>
+              <div role="status" className="study-fixture flex items-center gap-2 justify-between relative">
+                <span className="truncate">
+                  {working
+                    ? pollError
+                      ? '服务连接中断，正在重连…'
+                      : `${video.caption_message || '正在自动处理课程…'}${video.pipeline_progress ? ` (${video.pipeline_progress}%)` : ''}`
+                    : status === 'failed'
+                      ? `${video.caption_message}${sentences.length ? ' · 已保留原字幕' : ''}`
+                      : sentences.length
+                        ? `${video.caption_message || '字幕已就绪'}${
+                            video.word_timing_coverage
+                              ? ` · 词轴 ${Math.round(video.word_timing_coverage * 100)}%`
+                              : ' · 句内估算词位'
+                          }`
+                        : '尚未获取原文'}
+                </span>
+                {!working && (
+                  <div className="relative shrink-0 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={starting}
+                      className="underline flex items-center gap-1 cursor-pointer"
+                      onClick={() => setShowRepairMenu((v) => !v)}
+                    >
+                      <Wrench size={12} />
+                      {status === 'failed' ? '重试/修复' : '课程修复'}
+                    </button>
+                    {showRepairMenu && (
+                      <div className="word-context-menu" style={{ position: 'absolute', right: 0, top: '100%', marginTop: 4 }}>
+                        <button type="button" onClick={() => void runRepair('auto_repair', false)}>
+                          自动补全缺失项（词轴/翻译）
+                        </button>
+                        <button type="button" onClick={() => void runRepair('align_words', true)}>
+                          补全精确单词时间戳
+                        </button>
+                        <button type="button" onClick={() => void runRepair('verify_audio', true)}>
+                          音频抽样三级复验
+                        </button>
+                        <button type="button" onClick={() => void runRepair('retranslate', true)}>
+                          重新生成中英翻译
+                        </button>
+                        <button type="button" onClick={() => void runRepair('refetch_captions', true)}>
+                          重新获取原文字幕
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              {working && (
+                <div className="study-pipeline-bar" aria-hidden="true">
+                  <div style={{ width: `${Math.max(8, video.pipeline_progress || 15)}%` }} />
+                </div>
+              )}
+            </>
+          )}
           {/* Subtitle List (Editorial typography-first, independent scroll) */}
           <div
             ref={subtitleListRef}
@@ -1722,14 +1942,52 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             borderColor: 'var(--border-subtle)',
           }}
         >
-          <div className="flex items-baseline gap-1.5">
-            <span className="ru-text font-semibold text-sm">{hoverTip.word}</span>
-            {hoverTip.lemma && hoverTip.lemma !== hoverTip.word.toLowerCase() && (
-              <span style={{ color: 'var(--accent)' }}>→ {hoverTip.lemma}</span>
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-1.5">
+              <span className="ru-text font-semibold text-sm">{hoverTip.word}</span>
+              {hoverTip.lemma && hoverTip.lemma !== hoverTip.word.toLowerCase() && (
+                <span style={{ color: 'var(--accent)' }}>→ {hoverTip.lemma}</span>
+              )}
+            </div>
+            {hoverTip.startMs != null && (
+              <span className="text-[10px] font-mono" style={{ color: 'var(--text-muted)' }}>
+                {formatMsPrecise(hoverTip.startMs)} · {hoverTip.timingSource === 'caption' || hoverTip.timingSource === 'asr' ? '精确词轴' : '估算'}
+              </span>
             )}
           </div>
           <div className="mt-0.5">{hoverTip.zh}</div>
           {hoverTip.en && <div style={{ color: 'var(--text-muted)' }}>{hoverTip.en}</div>}
+        </div>
+      )}
+
+      {/* Right-click Word Intensive-Listening Quick Menu */}
+      {contextMenu && (
+        <div
+          className="word-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button type="button" onClick={() => { seekToWordAt(contextMenu.token, contextMenu.sentence, 'continuous'); void openLookup('word', contextMenu.token.surface, contextMenu.sentence, true); }}>
+            <span>▶ 从此词起播</span>
+          </button>
+          <button type="button" onClick={() => seekToWordAt(contextMenu.token, contextMenu.sentence, 'once')}>
+            <span>仅听当前单词</span>
+          </button>
+          <button type="button" onClick={() => seekToWordAt(contextMenu.token, contextMenu.sentence, 'loop')}>
+            <span>{wordLoopWindow?.tokenId === contextMenu.token.id && wordLoopWindow.mode === 'loop' ? '✓ 停止单词循环' : '循环播放该单词'}</span>
+          </button>
+          <button type="button" onClick={() => seekToWordAt(contextMenu.token, contextMenu.sentence, 'context')}>
+            <span>播放词+前后语境</span>
+          </button>
+          <button type="button" onClick={() => { setContextMenu(null); setSingleLoop((v) => !v); seekToSentence(contextMenu.sentence, true); }}>
+            <span>循环当前句子</span>
+          </button>
+          <button type="button" onClick={() => { void handleQuickSaveWord(contextMenu.token, contextMenu.sentence); setContextMenu(null); }}>
+            <span>收藏到个人语料库</span>
+          </button>
+          <button type="button" onClick={() => { void openLookup('word', contextMenu.token.surface, contextMenu.sentence, true); setContextMenu(null); }}>
+            <span>查看完整词形/语法</span>
+          </button>
         </div>
       )}
 

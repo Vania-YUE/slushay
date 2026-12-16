@@ -19,6 +19,7 @@ from app.services.translation import (
     provider_ready,
     test_provider_connection,
     translate_text,
+    translate_video_sentences,
 )
 
 router = APIRouter(prefix="/api", tags=["translate"])
@@ -39,6 +40,7 @@ async def translate_single(payload: TranslateRequest):
             provider_id=payload.provider_id,
             use_cache=payload.use_cache,
             allow_mock=payload.allow_mock,
+            allow_web_fallback=payload.allow_mock,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=error_message(exc)) from exc
@@ -135,92 +137,16 @@ async def _compare_translations(payload: CompareTranslateRequest):
 
 @router.post("/translate/batch")
 async def translate_batch(payload: BatchTranslateRequest):
-    with get_conn() as conn:
-        vid_row = conn.execute("SELECT language_code FROM videos WHERE id = ?", (payload.video_id,)).fetchone()
-        video_lang = (vid_row["language_code"] if vid_row and vid_row["language_code"] else "ru")
-        if payload.sentence_ids:
-            placeholders = ",".join(["?"] * len(payload.sentence_ids))
-            rows = conn.execute(
-                f"SELECT * FROM sentences WHERE video_id = ? AND id IN ({placeholders}) ORDER BY seq_index ASC",
-                [payload.video_id, *payload.sentence_ids],
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM sentences WHERE video_id = ? ORDER BY seq_index ASC",
-                (payload.video_id,),
-            ).fetchall()
-
-    sentences = [dict(r) for r in rows]
-    if not sentences:
-        return {"translated": 0, "cache_hits": 0, "total_tokens": 0, "items": []}
-
-    # Fill blank fields only. Never pay for lines already translated or overwrite edits.
-    pending = [(idx, s) for idx, s in enumerate(sentences)
-               if not (s["text_zh"] and s["text_en"])]
-    if not pending:
-        return {"translated": 0, "cache_hits": 0, "total_tokens": 0, "items": []}
-    provider = get_active_provider(payload.provider_id)
-    if not provider or not provider_ready(provider):
-        raise HTTPException(
-            status_code=400,
-            detail="批量翻译需要可用的模型，请先在设置中配置翻译服务或导入中英文字幕。",
-        )
-    concurrency = max(1, min(8, provider["max_concurrency"]))
-    provider_id = None if provider["id"] == "env" else provider["id"]
-
-    async def _one(idx: int, s: dict):
-        return await translate_text(
-            text=s["text_ru"],
-            source_lang=video_lang,
-            translation_type="sentence",
+    try:
+        return await translate_video_sentences(
+            video_id=payload.video_id,
+            sentence_ids=payload.sentence_ids or None,
             mode=payload.mode,
-            context_before=sentences[idx - 1]["text_ru"] if idx else "",
-            context_after=sentences[idx + 1]["text_ru"] if idx + 1 < len(sentences) else "",
-            sentence_text=s["text_ru"],
-            provider_id=provider_id,
-            use_cache=True,
-            allow_mock=False,
+            provider_id=payload.provider_id,
+            force=False,
         )
-
-    cache_hits = total_tokens = 0
-    items = []
-    # Bound task count and release the SQLite write lock before each network request.
-    for start in range(0, len(pending), concurrency):
-        batch = pending[start:start + concurrency]
-        results = await asyncio.gather(*(_one(i, s) for i, s in batch), return_exceptions=True)
-        failure = None
-        with get_conn() as conn:
-            for (_, s), res in zip(batch, results):
-                if isinstance(res, Exception):
-                    failure = res
-                    continue
-                if res.get("is_mock") or not (res.get("zh") and res.get("en")):
-                    continue
-                if res.get("cache_hit"):
-                    cache_hits += 1
-                else:
-                    total_tokens += int((res.get("token_usage") or {}).get("total_tokens", 0))
-                updated = conn.execute(
-                    """
-                    UPDATE sentences
-                    SET text_zh = COALESCE(NULLIF(text_zh, ''), ?),
-                        text_en = COALESCE(NULLIF(text_en, ''), ?)
-                    WHERE id = ? AND video_id = ? AND text_ru = ?
-                      AND (COALESCE(text_zh, '') = '' OR COALESCE(text_en, '') = '')
-                    """,
-                    (res["zh"], res["en"], s["id"], payload.video_id, s["text_ru"]),
-                )
-                if updated.rowcount:
-                    items.append({"sentence_id": s["id"], **res})
-        if failure:
-            raise HTTPException(status_code=502, detail=f"已补全 {len(items)} 句。{error_message(failure)}")
-
-    return {
-        "translated": len(items),
-        "cache_hits": cache_hits,
-        "total_tokens": total_tokens,
-        "items": items,
-    }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=error_message(exc)) from exc
 
 
 @router.get("/providers")

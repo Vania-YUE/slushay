@@ -4,29 +4,23 @@ import json
 import re
 from pathlib import Path
 
-from app.services.youtube import enqueue
+from app.services.captions import fill_estimated_token_timings
+from app.services.youtube import enqueue, extract_youtube_id as parse_youtube_id
 from fastapi import BackgroundTasks, APIRouter, HTTPException
 
 from app.db import ROOT_DIR, get_conn, utc_now
 from app.languages.registry import get_adapter
-from app.schemas import VideoCreate, VideoUpdate
+from app.schemas import PipelineRunRequest, VideoCreate, VideoUpdate
 from app.routers.captions import ingest_sentences_for_video
 
 router = APIRouter(prefix="/api/videos", tags=["videos"])
 
-YT_PATTERNS = [
-    re.compile(r"(?:v=|/v/|/embed/|youtu\.be/|/shorts/|/live/)([A-Za-z0-9_-]{11})"),
-    re.compile(r"^([A-Za-z0-9_-]{11})$"),
-]
-
 
 def extract_youtube_id(url: str) -> str:
-    raw = url.strip()
-    for pat in YT_PATTERNS:
-        m = pat.search(raw)
-        if m:
-            return m.group(1)
-    raise HTTPException(status_code=400, detail="无法从链接中识别有效的 YouTube 视频 ID（支持 watch?v=、youtu.be/、shorts/ 或 11 位 ID）")
+    try:
+        return parse_youtube_id(url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("")
@@ -40,7 +34,8 @@ def list_videos(language_code: str | None = None):
         rows = conn.execute(
             f"""
             SELECT v.*,
-                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = v.id) AS sentence_count
+                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = v.id) AS sentence_count,
+                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = v.id AND COALESCE(s.text_zh, '') != '' AND COALESCE(s.text_en, '') != '') AS translated_count
             FROM videos v
             {where}
             ORDER BY v.updated_at DESC, v.id DESC
@@ -65,8 +60,16 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
             AND COALESCE(channel,'') != 'Слушай Built-in Fixture' ORDER BY id LIMIT 1""",
             (yt_id,adapter.language_code)).fetchone()
         if old:
-            if not conn.execute("SELECT 1 FROM sentences WHERE video_id=? LIMIT 1",(old["id"],)).fetchone():
-                enqueue(conn,tasks,old)
+            has_sent = conn.execute("SELECT 1 FROM sentences WHERE video_id=? LIMIT 1", (old["id"],)).fetchone()
+            if not has_sent:
+                enqueue(conn, tasks, old)
+            else:
+                missing_tr = conn.execute(
+                    "SELECT 1 FROM sentences WHERE video_id=? AND (COALESCE(text_zh,'')='' OR COALESCE(text_en,'')='') LIMIT 1",
+                    (old["id"],),
+                ).fetchone()
+                if missing_tr and old["caption_state"] not in ("fetching", "checking"):
+                    enqueue(conn, tasks, old, action="auto_repair")
             return dict(old)
         cur = conn.execute(
             """
@@ -81,23 +84,59 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
 
 
 @router.get("/{video_id}/captions/status")
-def caption_status(video_id:int):
+def caption_status(video_id: int):
     with get_conn() as conn:
-        row=conn.execute("SELECT caption_state AS state,caption_message AS message FROM videos WHERE id=?", (video_id,)).fetchone()
+        row = conn.execute(
+            """
+            SELECT caption_state AS state,
+                   caption_message AS message,
+                   pipeline_stage,
+                   pipeline_progress,
+                   verification_level,
+                   word_timing_source,
+                   word_timing_coverage,
+                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = videos.id) AS sentence_count,
+                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = videos.id AND COALESCE(s.text_zh,'') != '' AND COALESCE(s.text_en,'') != '') AS translated_count
+            FROM videos WHERE id = ?
+            """,
+            (video_id,),
+        ).fetchone()
         if not row:
-            raise HTTPException(404,"课程不存在")
+            raise HTTPException(404, "课程不存在")
         return dict(row)
 
 
 @router.post("/{video_id}/captions/retry")
-def retry(video_id:int, tasks:BackgroundTasks):
+def retry(video_id: int, tasks: BackgroundTasks):
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row=conn.execute("SELECT * FROM videos WHERE id=?",(video_id,)).fetchone()
-        if not row or row["channel"]=="Слушай Built-in Fixture":
-            raise HTTPException(400,"仅支持真实视频课程")
-        enqueue(conn,tasks,row)
-    return {"state":"fetching"}
+        row = conn.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()
+        if not row or row["channel"] == "Слушай Built-in Fixture":
+            raise HTTPException(400, "仅支持真实视频课程")
+        enqueue(conn, tasks, row, action="full", force=True)
+    return {"state": "fetching", "pipeline_stage": "parsing_video", "pipeline_progress": 5}
+
+
+@router.post("/{video_id}/pipeline/run")
+def run_pipeline(video_id: int, payload: PipelineRunRequest, tasks: BackgroundTasks):
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "课程不存在")
+        if row["caption_state"] in ("fetching", "checking"):
+            return {
+                "state": row["caption_state"],
+                "pipeline_stage": row["pipeline_stage"],
+                "pipeline_progress": row["pipeline_progress"],
+            }
+        action = "full" if payload.action == "refetch_captions" else payload.action
+        enqueue(conn, tasks, row, action=action, force=payload.force)
+        updated = conn.execute(
+            "SELECT caption_state AS state, pipeline_stage, pipeline_progress, caption_message AS message FROM videos WHERE id = ?",
+            (video_id,),
+        ).fetchone()
+    return dict(updated)
 
 
 @router.post("/seed-sample")
@@ -173,6 +212,7 @@ def get_video(video_id: int):
             """
             SELECT t.id, t.sentence_id, t.token_index, t.surface, t.normalized,
                    t.start_char, t.end_char, t.is_punctuation, t.lemma_id,
+                   t.start_ms, t.end_ms, t.timing_source, t.confidence,
                    l.lemma, l.mastery_status, l.gloss_zh, l.gloss_en,
                    wf.stressed_form, wf.stress_confidence, wf.is_ambiguous
             FROM token_occurrences t
@@ -193,7 +233,8 @@ def get_video(video_id: int):
     for s in sentences:
         sd = dict(s)
         sd["raw_cue_ids"] = json.loads(sd.pop("raw_cue_ids_json", "[]") or "[]")
-        sd["tokens"] = tokens_by_sentence.get(sd["id"], [])
+        toks = tokens_by_sentence.get(sd["id"], [])
+        sd["tokens"] = fill_estimated_token_timings(sd["start_ms"], sd["end_ms"], toks)
         sentence_list.append(sd)
 
     return {"video": dict(video), "sentences": sentence_list}

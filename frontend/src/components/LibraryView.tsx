@@ -199,7 +199,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <span className="cover"><AudioLines size={28}/>{v.thumbnail_url && !fixture(v)&&<img loading="lazy" src={v.thumbnail_url} alt="" onError={e=>e.currentTarget.hidden=true}/>}</span>
           <span className="min-w-0 flex-1">
             <strong className="truncate block">{displayTitle(v)}</strong>
-            <span className="subline">{v.language_code.toUpperCase()}　·　{v.sentence_count||0} 句　·　{formatMs(v.last_position_ms)}{v.duration_ms>0?' / '+formatMs(v.duration_ms):''}{fixture(v)?<span className="hidden sm:inline">　字幕示例</span>:null}</span>
+            <span className="subline">{v.language_code.toUpperCase()}　·　{v.sentence_count||0} 句{v.sentence_count && v.translated_count === v.sentence_count ? ' · 三语就绪' : v.caption_state === 'fetching' || v.caption_state === 'checking' ? ` · 处理中${v.pipeline_progress ? ` ${v.pipeline_progress}%` : ''}` : ''}　·　{formatMs(v.last_position_ms)}{v.duration_ms>0?' / '+formatMs(v.duration_ms):''}{fixture(v)?<span className="hidden sm:inline">　字幕示例</span>:null}</span>
             {v.duration_ms>0&&<progress value={v.last_position_ms} max={v.duration_ms}/>}
           </span>
           <Play size={17}/>

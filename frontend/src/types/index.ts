@@ -1,6 +1,7 @@
 export type LearningLanguage = 'ru' | 'es';
 export type MasteryStatus = 'New' | 'Learning' | 'Reviewing' | 'Known' | 'Ignored';
 export type StressMode = 'off' | 'new_only' | 'reliable';
+export type DisplayMode = 'all' | 'source_zh' | 'source_en' | 'source_only' | 'blind';
 export type PauseReason = 'none' | 'user' | 'auto_sentence' | 'lookup' | 'loop_gap';
 
 export interface LanguageCapabilities {
@@ -23,6 +24,12 @@ export interface LanguageConfig {
 export interface VideoItem {
   caption_state?: string;
   caption_message?: string;
+  pipeline_stage?: string;
+  pipeline_progress?: number;
+  verification_level?: string;
+  word_timing_source?: string;
+  word_timing_coverage?: number;
+  translated_count?: number;
   id: number;
   youtube_id: string;
   url: string;
@@ -59,6 +66,10 @@ export interface TokenOccurrence {
   stressed_form: string | null;
   stress_confidence: string | null;
   is_ambiguous: number | null;
+  start_ms?: number | null;
+  end_ms?: number | null;
+  timing_source?: 'caption' | 'aligned' | 'asr' | 'estimated' | '';
+  confidence?: number;
 }
 
 export interface SentenceItem {
@@ -71,6 +82,8 @@ export interface SentenceItem {
   text_ru_stressed: string;
   text_zh: string;
   text_en: string;
+  timing_source?: string;
+  translation_state?: string;
   raw_cue_ids: number[];
   is_edited: number;
   original_text_ru: string;

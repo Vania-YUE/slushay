@@ -49,6 +49,27 @@ export const api = {
   seedSampleVideo: (languageCode: LearningLanguage = 'ru') =>
     request<VideoItem>(`/api/videos/seed-sample?language_code=${encodeURIComponent(languageCode)}`, { method: 'POST' }),
   getVideo: (id: number) => request<{ video: VideoItem; sentences: SentenceItem[] }>(`/api/videos/${id}`),
+  getPipelineStatus: (id: number) =>
+    request<{
+      state: string;
+      message: string;
+      pipeline_stage: string;
+      pipeline_progress: number;
+      verification_level: string;
+      word_timing_source: string;
+      word_timing_coverage: number;
+      sentence_count: number;
+      translated_count: number;
+    }>(`/api/videos/${id}/captions/status`, { cache: 'no-store' }),
+  runPipelineAction: (
+    id: number,
+    action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio',
+    force = false,
+  ) =>
+    request<{ state: string; pipeline_stage: string; pipeline_progress: number; message: string }>(
+      `/api/videos/${id}/pipeline/run`,
+      { method: 'POST', body: JSON.stringify({ action, force }) },
+    ),
   updateVideo: (id: number, payload: Partial<VideoItem>) =>
     request<VideoItem>(`/api/videos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteVideo: (id: number) => request<{ deleted: boolean }>(`/api/videos/${id}`, { method: 'DELETE' }),

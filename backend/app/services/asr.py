@@ -1,0 +1,328 @@
+"""Local CPU INT8 speech recognition (faster-whisper + PyAV) and Stage 3 audio verification."""
+from __future__ import annotations
+
+import difflib
+import os
+import statistics
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+from app.db import ROOT_DIR
+from app.services.captions import ParsedCue, TimedWord, norm_match_token
+
+_MODEL_LOCK = threading.Lock()
+_MODELS: dict[str, Any] = {}
+
+
+class AudioDownloadError(RuntimeError):
+    pass
+
+
+def get_tmp_audio_dir() -> Path:
+    d = ROOT_DIR / "data" / "tmp_audio"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_whisper_model(model_size: str | None = None):
+    size = (model_size or os.environ.get("SLUSHAY_WHISPER_MODEL", "base")).strip() or "base"
+    with _MODEL_LOCK:
+        if size in _MODELS:
+            return _MODELS[size]
+        from faster_whisper import WhisperModel
+
+        threads = min(8, max(2, os.cpu_count() or 4))
+        try:
+            model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
+        except Exception as exc:
+            # Retry once with HuggingFace mirror when primary hub times out on Windows networks
+            if not os.environ.get("HF_ENDPOINT"):
+                os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+                model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
+            else:
+                raise RuntimeError(f"无法加载本地语音识别模型 ({size}): {exc}") from exc
+        _MODELS[size] = model
+        return model
+
+
+def cleanup_audio_file(path: Path | None) -> None:
+    if not path:
+        return
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+    # Also remove any .part leftover for same stem
+    if path.parent.exists():
+        for extra in path.parent.glob(f"{path.stem}*"):
+            try:
+                if extra.is_file():
+                    extra.unlink()
+            except OSError:
+                pass
+
+
+def classify_ytdlp_error(raw: str) -> str:
+    low = (raw or "").lower()
+    if "private video" in low or "is private" in low:
+        return "该视频为私有视频，无权访问。"
+    if "sign in to confirm" in low or "age" in low and "confirm" in low:
+        return "视频需要登录或年龄验证，当前平台不绕过访问限制。"
+    if "not available in your country" in low or "geo" in low and "blocked" in low:
+        return "该视频存在地区访问限制，无法在当前网络获取。"
+    if "members-only" in low or "join this channel" in low:
+        return "该视频为频道会员专享内容，无法自动获取。"
+    if "live event will begin" in low or "is a live" in low and "soon" in low:
+        return "直播尚未开始或仍在直播中，暂无法提取完整字幕。"
+    if "video unavailable" in low or "removed" in low:
+        return "视频不可用、已删除或已下架。"
+    if "429" in low or "too many requests" in low:
+        return "YouTube 暂时限流，请稍后重试。"
+    return f"无法读取该视频信息（{(raw or '').strip()[:120]}）"
+
+
+def download_youtube_audio(yt_id: str, job_id: str) -> tuple[Path, dict[str, Any]]:
+    import yt_dlp
+
+    tmp_dir = get_tmp_audio_dir()
+    outtmpl = str(tmp_dir / f"{yt_id}_{job_id}.%(ext)s")
+    ydl_opts = {
+        "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+        "outtmpl": outtmpl,
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "retries": 2,
+        "socket_timeout": 20,
+        "noplaylist": True,
+    }
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=True)
+            filename = ydl.prepare_filename(info)
+    except Exception as exc:
+        raise AudioDownloadError(classify_ytdlp_error(str(exc))) from exc
+
+    audio_path = Path(filename)
+    if not audio_path.exists():
+        matches = list(tmp_dir.glob(f"{yt_id}_{job_id}.*"))
+        if not matches:
+            raise AudioDownloadError("音频下载完成但未找到本地临时文件。")
+        audio_path = matches[0]
+
+    meta = {
+        "title": str(info.get("title") or "").strip(),
+        "channel": str(info.get("uploader") or info.get("channel") or "").strip(),
+        "duration_ms": int((info.get("duration") or 0) * 1000),
+    }
+    return audio_path, meta
+
+
+def _decode_audio_window(audio_path: Path, start_ms: int = 0, window_ms: int | None = 16000):
+    """Decode [start_ms, start_ms + window_ms] (or full audio when window_ms is None) to 16kHz mono float32 PCM using PyAV."""
+    import av
+    import numpy as np
+
+    container = av.open(str(audio_path))
+    try:
+        stream = next((s for s in container.streams if s.type == "audio"), None)
+        if stream is None:
+            raise AudioDownloadError("未找到音轨")
+        if start_ms > 0 and stream.time_base:
+            target_ts = int((start_ms / 1000.0) / float(stream.time_base))
+            container.seek(target_ts, stream=stream, backward=True)
+
+        resampler = av.audio.resampler.AudioResampler(format="flt", layout="mono", rate=16000)
+        chunks = []
+        end_sec = ((start_ms + window_ms) / 1000.0) if window_ms is not None else None
+        start_sec = start_ms / 1000.0
+
+        for packet in container.demux(stream):
+            for frame in packet.decode():
+                pts_sec = float(frame.pts * frame.time_base) if frame.pts is not None and frame.time_base else start_sec
+                if start_ms > 0 and pts_sec + 1.5 < start_sec:
+                    continue
+                for resampled in resampler.resample(frame):
+                    arr = resampled.to_ndarray().reshape(-1).astype(np.float32)
+                    chunks.append(arr)
+                if end_sec is not None and pts_sec >= end_sec:
+                    break
+            else:
+                continue
+            break
+
+        if not chunks:
+            return np.zeros(0, dtype=np.float32)
+        return np.concatenate(chunks)
+    finally:
+        container.close()
+
+
+def transcribe_audio_with_whisper(
+    audio_path: Path,
+    lang: str,
+    duration_ms: int = 0,
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> tuple[list[ParsedCue], list[TimedWord], int, float]:
+    """Run CPU INT8 faster-whisper transcription with word timestamps."""
+    model = get_whisper_model()
+    # Decode via PyAV directly (av==19.1.0 lacks av.open(..., metadata_errors=...) expected by faster-whisper 1.2.1)
+    pcm = _decode_audio_window(audio_path, 0, None)
+    if len(pcm) < 1600:
+        raise AudioDownloadError("音轨解码后为空，无法执行本地语音识别")
+    pcm_dur_ms = int(round((len(pcm) / 16000.0) * 1000))
+    segments_iter, info = model.transcribe(
+        pcm,
+        language=lang,
+        word_timestamps=True,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 450},
+        condition_on_previous_text=False,
+    )
+    est_dur_ms = duration_ms or pcm_dur_ms or int((getattr(info, "duration", 0) or 0) * 1000)
+
+    cues: list[ParsedCue] = []
+    words: list[TimedWord] = []
+    probs: list[float] = []
+    last_reported = -1
+
+    for seg in segments_iter:
+        text = (seg.text or "").strip()
+        if not text:
+            continue
+        s_ms = max(0, round(seg.start * 1000))
+        e_ms = max(s_ms + 150, round(seg.end * 1000))
+        cues.append(ParsedCue(cue_index=len(cues), start_ms=s_ms, end_ms=e_ms, text=text))
+
+        seg_words = getattr(seg, "words", None) or []
+        if seg_words:
+            for w in seg_words:
+                w_txt = (w.word or "").strip()
+                if not w_txt:
+                    continue
+                ws = max(0, round(w.start * 1000))
+                we = max(ws + 80, round(w.end * 1000))
+                prob = float(getattr(w, "probability", 0.85) or 0.85)
+                probs.append(prob)
+                if words and ws < words[-1].start_ms:
+                    ws = words[-1].start_ms + 30
+                    we = max(ws + 80, we)
+                words.append(
+                    TimedWord(
+                        text=w_txt,
+                        start_ms=ws,
+                        end_ms=we,
+                        timing_source="asr",
+                        confidence=round(prob, 3),
+                    )
+                )
+
+        if progress_cb and est_dur_ms > 0:
+            pct = min(98, max(5, int((e_ms / est_dur_ms) * 100)))
+            if pct - last_reported >= 4:
+                last_reported = pct
+                progress_cb(pct, f"本地语音识别中（{pct}%）…")
+
+    avg_conf = round(sum(probs) / len(probs), 3) if probs else 0.0
+    return cues, words, est_dur_ms, avg_conf
+
+
+def verify_audio_samples(
+    yt_id: str,
+    lang: str,
+    sentences: list[dict],
+    duration_ms: int,
+    job_id: str,
+) -> dict[str, Any]:
+    """Stage 3 real audio verification: sample start/middle/end windows, run Whisper on 16kHz windows, and measure match & drift."""
+    if not sentences:
+        raise ValueError("没有可复验的句子")
+
+    audio_path: Path | None = None
+    try:
+        audio_path, meta = download_youtube_audio(yt_id, f"verify_{job_id}")
+        dur = duration_ms or meta.get("duration_ms") or sentences[-1]["end_ms"]
+        if dur <= 20000:
+            sample_starts = [0]
+        elif dur <= 90000:
+            sample_starts = [max(0, int(dur * 0.1)), max(0, int(dur * 0.65))]
+        else:
+            sample_starts = [
+                max(0, min(int(dur * 0.10), dur - 18000)),
+                max(0, min(int(dur * 0.50), dur - 18000)),
+                max(0, min(int(dur * 0.85), dur - 18000)),
+            ]
+
+        model = get_whisper_model()
+        asr_words: list[TimedWord] = []
+        cap_words: list[TimedWord] = []
+
+        for s_start in sample_starts:
+            s_end = s_start + 16000
+            pcm = _decode_audio_window(audio_path, s_start, 16000)
+            if len(pcm) < 3200:
+                continue
+            segs, _ = model.transcribe(pcm, language=lang, word_timestamps=True, vad_filter=True)
+            for seg in segs:
+                for w in (getattr(seg, "words", None) or []):
+                    wt = (w.word or "").strip()
+                    if wt:
+                        asr_words.append(
+                            TimedWord(
+                                text=wt,
+                                start_ms=s_start + round(w.start * 1000),
+                                end_ms=s_start + round(w.end * 1000),
+                                timing_source="asr",
+                                confidence=float(getattr(w, "probability", 0.85) or 0.85),
+                            )
+                        )
+            for sent in sentences:
+                if sent["end_ms"] < s_start or sent["start_ms"] > s_end:
+                    continue
+                for tok in (sent.get("tokens") or []):
+                    if tok.get("is_punctuation") or tok.get("start_ms") is None:
+                        continue
+                    if s_start <= tok["start_ms"] <= s_end:
+                        cap_words.append(
+                            TimedWord(
+                                text=tok["surface"],
+                                start_ms=int(tok["start_ms"]),
+                                end_ms=int(tok.get("end_ms") or tok["start_ms"] + 200),
+                                timing_source=str(tok.get("timing_source") or "caption"),
+                            )
+                        )
+
+        if not asr_words or not cap_words:
+            return {
+                "verified": False,
+                "windows": len(sample_starts),
+                "word_match_ratio": 0.0,
+                "median_drift_ms": None,
+                "message": "抽样音频片段中未检测到足够可对比语音，保留原字幕",
+            }
+
+        cap_norms = [norm_match_token(w.text) for w in cap_words]
+        asr_norms = [norm_match_token(w.text) for w in asr_words]
+        sm = difflib.SequenceMatcher(None, cap_norms, asr_norms, autojunk=False)
+        matched = 0
+        drifts: list[int] = []
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                matched += (i2 - i1)
+                for k in range(i2 - i1):
+                    drifts.append(abs(cap_words[i1 + k].start_ms - asr_words[j1 + k].start_ms))
+
+        ratio = round(matched / max(1, len(cap_norms)), 3)
+        med_drift = int(statistics.median(drifts)) if drifts else None
+        drift_note = f"，中位偏差 {med_drift}ms" if med_drift is not None else ""
+        return {
+            "verified": True,
+            "windows": len(sample_starts),
+            "word_match_ratio": ratio,
+            "median_drift_ms": med_drift,
+            "message": f"三级复验（音频抽样 {len(sample_starts)} 段 · 词重合率 {int(ratio*100)}%{drift_note}）",
+        }
+    finally:
+        cleanup_audio_file(audio_path)
