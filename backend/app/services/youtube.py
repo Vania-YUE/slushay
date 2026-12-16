@@ -788,7 +788,7 @@ def retrieve(yt: str, lang: str):
                     detail=f"manual={len(manual_tracks)} auto={len(auto_tracks)}",
                 )
 
-            # Optional human aux tracks (strictly manual first, secondary tlang fallback if needed)
+            # Optional human-only aux tracks (never fire extra tlang= translate requests before primary track!)
             aux_zh: list[ParsedCue] = []
             aux_en: list[ParsedCue] = []
             for aux_lang, dest in (("zh", aux_zh), ("en", aux_en)):
@@ -799,36 +799,6 @@ def retrieve(yt: str, lang: str):
                         dest.extend(ac)
                     except Exception:
                         pass
-
-            primary_src_for_aux = (manual_tracks or auto_tracks or [None])[0]
-            if primary_src_for_aux is not None and getattr(primary_src_for_aux, "is_translatable", False):
-                tl_codes = {tl.language_code for tl in getattr(primary_src_for_aux, "translation_languages", [])}
-                if not aux_zh:
-                    for zc in ("zh-Hans", "zh-CN", "zh"):
-                        if zc in tl_codes:
-                            try:
-                                tr_sn = primary_src_for_aux.translate(zc).fetch()
-                                aux_zh.extend(
-                                    ParsedCue(i, max(0, round(s.start * 1000)), max(round(s.start * 1000) + 120, round((s.start + s.duration) * 1000)), clean_caption_text(s.text))
-                                    for i, s in enumerate(tr_sn.snippets)
-                                    if clean_caption_text(s.text)
-                                )
-                                break
-                            except Exception:
-                                pass
-                if not aux_en:
-                    for ec in ("en", "en-US"):
-                        if ec in tl_codes:
-                            try:
-                                tr_sn = primary_src_for_aux.translate(ec).fetch()
-                                aux_en.extend(
-                                    ParsedCue(i, max(0, round(s.start * 1000)), max(round(s.start * 1000) + 120, round((s.start + s.duration) * 1000)), clean_caption_text(s.text))
-                                    for i, s in enumerate(tr_sn.snippets)
-                                    if clean_caption_text(s.text)
-                                )
-                                break
-                            except Exception:
-                                pass
 
             if manual_tracks:
                 if update_cb:
@@ -868,6 +838,8 @@ def retrieve(yt: str, lang: str):
                         )
                     except RequestBlocked:
                         yta_blocked = True
+                        if tracer:
+                            tracer.record("DOWNLOADING_CAPTIONS", provider="L2_auto", status="blocked", http_status=429, error_code="REQUEST_BLOCKED", detail="YouTube timedtext 返回 429 / IpBlocked")
                         break
                     except (JobCancelled, CaptionTimeout):
                         raise
@@ -909,6 +881,8 @@ def retrieve(yt: str, lang: str):
                         )
                     except RequestBlocked:
                         yta_blocked = True
+                        if tracer:
+                            tracer.record("DOWNLOADING_CAPTIONS", provider="L2_auto", status="blocked", http_status=429, error_code="REQUEST_BLOCKED", detail="YouTube timedtext 返回 429 / IpBlocked")
                         break
                     except (JobCancelled, CaptionTimeout):
                         raise
