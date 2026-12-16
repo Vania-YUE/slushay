@@ -400,33 +400,21 @@ def _retrieve_via_ytdlp(yt_id: str, lang: str, job_id: str, update_cb: Callable[
 
     aux_zh: list[ParsedCue] = []
     aux_en: list[ParsedCue] = []
-    zh_pick = _pick_formats(info.get("subtitles"), "zh")
-    en_pick = _pick_formats(info.get("subtitles"), "en")
-    if zh_pick:
-        aux_zh, _ = _download_fmts(zh_pick[1])
-    if en_pick:
-        aux_en, _ = _download_fmts(en_pick[1])
 
-    # Fallback secondary translation tracks only from automatic_captions (never used as primary source track)
-    auto_map = info.get("automatic_captions") or {}
-    if not aux_zh:
-        for zkey in ("zh-Hans", "zh-CN", "zh", "zh-Hant"):
-            zfmts = [f for f in (auto_map.get(zkey) or []) if isinstance(f, dict) and f.get("url")]
-            if zfmts:
-                aux_zh, _ = _download_fmts(zfmts)
-                if aux_zh:
-                    break
-    if not aux_en:
-        for ekey in ("en", "en-US", "en-GB"):
-            efmts = [f for f in (auto_map.get(ekey) or []) if isinstance(f, dict) and f.get("url")]
-            if efmts:
-                aux_en, _ = _download_fmts(efmts)
-                if aux_en:
-                    break
+    def _load_manual_aux() -> None:
+        zh_pick = _pick_formats(info.get("subtitles"), "zh")
+        en_pick = _pick_formats(info.get("subtitles"), "en")
+        if zh_pick:
+            c, _ = _download_fmts(zh_pick[1])
+            aux_zh.extend(c)
+        if en_pick:
+            c, _ = _download_fmts(en_pick[1])
+            aux_en.extend(c)
 
     if manual_pick:
         m_cues, m_words = _download_fmts(manual_pick[1])
         if m_cues:
+            _load_manual_aux()
             asr_words: list[TimedWord] = []
             if auto_pick:
                 _, asr_words = _download_fmts(auto_pick[1])
@@ -450,6 +438,7 @@ def _retrieve_via_ytdlp(yt_id: str, lang: str, job_id: str, update_cb: Callable[
     if auto_pick:
         a_cues, a_words = _download_fmts(auto_pick[1])
         if a_cues:
+            _load_manual_aux()
             return _build_bundle_from_tracks(
                 yt_id=yt_id,
                 course_lang=lang,

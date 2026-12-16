@@ -2018,45 +2018,69 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                         : '尚未获取原文'}
                 </span>
                 {!working && (
-                  <div className="relative shrink-0 flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={starting}
-                      className="underline flex items-center gap-1 cursor-pointer"
-                      onClick={() => setShowRepairMenu((v) => !v)}
-                    >
-                      <Wrench size={12} />
-                      {status === 'failed' ? '重试/修复' : '课程修复'}
-                    </button>
-                    {showRepairMenu && (
-                      <div className="word-context-menu" style={{ position: 'absolute', right: 0, top: '100%', marginTop: 4 }}>
-                        <button type="button" onClick={() => void openUpgradePreview()}>
-                          智能断句{supportsStress ? '与重音' : ''}升级预览
+                  <div className="relative shrink-0 flex items-center gap-3">
+                    {status === 'failed' && sentences.length === 0 ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={starting}
+                          className="underline flex items-center gap-1 cursor-pointer font-medium"
+                          style={{ color: 'var(--accent)' }}
+                          onClick={() => void runRepair('refetch_captions', true)}
+                        >
+                          <RotateCw size={12} />
+                          {starting ? '正在重试…' : '重试获取字幕'}
                         </button>
-                        {supportsStress && (
-                          <button type="button" disabled={stressReverifying} onClick={() => void handleReverifyStress()}>
-                            {stressReverifying ? '正在核验全课重音…' : '重新核验全课俄语重音'}
-                          </button>
+                        <button
+                          type="button"
+                          className="underline cursor-pointer"
+                          onClick={() => setShowImport(true)}
+                        >
+                          手动导入字幕
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={starting}
+                          className="underline flex items-center gap-1 cursor-pointer"
+                          onClick={() => setShowRepairMenu((v) => !v)}
+                        >
+                          <Wrench size={12} />
+                          {status === 'failed' ? '重试/修复' : '课程修复'}
+                        </button>
+                        {showRepairMenu && (
+                          <div className="word-context-menu" style={{ position: 'absolute', right: 0, top: '100%', marginTop: 4 }}>
+                            <button type="button" onClick={() => void openUpgradePreview()}>
+                              智能断句{supportsStress ? '与重音' : ''}升级预览
+                            </button>
+                            {supportsStress && (
+                              <button type="button" disabled={stressReverifying} onClick={() => void handleReverifyStress()}>
+                                {stressReverifying ? '正在核验全课重音…' : '重新核验全课俄语重音'}
+                              </button>
+                            )}
+                            <button type="button" onClick={() => void handleRestoreRawCues()}>
+                              恢复原始字幕分段
+                            </button>
+                            <button type="button" onClick={() => void runRepair('auto_repair', false)}>
+                              自动补全缺失项（词轴/翻译）
+                            </button>
+                            <button type="button" onClick={() => void runRepair('align_words', true)}>
+                              补全精确单词时间戳
+                            </button>
+                            <button type="button" onClick={() => void runRepair('verify_audio', true)}>
+                              音频抽样三级复验
+                            </button>
+                            <button type="button" onClick={() => void runRepair('retranslate', true)}>
+                              重新生成中英翻译
+                            </button>
+                            <button type="button" onClick={() => void runRepair('refetch_captions', true)}>
+                              重新获取原文字幕
+                            </button>
+                          </div>
                         )}
-                        <button type="button" onClick={() => void handleRestoreRawCues()}>
-                          恢复原始字幕分段
-                        </button>
-                        <button type="button" onClick={() => void runRepair('auto_repair', false)}>
-                          自动补全缺失项（词轴/翻译）
-                        </button>
-                        <button type="button" onClick={() => void runRepair('align_words', true)}>
-                          补全精确单词时间戳
-                        </button>
-                        <button type="button" onClick={() => void runRepair('verify_audio', true)}>
-                          音频抽样三级复验
-                        </button>
-                        <button type="button" onClick={() => void runRepair('retranslate', true)}>
-                          重新生成中英翻译
-                        </button>
-                        <button type="button" onClick={() => void runRepair('refetch_captions', true)}>
-                          重新获取原文字幕
-                        </button>
-                      </div>
+                      </>
                     )}
                   </div>
                 )}
