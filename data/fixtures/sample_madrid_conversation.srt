@@ -1,0 +1,31 @@
+1
+00:00:01,000 --> 00:00:04,500
+Me llamo Carlos y vivo en Madrid.
+
+2
+00:00:04,800 --> 00:00:08,500
+Ayer tuve que trabajar hasta tarde.
+
+3
+00:00:09,000 --> 00:00:13,500
+Si hubiera tenido tiempo, habría viajado a España.
+
+4
+00:00:14,000 --> 00:00:17,500
+No creo que sea una buena idea.
+
+5
+00:00:18,000 --> 00:00:22,000
+Me di cuenta de que estaba equivocado.
+
+6
+00:00:22,500 --> 00:00:26,000
+¿Podrías explicármelo otra vez?
+
+7
+00:00:26,500 --> 00:00:30,000
+Mi hermano tiene veinte años.
+
+8
+00:00:30,500 --> 00:00:34,500
+Él no sabe si tú quieres venir.

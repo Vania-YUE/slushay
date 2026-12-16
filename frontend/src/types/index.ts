@@ -1,0 +1,266 @@
+export type LearningLanguage = 'ru' | 'es';
+export type MasteryStatus = 'New' | 'Learning' | 'Reviewing' | 'Known' | 'Ignored';
+export type StressMode = 'off' | 'new_only' | 'reliable';
+export type PauseReason = 'none' | 'user' | 'auto_sentence' | 'lookup' | 'loop_gap';
+
+export interface LanguageCapabilities {
+  supportsCases: boolean;
+  supportsStressAnnotation: boolean;
+  supportsVerbAspect: boolean;
+  supportsSubjunctive: boolean;
+  supportsRegionalVariants: boolean;
+  supportsVerbConjugation: boolean;
+}
+
+export interface LanguageConfig {
+  language_code: LearningLanguage;
+  display_name: string;
+  native_name: string;
+  flag: string;
+  capabilities: LanguageCapabilities;
+}
+
+export interface VideoItem {
+  caption_state?: string;
+  caption_message?: string;
+  id: number;
+  youtube_id: string;
+  url: string;
+  title: string;
+  channel: string;
+  duration_ms: number;
+  thumbnail_url: string;
+  last_position_ms: number;
+  playback_rate: number;
+  subtitle_offset_ms: number;
+  lead_ms: number;
+  lag_ms: number;
+  embed_status: string;
+  language_code: LearningLanguage;
+  sentence_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TokenOccurrence {
+  id: number;
+  sentence_id: number;
+  token_index: number;
+  surface: string;
+  normalized: string;
+  start_char: number;
+  end_char: number;
+  is_punctuation: number;
+  lemma_id: number | null;
+  lemma: string | null;
+  mastery_status: MasteryStatus | null;
+  gloss_zh: string | null;
+  gloss_en: string | null;
+  stressed_form: string | null;
+  stress_confidence: string | null;
+  is_ambiguous: number | null;
+}
+
+export interface SentenceItem {
+  id: number;
+  video_id: number;
+  seq_index: number;
+  start_ms: number;
+  end_ms: number;
+  text_ru: string;
+  text_ru_stressed: string;
+  text_zh: string;
+  text_en: string;
+  raw_cue_ids: number[];
+  is_edited: number;
+  original_text_ru: string;
+  original_start_ms: number;
+  original_end_ms: number;
+  bookmarked: number;
+  note: string;
+  tokens: TokenOccurrence[];
+}
+
+export interface MorphCandidate {
+  lemma: string;
+  pos: string;
+  pos_zh: string;
+  case: string;
+  case_zh: string;
+  number: string;
+  number_zh: string;
+  gender: string;
+  gender_zh: string;
+  tense: string;
+  tense_zh: string;
+  person: string;
+  person_zh: string;
+  aspect: string;
+  aspect_zh: string;
+  animacy: string;
+  reflexive: boolean;
+  score: number;
+  raw_tag: string;
+  gloss_zh: string;
+  gloss_en: string;
+  stressed_lemma: string;
+}
+
+export interface DictionaryLink {
+  id: string;
+  name: string;
+  kind: string;
+  url: string;
+}
+
+export interface MorphAnalysisResponse {
+  surface: string;
+  normalized: string;
+  is_russian: boolean;
+  is_target_word?: boolean;
+  language_code?: LearningLanguage;
+  primary: MorphCandidate | null;
+  candidates: MorphCandidate[];
+  is_ambiguous: boolean;
+  disambiguation_note: string;
+  stressed_form: string;
+  stress_confidence: string;
+  paradigm: { form: string; label: string; raw_tag: string }[];
+  grammar_features?: {
+    mood?: string;
+    tense?: string;
+    enclitic_pronouns?: string[];
+  };
+  db_lemma: {
+    id: number;
+    lemma: string;
+    pos: string;
+    mastery_status: MasteryStatus;
+    gloss_zh: string;
+    gloss_en: string;
+    notes: string;
+  } | null;
+  dictionaries: DictionaryLink[];
+}
+
+export interface TranslationResponse {
+  zh: string;
+  en: string;
+  literal_zh: string;
+  context_note: string;
+  collocations: string[];
+  register: string;
+  source: string;
+  is_mock: boolean;
+  cache_hit: boolean;
+  provider: string;
+  model: string;
+  token_usage: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
+}
+
+export interface AIProviderItem {
+  id: number;
+  name: string;
+  base_url: string;
+  has_api_key: boolean;
+  api_key_masked: string;
+  model: string;
+  temperature: number;
+  system_prompt: string;
+  timeout_sec: number;
+  max_concurrency: number;
+  budget_limit_usd: number;
+  is_default: number;
+}
+
+export interface DictionarySourceItem {
+  id: number;
+  name: string;
+  url_template: string;
+  kind: 'external' | 'local';
+  enabled: number;
+  sort_order: number;
+  language_code: LearningLanguage;
+}
+
+export interface CorpusItem {
+  id: number;
+  language_code: LearningLanguage;
+  item_type: 'word' | 'phrase' | 'expression' | 'sentence' | 'note';
+  text_ru: string;
+  normalized: string;
+  lemma_id: number | null;
+  lemma_text: string;
+  word_form_text: string;
+  meaning_zh: string;
+  meaning_en: string;
+  sentence_id: number | null;
+  sentence_text: string;
+  context_before: string;
+  context_after: string;
+  video_id: number | null;
+  video_title: string;
+  timestamp_ms: number;
+  mastery_status: MasteryStatus;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VocabStats {
+  total_tokens: number;
+  unique_word_forms: number;
+  unique_lemmas: number;
+  known_lemmas: number;
+  learning_lemmas: number;
+  new_lemmas: number;
+  ignored_lemmas: number;
+  lemma_coverage: number;
+  token_coverage: number;
+}
+
+export interface VideoDifficultyResponse {
+  video_id: number;
+  total_tokens: number;
+  unique_word_forms: number;
+  unique_lemmas: number;
+  sentence_count: number;
+  avg_words_per_sentence: number;
+  speech_rate_wpm: number;
+  lexical_diversity: number;
+  known_ratio: number;
+  learning_ratio: number;
+  new_ratio: number;
+  estimated_level: string;
+  top_unknown_lemmas: Array<{
+    lemma_id: number;
+    lemma: string;
+    pos: string;
+    count: number;
+    gloss_zh: string;
+    gloss_en: string;
+  }>;
+}
+
+export interface ColloquialExpressionItem {
+  sentence_id: number;
+  start_ms: number;
+  sentence_text: string;
+  expression: string;
+  matched_text: string;
+  category: string;
+  register: string;
+  meaning_zh: string;
+  meaning_en: string;
+  note: string;
+  source: string;
+}
+
+export interface CompareTranslationItem extends TranslationResponse {
+  label: string;
+  mode: string;
+}

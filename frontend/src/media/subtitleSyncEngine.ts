@@ -1,0 +1,234 @@
+import type { PauseReason } from '../types';
+
+export interface SyncCue {
+  id: number;
+  start_ms: number;
+  end_ms: number;
+}
+
+export interface SyncConfig {
+  subtitleOffsetMs: number;
+  leadMs: number;
+  lagMs: number;
+  singleLoop: boolean;
+  autoPause: boolean;
+  repeatTarget: number; // 0 = infinite when singleLoop is on, >=1 = exact repeats
+  repeatGapMs: number;
+  abStartMs: number | null;
+  abEndMs: number | null;
+}
+
+export interface SyncTickAction {
+  activeIndex: number;
+  activeCueId: number | null;
+  command: 'none' | 'seek' | 'pause';
+  seekToMs?: number;
+  pauseReason?: PauseReason;
+  delayResumeMs?: number;
+}
+
+/**
+ * SubtitleSyncEngine — pure millisecond-based timeline engine.
+ * - Uses actual player clock (timeMs) as sole source of truth.
+ * - Half-open interval: adjustedStart <= timeMs < adjustedEnd.
+ * - Binary search with overlap handling & gap handling.
+ * - Generation counter & seek cooldown prevent infinite loop thrashing.
+ * - Pause reason state machine never auto-resumes a user-initiated pause.
+ */
+export class SubtitleSyncEngine {
+  private cues: SyncCue[] = [];
+  private config: SyncConfig = {
+    subtitleOffsetMs: 0,
+    leadMs: 0,
+    lagMs: 0,
+    singleLoop: false,
+    autoPause: false,
+    repeatTarget: 0,
+    repeatGapMs: 0,
+    abStartMs: null,
+    abEndMs: null,
+  };
+
+  private generation = 0;
+  private pauseReason: PauseReason = 'none';
+  private byId = new Map<number, SyncCue>();
+  private latestEnds: number[] = [];
+  private target: SyncCue | null = null;
+  private completedRepeats = 0;
+  private lastBoundaryHandledCueId: number | null = null;
+  private lastSeekWallMs = -Infinity;
+
+  setCues(cues: SyncCue[]): void {
+    this.cues = [...cues].sort((a, b) => a.start_ms - b.start_ms || a.end_ms - b.end_ms);
+    this.byId = new Map(this.cues.map(cue => [cue.id, cue]));
+    let maxEnd = -Infinity;
+    this.latestEnds = this.cues.map(cue => (maxEnd = Math.max(maxEnd, cue.end_ms)));
+    this.onUserSeek();
+  }
+
+  updateConfig(partial: Partial<SyncConfig>): void {
+    const prev = this.config;
+    this.config = { ...prev, ...partial };
+    if (prev.abStartMs !== this.config.abStartMs || prev.abEndMs !== this.config.abEndMs ||
+        (prev.singleLoop && !this.config.singleLoop)) {
+      // Invalidate any pending gap timer when leaving a loop.
+      this.onUserSeek();
+    } else if (prev.singleLoop !== this.config.singleLoop || prev.repeatTarget !== this.config.repeatTarget) {
+      this.completedRepeats = 0;
+      this.lastBoundaryHandledCueId = null;
+    }
+  }
+
+  getConfig(): SyncConfig {
+    return { ...this.config };
+  }
+
+  getGeneration(): number {
+    return this.generation;
+  }
+
+  getPauseReason(): PauseReason {
+    return this.pauseReason;
+  }
+
+  markPaused(reason: PauseReason): void {
+    this.pauseReason = reason;
+  }
+
+  markPlaying(): void {
+    this.pauseReason = 'none';
+  }
+
+  /**
+   * Whether closing lookup popover / finishing loop gap is allowed to resume playback.
+   * Crucially: NEVER returns true if the user manually paused!
+   */
+  canAutoResumeFrom(expectedReason: PauseReason): boolean {
+    return this.pauseReason === expectedReason;
+  }
+
+  lockCue(cueId: number | null): void {
+    this.target = cueId === null ? null : this.byId.get(cueId) ?? null;
+    this.completedRepeats = 0;
+    this.lastBoundaryHandledCueId = null;
+  }
+
+  onUserSeek(): void {
+    this.generation += 1;
+    this.lockCue(null);
+    this.lastSeekWallMs = -Infinity;
+  }
+
+  getCueWindow(cue: SyncCue): { startMs: number; endMs: number } {
+    const offset = this.config.subtitleOffsetMs;
+    const startMs = Math.max(0, cue.start_ms + offset - this.config.leadMs);
+    const endMs = Math.max(startMs + 100, cue.end_ms + offset + this.config.lagMs);
+    return { startMs, endMs };
+  }
+
+  /**
+   * Binary search for active cue at timeMs under start <= timeMs < end.
+   * For overlapping cues, prefers the latest-started cue that still contains timeMs.
+   */
+  findActiveCueIndex(timeMs: number): number {
+    if (this.cues.length === 0) return -1;
+    const offset = this.config.subtitleOffsetMs;
+
+    let lo = 0;
+    let hi = this.cues.length - 1;
+    let candidate = -1;
+
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const start = this.cues[mid].start_ms + offset;
+      if (start <= timeMs) {
+        candidate = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+
+    if (candidate === -1) return -1;
+
+    // Walk backward across potential overlaps to find the most recently started matching cue
+    for (let i = candidate; i >= 0; i--) {
+      const start = this.cues[i].start_ms + offset;
+      const end = this.cues[i].end_ms + offset;
+      if (start <= timeMs && timeMs < end) {
+        return i;
+      }
+      // Only stop if no earlier cue can still be active, even in long overlaps.
+      if (this.latestEnds[i] + offset <= timeMs) break;
+    }
+
+    return -1;
+  }
+
+  tick(timeMs: number, isPlaying: boolean, nowWallMs = Date.now()): SyncTickAction {
+    const activeIndex = this.findActiveCueIndex(timeMs);
+    const activeCue = activeIndex >= 0 ? this.cues[activeIndex] : null;
+
+    const current = { activeIndex, activeCueId: activeCue?.id ?? null };
+    const idle: SyncTickAction = { ...current, command: 'none' };
+    if (!isPlaying) return idle;
+
+    const { abStartMs, abEndMs, autoPause, singleLoop, repeatTarget } = this.config;
+    const coolingDown = nowWallMs - this.lastSeekWallMs < 180;
+
+    // A-B owns the entire interval, including all sentence boundaries within it.
+    if (abStartMs !== null && abEndMs !== null && abEndMs > abStartMs + 100) {
+      if (coolingDown || timeMs < abEndMs - 30) return idle;
+      return this.repeat(idle, abStartMs, nowWallMs);
+    }
+
+    if (!singleLoop && !autoPause) {
+      this.target = null;
+      return idle;
+    }
+
+    // Seeking via the native iframe bypasses onUserSeek. A player position far
+    // outside the locked window should adopt the new sentence, not snap back.
+    // Allow early keyframe landing and a delayed poll near the old end.
+    if (this.target && !coolingDown) {
+      const { startMs, endMs } = this.getCueWindow(this.target);
+      if (timeMs > endMs + 1000 || timeMs < startMs - 2000) this.onUserSeek();
+    }
+
+    // Hold the cue until its buffered end. A player tick can jump past the
+    // final 40ms of a sentence into a gap or the beginning of another sentence.
+    if (!this.target && activeCue && activeCue.id !== this.lastBoundaryHandledCueId) {
+      this.target = activeCue;
+      this.lastBoundaryHandledCueId = null;
+    }
+    if (!this.target) return idle;
+    const { startMs, endMs } = this.getCueWindow(this.target);
+    if (timeMs < endMs - 40 || coolingDown) return idle;
+
+    if (singleLoop && (repeatTarget === 0 || this.completedRepeats + 1 < repeatTarget)) {
+      this.completedRepeats++;
+      return this.repeat(idle, startMs, nowWallMs);
+    }
+
+    // Release once only. Neither the trailing frames nor resuming an automatic
+    // pause should restart a completed finite loop on the old sentence.
+    this.lastBoundaryHandledCueId = this.target.id;
+    this.target = null;
+    this.completedRepeats = 0;
+    if (!autoPause) return idle;
+    this.pauseReason = 'auto_sentence';
+    return { ...current, command: 'pause', pauseReason: 'auto_sentence' };
+  }
+
+  private repeat(current: SyncTickAction, seekToMs: number, nowWallMs: number): SyncTickAction {
+    this.lastSeekWallMs = nowWallMs;
+    if (this.config.repeatGapMs > 0) {
+      this.pauseReason = 'loop_gap';
+      return {
+        ...current, command: 'pause', seekToMs, pauseReason: 'loop_gap',
+        delayResumeMs: this.config.repeatGapMs,
+      };
+    }
+    return { ...current, command: 'seek', seekToMs };
+  }
+}

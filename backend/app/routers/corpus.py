@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+
+from app.db import get_conn, utc_now
+from app.languages.registry import get_adapter
+from app.schemas import CorpusItemCreate, CorpusItemUpdate, LemmaStatusUpdate
+
+router = APIRouter(prefix="/api/corpus", tags=["corpus"])
+
+
+@router.get("/items")
+def list_corpus_items(
+    item_type: str | None = None,
+    status: str | None = None,
+    q: str | None = None,
+    language_code: str | None = None,
+):
+    clauses = ["1=1"]
+    params: list = []
+    if language_code and language_code != "all":
+        clauses.append("language_code = ?")
+        params.append(language_code)
+    if item_type:
+        clauses.append("item_type = ?")
+        params.append(item_type)
+    if status:
+        clauses.append("mastery_status = ?")
+        params.append(status)
+    if q:
+        adapter = get_adapter(language_code if language_code and language_code != "all" else "ru")
+        norm_q = adapter.normalize(q)
+        analysis = adapter.analyze_word(q, "", False) if " " not in q.strip() else None
+        q_lemma = analysis["primary"]["lemma"] if analysis and analysis.get("primary") else norm_q
+        clauses.append("(normalized LIKE ? OR LOWER(lemma_text) = ? OR text_ru LIKE ? OR meaning_zh LIKE ? OR meaning_en LIKE ? OR note LIKE ?)")
+        like = f"%{norm_q}%"
+        params.extend([like, q_lemma.lower(), f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
+
+    sql = f"SELECT * FROM corpus_items WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC, id DESC LIMIT 300"
+    with get_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/items")
+def create_corpus_item(payload: CorpusItemCreate):
+    now = utc_now()
+    adapter = get_adapter(payload.language_code)
+    norm = adapter.normalize(payload.text_ru)
+    lemma_text = payload.lemma_text.strip()
+    lemma_id = None
+
+    if payload.item_type == "word" and not lemma_text:
+        analysis = adapter.analyze_word(payload.text_ru, payload.sentence_text, False)
+        if analysis.get("primary"):
+            lemma_text = analysis["primary"]["lemma"]
+
+    with get_conn() as conn:
+        if lemma_text:
+            row = conn.execute(
+                "SELECT id FROM lemmas WHERE language_code = ? AND normalized = ? ORDER BY id ASC LIMIT 1",
+                (adapter.language_code, adapter.normalize(lemma_text)),
+            ).fetchone()
+            if row:
+                lemma_id = row["id"]
+                conn.execute(
+                    """
+                    UPDATE lemmas
+                    SET mastery_status = ?,
+                        gloss_zh = CASE WHEN ? != '' THEN ? ELSE gloss_zh END,
+                        gloss_en = CASE WHEN ? != '' THEN ? ELSE gloss_en END,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        payload.mastery_status,
+                        payload.meaning_zh,
+                        payload.meaning_zh,
+                        payload.meaning_en,
+                        payload.meaning_en,
+                        now,
+                        lemma_id,
+                    ),
+                )
+
+        note = payload.note
+        if payload.item_type == "sentence" and payload.sentence_id:
+            source = conn.execute(
+                "SELECT s.note FROM sentences s JOIN videos v ON v.id=s.video_id WHERE s.id=? AND v.language_code=?",
+                (payload.sentence_id, adapter.language_code),
+            ).fetchone()
+            if not source:
+                raise HTTPException(404, "原句不存在")
+            note = source["note"] or note
+            if note and not source["note"]:
+                conn.execute("UPDATE sentences SET note=? WHERE id=?", (note, payload.sentence_id))
+
+        cur = conn.execute(
+            """
+            INSERT INTO corpus_items (
+                language_code, item_type, text_ru, normalized, lemma_id, lemma_text, word_form_text,
+                meaning_zh, meaning_en, sentence_id, sentence_text, context_before, context_after,
+                video_id, video_title, timestamp_ms, mastery_status, note, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                adapter.language_code,
+                payload.item_type,
+                payload.text_ru.strip(),
+                norm,
+                lemma_id,
+                lemma_text,
+                payload.word_form_text or payload.text_ru.strip(),
+                payload.meaning_zh,
+                payload.meaning_en,
+                payload.sentence_id,
+                payload.sentence_text,
+                payload.context_before,
+                payload.context_after,
+                payload.video_id,
+                payload.video_title,
+                payload.timestamp_ms,
+                payload.mastery_status,
+                note,
+                now,
+                now,
+            ),
+        )
+        created = conn.execute("SELECT * FROM corpus_items WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(created)
+
+
+@router.patch("/items/{item_id}")
+def update_corpus_item(item_id: int, payload: CorpusItemUpdate):
+    updates = payload.model_dump(exclude_unset=True)
+    if not updates:
+        raise HTTPException(status_code=400, detail="无更新字段")
+    updates["updated_at"] = utc_now()
+    cols = ", ".join(f"{k} = ?" for k in updates)
+    with get_conn() as conn:
+        cur = conn.execute(f"UPDATE corpus_items SET {cols} WHERE id = ?", list(updates.values()) + [item_id])
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="语料条目不存在")
+        row = conn.execute("SELECT * FROM corpus_items WHERE id = ?", (item_id,)).fetchone()
+        if "note" in updates and row["item_type"] == "sentence" and row["sentence_id"]:
+            conn.execute("UPDATE sentences SET note=? WHERE id=?", (updates["note"], row["sentence_id"]))
+            conn.execute(
+                "UPDATE corpus_items SET note=? WHERE sentence_id=? AND item_type='sentence'",
+                (updates["note"], row["sentence_id"]),
+            )
+        if row and row["lemma_id"] and "mastery_status" in updates:
+            conn.execute(
+                "UPDATE lemmas SET mastery_status = ?, updated_at = ? WHERE id = ?",
+                (updates["mastery_status"], updates["updated_at"], row["lemma_id"]),
+            )
+    return dict(row)
+
+
+@router.delete("/items/{item_id}")
+def delete_corpus_item(item_id: int):
+    with get_conn() as conn:
+        removed = conn.execute(
+            "DELETE FROM corpus_items WHERE id=? RETURNING sentence_id,item_type", (item_id,)
+        ).fetchone()
+        if not removed:
+            raise HTTPException(status_code=404, detail="语料条目不存在")
+        if removed["item_type"] == "sentence" and removed["sentence_id"]:
+            conn.execute(
+                """UPDATE sentences SET bookmarked=0 WHERE id=?
+                   AND NOT EXISTS (SELECT 1 FROM corpus_items WHERE sentence_id=? AND item_type='sentence')""",
+                (removed["sentence_id"], removed["sentence_id"]),
+            )
+        conn.execute("DELETE FROM learning_records WHERE target_type='corpus' AND target_id=?", (item_id,))
+    return {"deleted": True}
+
+
+@router.patch("/lemmas/{lemma_id}")
+def update_lemma_status(lemma_id: int, payload: LemmaStatusUpdate):
+    now = utc_now()
+    updates = payload.model_dump(exclude_unset=True)
+    updates["updated_at"] = now
+    cols = ", ".join(f"{k} = ?" for k in updates)
+    with get_conn() as conn:
+        cur = conn.execute(f"UPDATE lemmas SET {cols} WHERE id = ?", list(updates.values()) + [lemma_id])
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="词元不存在")
+        conn.execute(
+            """
+            INSERT INTO learning_records (target_type, target_id, status, confidence, exposure_count, last_seen_at, updated_at)
+            VALUES ('lemma', ?, ?, 1, 1, ?, ?)
+            ON CONFLICT(target_type, target_id) DO UPDATE SET status = excluded.status, exposure_count = exposure_count + 1, updated_at = excluded.updated_at
+            """,
+            (lemma_id, payload.mastery_status, now, now),
+        )
+        row = conn.execute("SELECT * FROM lemmas WHERE id = ?", (lemma_id,)).fetchone()
+    return dict(row)
+
+
+@router.get("/search")
+def search_across_videos(q: str = Query(..., min_length=1), language_code: str = "ru"):
+    """Cross-video lemma-aware search scoped by learning language:
+    - ru: searching 'оказаться' finds 'оказался', 'оказалась', 'оказались', etc.
+    - es: searching 'tener' finds 'tengo', 'tuve', 'tendría', 'tuviera', 'tenido', etc.
+    """
+    adapter = get_adapter(language_code)
+    norm_q = adapter.normalize(q)
+    target_lemmas = {norm_q}
+    if " " not in norm_q:
+        analysis = adapter.analyze_word(norm_q, "", False)
+        for cand in analysis.get("candidates", []):
+            target_lemmas.add(adapter.normalize(cand["lemma"]))
+
+    with get_conn() as conn:
+        placeholders = ",".join(["?"] * len(target_lemmas))
+        rows = conn.execute(
+            f"""
+            SELECT DISTINCT
+                s.id AS sentence_id,
+                s.video_id,
+                v.title AS video_title,
+                v.youtube_id,
+                v.language_code,
+                s.start_ms,
+                s.end_ms,
+                s.text_ru,
+                s.text_zh,
+                s.text_en,
+                t.surface AS matched_form,
+                l.lemma AS matched_lemma
+            FROM token_occurrences t
+            JOIN sentences s ON s.id = t.sentence_id
+            JOIN videos v ON v.id = s.video_id
+            LEFT JOIN lemmas l ON l.id = t.lemma_id
+            WHERE t.is_punctuation = 0
+              AND v.language_code = ?
+              AND (l.normalized IN ({placeholders}) OR t.normalized LIKE ?)
+            ORDER BY s.video_id DESC, s.start_ms ASC
+            LIMIT 100
+            """,
+            [adapter.language_code, *target_lemmas, f"%{norm_q}%"],
+        ).fetchall()
+
+    return {"query": q, "language_code": adapter.language_code, "resolved_lemmas": sorted(target_lemmas), "matches": [dict(r) for r in rows]}
+
+
+@router.get("/stats")
+def vocabulary_stats(video_id: int | None = None, language_code: str | None = None):
+    """Distinguish total tokens, unique wordforms, unique lemmas, mastery breakdown,
+    lemma coverage, and token coverage (excluding punctuation), isolated per language.
+    """
+    where = "t.is_punctuation = 0"
+    params: list = []
+    if video_id is not None:
+        where += " AND t.video_id = ?"
+        params.append(video_id)
+    if language_code and language_code != "all":
+        where += " AND v.language_code = ?"
+        params.append(language_code)
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT t.normalized, t.lemma_id, COALESCE(l.mastery_status, 'New') AS status
+            FROM token_occurrences t
+            JOIN videos v ON v.id = t.video_id
+            LEFT JOIN lemmas l ON l.id = t.lemma_id
+            WHERE {where} AND t.lemma_id IS NOT NULL
+            """,
+            params,
+        ).fetchall()
+
+    total_tokens = len(rows)
+    unique_forms = len({r["normalized"] for r in rows})
+    lemma_status: dict[int, str] = {}
+    known_tokens = 0
+    for r in rows:
+        lid = r["lemma_id"]
+        st = r["status"]
+        lemma_status[lid] = st
+        if st in ("Known", "Ignored"):
+            known_tokens += 1
+
+    unique_lemmas = len(lemma_status)
+    known_lemmas = sum(1 for st in lemma_status.values() if st == "Known")
+    learning_lemmas = sum(1 for st in lemma_status.values() if st in ("Learning", "Reviewing"))
+    new_lemmas = sum(1 for st in lemma_status.values() if st == "New")
+    ignored_lemmas = sum(1 for st in lemma_status.values() if st == "Ignored")
+
+    effective_lemmas = max(1, unique_lemmas - ignored_lemmas)
+    return {
+        "total_tokens": total_tokens,
+        "unique_word_forms": unique_forms,
+        "unique_lemmas": unique_lemmas,
+        "known_lemmas": known_lemmas,
+        "learning_lemmas": learning_lemmas,
+        "new_lemmas": new_lemmas,
+        "ignored_lemmas": ignored_lemmas,
+        "lemma_coverage": round(known_lemmas / effective_lemmas, 4) if unique_lemmas else 0.0,
+        "token_coverage": round(known_tokens / total_tokens, 4) if total_tokens else 0.0,
+    }
+
+@router.get("/notes")
+def sentence_notes(language_code: Literal["ru", "es"]):
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.video_id, s.start_ms, s.text_ru, s.note, v.title AS video_title
+            FROM sentences s JOIN videos v ON v.id=s.video_id
+            WHERE v.language_code=? AND TRIM(s.note) <> ''
+            ORDER BY s.video_id DESC, s.start_ms
+            """, (language_code,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@router.get("/review")
+def due_items(language_code: Literal["ru", "es"]):
+    """Oldest due words first, then new material. Limit a study round to 20."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            WITH last AS (
+                SELECT learning_record_id, MAX(id) AS id FROM review_records GROUP BY learning_record_id
+            )
+            SELECT c.* FROM corpus_items c
+            LEFT JOIN learning_records l ON l.target_type='corpus' AND l.target_id=c.id
+            LEFT JOIN last ON last.learning_record_id=l.id
+            LEFT JOIN review_records r ON r.id=last.id
+            WHERE c.language_code=? AND c.item_type IN ('word','phrase','expression')
+              AND c.mastery_status NOT IN ('Ignored', 'Known')
+              AND (r.id IS NULL OR julianday(r.reviewed_at)+r.interval_days <= julianday('now'))
+            ORDER BY r.id IS NULL, julianday(r.reviewed_at)+r.interval_days, c.id LIMIT 20
+            """, (language_code,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@router.post("/review/{item_id}")
+def rate_item(item_id: int, language_code: Literal["ru", "es"], rating: int = Query(ge=1, le=3)):
+    """Fixed intervals. A deliberate Known/Ignored status opts out of review."""
+    status = "Learning" if rating == 1 else "Reviewing"
+    days = (10 / 1440, 1, 7)[rating - 1]
+    now = utc_now()
+    with get_conn() as conn:
+        updated = conn.execute(
+            """
+            UPDATE corpus_items SET mastery_status=?, updated_at=?
+            WHERE id=? AND language_code=? AND item_type IN ('word','phrase','expression')
+              AND mastery_status NOT IN ('Ignored', 'Known')
+            RETURNING lemma_id
+            """,
+            (status, now, item_id, language_code),
+        ).fetchone()
+        if not updated:
+            raise HTTPException(404, "条目不在当前语言的复习范围中")
+        if updated["lemma_id"]:
+            conn.execute("UPDATE lemmas SET mastery_status=?, updated_at=? WHERE id=? AND language_code=?",
+                         (status, now, updated["lemma_id"], language_code))
+        record = conn.execute(
+            """
+            INSERT INTO learning_records (target_type, target_id, status, confidence, exposure_count, last_seen_at, updated_at)
+            VALUES ('corpus', ?, ?, ?, 1, ?, ?)
+            ON CONFLICT(target_type, target_id) DO UPDATE SET
+              status=excluded.status, confidence=excluded.confidence, exposure_count=exposure_count+1,
+              last_seen_at=excluded.last_seen_at, updated_at=excluded.updated_at
+            RETURNING id
+            """, (item_id, status, rating, now, now),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO review_records (learning_record_id,rating,interval_days,reviewed_at) VALUES (?,?,?,?)",
+            (record["id"], rating, days, now),
+        )
+    return {"interval_days": days}

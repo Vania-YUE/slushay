@@ -1,0 +1,235 @@
+import type {
+  AIProviderItem,
+  ColloquialExpressionItem,
+  CompareTranslationItem,
+  CorpusItem,
+  DictionarySourceItem,
+  LanguageConfig,
+  LearningLanguage,
+  MasteryStatus,
+  MorphAnalysisResponse,
+  SentenceItem,
+  TranslationResponse,
+  VideoDifficultyResponse,
+  VideoItem,
+  VocabStats,
+} from '../types';
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const err = await res.json();
+      msg = err.detail || err.message || msg;
+    } catch {
+      // ignore json parse error
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  // Languages
+  listLanguages: () => request<LanguageConfig[]>('/api/languages'),
+
+  // Videos
+  listVideos: (languageCode?: LearningLanguage | 'all') =>
+    request<VideoItem[]>(
+      languageCode && languageCode !== 'all'
+        ? `/api/videos?language_code=${encodeURIComponent(languageCode)}`
+        : '/api/videos',
+    ),
+  createVideo: (payload: { url: string; title?: string; channel?: string; language_code?: LearningLanguage }) =>
+    request<VideoItem>('/api/videos', { method: 'POST', body: JSON.stringify(payload) }),
+  seedSampleVideo: (languageCode: LearningLanguage = 'ru') =>
+    request<VideoItem>(`/api/videos/seed-sample?language_code=${encodeURIComponent(languageCode)}`, { method: 'POST' }),
+  getVideo: (id: number) => request<{ video: VideoItem; sentences: SentenceItem[] }>(`/api/videos/${id}`),
+  updateVideo: (id: number, payload: Partial<VideoItem>) =>
+    request<VideoItem>(`/api/videos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteVideo: (id: number) => request<{ deleted: boolean }>(`/api/videos/${id}`, { method: 'DELETE' }),
+
+  // Captions & sentences
+  importCaptions: (
+    videoId: number,
+    payload: { content: string; format?: string; track_lang?: LearningLanguage | 'zh' | 'en' | 'source'; replace_existing?: boolean },
+  ) =>
+    request<{ format: string; track_lang: string; imported_cues: number; sentences?: number; aligned_sentences?: number }>(
+      `/api/videos/${videoId}/captions/import`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  updateSentence: (id: number, payload: Partial<SentenceItem>) =>
+    request<SentenceItem>(`/api/sentences/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  restoreSentence: (id: number) => request<SentenceItem>(`/api/sentences/${id}/restore`, { method: 'POST' }),
+  mergeSentences: (id: number, nextSentenceId: number) =>
+    request<{ merged_id: number }>(`/api/sentences/${id}/merge`, {
+      method: 'POST',
+      body: JSON.stringify({ next_sentence_id: nextSentenceId }),
+    }),
+  splitSentence: (id: number, splitIndex: number) =>
+    request<{ first_id: number; second_id: number }>(`/api/sentences/${id}/split`, {
+      method: 'POST',
+      body: JSON.stringify({ split_index: splitIndex }),
+    }),
+
+  // Language Morphology / NLP
+  analyzeWord: (
+    word: string,
+    sentence = '',
+    includeParadigm = true,
+    languageCode: LearningLanguage = 'ru',
+    signal?: AbortSignal,
+  ) =>
+    request<MorphAnalysisResponse>('/api/nlp/analyze', {
+      method: 'POST',
+      body: JSON.stringify({ word, sentence, include_paradigm: includeParadigm, language_code: languageCode }),
+      signal,
+    }),
+
+  // Translation & Providers
+  translate: (
+    payload: {
+      text: string;
+      source_lang?: LearningLanguage;
+      translation_type?: 'word' | 'phrase' | 'sentence' | 'deep_explain';
+      mode?: 'natural' | 'literal' | 'word_order' | 'word_by_word' | 'context';
+      context_before?: string;
+      context_after?: string;
+      sentence_text?: string;
+      lemma?: string;
+      provider_id?: number | null;
+      use_cache?: boolean;
+      allow_mock?: boolean;
+    },
+    signal?: AbortSignal,
+  ) =>
+    request<TranslationResponse>('/api/translate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    }),
+  translateBatch: (payload: { video_id: number; sentence_ids?: number[]; mode?: string; provider_id?: number | null }) =>
+    request<{ translated: number; cache_hits: number; total_tokens: number; items: Array<{ sentence_id: number } & TranslationResponse> }>(
+      '/api/translate/batch',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  listProviders: () => request<AIProviderItem[]>('/api/providers'),
+  createProvider: (payload: Record<string, unknown>) =>
+    request<AIProviderItem>('/api/providers', { method: 'POST', body: JSON.stringify(payload) }),
+  updateProvider: (id: number, payload: Record<string, unknown>) =>
+    request<AIProviderItem>(`/api/providers/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteProvider: (id: number) => request<{ deleted: boolean }>(`/api/providers/${id}`, { method: 'DELETE' }),
+  testProvider: (id: number) =>
+    request<{ ok: boolean; error?: string; sample?: unknown }>(`/api/providers/${id}/test`, { method: 'POST' }),
+
+  listDictionaries: (languageCode?: LearningLanguage | 'all') =>
+    request<DictionarySourceItem[]>(
+      languageCode && languageCode !== 'all'
+        ? `/api/dictionaries?language_code=${encodeURIComponent(languageCode)}`
+        : '/api/dictionaries',
+    ),
+  createDictionary: (payload: {
+    name: string;
+    url_template: string;
+    kind?: string;
+    enabled?: boolean;
+    language_code?: LearningLanguage;
+  }) =>
+    request<DictionarySourceItem>('/api/dictionaries', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteDictionary: (id: number) => request<{ deleted: boolean }>(`/api/dictionaries/${id}`, { method: 'DELETE' }),
+
+  // Corpus & stats
+  sentenceNotes: (language: LearningLanguage) =>
+    request<Array<Pick<SentenceItem, 'id' | 'video_id' | 'start_ms' | 'text_ru' | 'note'> & {video_title: string}>>(
+      `/api/corpus/notes?language_code=${language}`),
+  reviewQueue: (language: LearningLanguage) =>
+    request<CorpusItem[]>(`/api/corpus/review?language_code=${language}`),
+  rateItem: (id: number, language: LearningLanguage, rating: number) =>
+    request<{interval_days: number}>(`/api/corpus/review/${id}?language_code=${language}&rating=${rating}`, {method:'POST'}),
+  listCorpus: (params?: { item_type?: string; status?: string; q?: string; language_code?: LearningLanguage | 'all' }) => {
+    const usp = new URLSearchParams();
+    if (params?.item_type) usp.set('item_type', params.item_type);
+    if (params?.status) usp.set('status', params.status);
+    if (params?.q) usp.set('q', params.q);
+    if (params?.language_code) usp.set('language_code', params.language_code);
+    const qs = usp.toString();
+    return request<CorpusItem[]>(`/api/corpus/items${qs ? `?${qs}` : ''}`);
+  },
+  createCorpusItem: (payload: Partial<CorpusItem> & { text_ru: string }) =>
+    request<CorpusItem>('/api/corpus/items', { method: 'POST', body: JSON.stringify(payload) }),
+  updateCorpusItem: (id: number, payload: Partial<CorpusItem>) =>
+    request<CorpusItem>(`/api/corpus/items/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteCorpusItem: (id: number) => request<{ deleted: boolean }>(`/api/corpus/items/${id}`, { method: 'DELETE' }),
+  updateLemmaStatus: (lemmaId: number, mastery_status: MasteryStatus, gloss_zh?: string, gloss_en?: string) =>
+    request(`/api/corpus/lemmas/${lemmaId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ mastery_status, gloss_zh, gloss_en }),
+    }),
+  searchCorpusAcrossVideos: (q: string, languageCode: LearningLanguage = 'ru') =>
+    request<{
+      query: string;
+      language_code: LearningLanguage;
+      resolved_lemmas: string[];
+      matches: Array<{
+        sentence_id: number;
+        video_id: number;
+        video_title: string;
+        youtube_id: string;
+        language_code: LearningLanguage;
+        start_ms: number;
+        end_ms: number;
+        text_ru: string;
+        text_zh: string;
+        text_en: string;
+        matched_form: string;
+        matched_lemma: string;
+      }>;
+    }>(`/api/corpus/search?q=${encodeURIComponent(q)}&language_code=${encodeURIComponent(languageCode)}`),
+  getVocabStats: (videoId?: number, languageCode?: LearningLanguage | 'all') => {
+    const usp = new URLSearchParams();
+    if (videoId) usp.set('video_id', String(videoId));
+    if (languageCode && languageCode !== 'all') usp.set('language_code', languageCode);
+    const qs = usp.toString();
+    return request<VocabStats>(`/api/corpus/stats${qs ? `?${qs}` : ''}`);
+  },
+
+  // Backup
+  exportBackup: () => request<Record<string, unknown>>('/api/backup/export'),
+  restoreBackup: (payload: Record<string, unknown>) =>
+    request<{ restored: boolean; counts: Record<string, number> }>('/api/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // M4: Advanced Russian features
+  reanalyzeVideo: (videoId: number) =>
+    request<{ reanalyzed_sentences: number }>(`/api/videos/${videoId}/reanalyze`, { method: 'POST' }),
+  resegmentVideo: (videoId: number) =>
+    request<{ raw_cues: number; sentences: number }>(`/api/videos/${videoId}/resegment`, { method: 'POST' }),
+  restoreRawCues: (videoId: number) =>
+    request<{ restored_sentences: number }>(`/api/videos/${videoId}/restore-raw-cues`, { method: 'POST' }),
+  getVideoDifficulty: (videoId: number) =>
+    request<VideoDifficultyResponse>(`/api/videos/${videoId}/difficulty`),
+  extractExpressions: (videoId: number) =>
+    request<{ video_id: number; count: number; expressions: ColloquialExpressionItem[] }>(
+      `/api/videos/${videoId}/expressions`,
+      { method: 'POST' },
+    ),
+  compareTranslations: (payload: {
+    text: string;
+    source_lang?: LearningLanguage;
+    sentence_text?: string;
+    context_before?: string;
+    context_after?: string;
+    lemma?: string;
+  }) =>
+    request<{ strategy: string; comparisons: CompareTranslationItem[] }>('/api/translate/compare', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+};

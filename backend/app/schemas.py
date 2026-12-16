@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+
+class VideoCreate(BaseModel):
+    url: str
+    title: str = ""
+    channel: str = ""
+    duration_ms: int = 0
+    language_code: Literal["ru", "es"] = "ru"
+
+
+class VideoUpdate(BaseModel):
+    title: str | None = None
+    channel: str | None = None
+    duration_ms: int | None = None
+    last_position_ms: int | None = None
+    playback_rate: float | None = None
+    subtitle_offset_ms: int | None = None
+    lead_ms: int | None = None
+    lag_ms: int | None = None
+    embed_status: str | None = None
+    language_code: Literal["ru", "es"] | None = None
+
+
+class CaptionImportRequest(BaseModel):
+    content: str
+    format: Literal["auto", "srt", "vtt", "timestamped", "plain"] = "auto"
+    track_lang: Literal["ru", "es", "zh", "en", "source"] = "source"
+    replace_existing: bool = True
+
+
+class SentenceUpdate(BaseModel):
+    text_ru: str | None = None
+    text_zh: str | None = None
+    text_en: str | None = None
+    start_ms: int | None = None
+    end_ms: int | None = None
+    bookmarked: bool | None = None
+    note: str | None = None
+
+
+class SentenceSplitRequest(BaseModel):
+    split_index: int = Field(..., ge=1)
+
+
+class SentenceMergeRequest(BaseModel):
+    next_sentence_id: int
+
+
+class MorphAnalyzeRequest(BaseModel):
+    word: str
+    sentence: str = ""
+    include_paradigm: bool = True
+    language_code: Literal["ru", "es"] = "ru"
+
+
+class TranslateRequest(BaseModel):
+    text: str
+    source_lang: Literal["ru", "es"] = "ru"
+    translation_type: Literal["word", "phrase", "sentence", "deep_explain"] = "sentence"
+    mode: Literal["natural", "literal", "word_order", "word_by_word", "context"] = "natural"
+    context_before: str = ""
+    context_after: str = ""
+    sentence_text: str = ""
+    lemma: str = ""
+    provider_id: int | None = None
+    use_cache: bool = True
+    allow_mock: bool = True
+
+
+class BatchTranslateRequest(BaseModel):
+    video_id: int
+    sentence_ids: list[int] = Field(default_factory=list)
+    mode: Literal["natural", "literal", "word_order", "word_by_word", "context"] = "natural"
+    provider_id: int | None = None
+    allow_mock: bool = True
+
+
+class CompareTranslateRequest(BaseModel):
+    text: str
+    source_lang: Literal["ru", "es"] = "ru"
+    sentence_text: str = ""
+    context_before: str = ""
+    context_after: str = ""
+    lemma: str = ""
+    provider_ids: list[int] = Field(default_factory=list)
+    modes: list[Literal["natural", "literal", "word_order", "word_by_word", "context"]] = Field(
+        default_factory=lambda: ["natural", "literal", "word_order"]
+    )
+    allow_mock: bool = True
+
+
+class AIProviderCreate(BaseModel):
+    name: str
+    base_url: str
+    api_key: str = ""
+    model: str
+    temperature: float = 0.2
+    system_prompt: str = ""
+    timeout_sec: int = 30
+    max_concurrency: int = 3
+    budget_limit_usd: float = 5.0
+    is_default: bool = False
+
+
+class AIProviderUpdate(BaseModel):
+    name: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+    temperature: float | None = None
+    system_prompt: str | None = None
+    timeout_sec: int | None = None
+    max_concurrency: int | None = None
+    budget_limit_usd: float | None = None
+    is_default: bool | None = None
+
+
+class DictionarySourceCreate(BaseModel):
+    name: str
+    url_template: str
+    kind: Literal["external", "local"] = "external"
+    enabled: bool = True
+    language_code: Literal["ru", "es"] = "ru"
+
+
+class CorpusItemCreate(BaseModel):
+    item_type: Literal["word", "phrase", "expression", "sentence", "note"] = "word"
+    text_ru: str
+    language_code: Literal["ru", "es"] = "ru"
+    lemma_text: str = ""
+    word_form_text: str = ""
+    meaning_zh: str = ""
+    meaning_en: str = ""
+    sentence_id: int | None = None
+    sentence_text: str = ""
+    context_before: str = ""
+    context_after: str = ""
+    video_id: int | None = None
+    video_title: str = ""
+    timestamp_ms: int = 0
+    mastery_status: Literal["New", "Learning", "Reviewing", "Known", "Ignored"] = "Learning"
+    note: str = ""
+
+
+class CorpusItemUpdate(BaseModel):
+    meaning_zh: str | None = None
+    meaning_en: str | None = None
+    mastery_status: Literal["New", "Learning", "Reviewing", "Known", "Ignored"] | None = None
+    note: str | None = None
+
+
+class LemmaStatusUpdate(BaseModel):
+    mastery_status: Literal["New", "Learning", "Reviewing", "Known", "Ignored"]
+    gloss_zh: str | None = None
+    gloss_en: str | None = None
+    notes: str | None = None
+
+
+class BackupRestoreRequest(BaseModel):
+    schema_version: int = 1
+    exported_at: str | None = None
+    tables: dict[str, list[dict[str, Any]]]
