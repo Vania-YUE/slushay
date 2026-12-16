@@ -171,7 +171,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <form onSubmit={e=>{setError("");handleAddProvider(e).catch(report)}} className="border-t pt-4 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
-                <div className="text-sm font-medium">添加自定义 OpenAI-compatible 接口</div>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="text-sm font-medium">添加自定义 OpenAI-compatible 接口</div>
+                  <div className="flex items-center gap-1.5 text-xs flex-wrap">
+                    {[
+                      { label: 'Google Gemini', base: 'https://generativelanguage.googleapis.com/v1beta/openai', m: 'gemini-3-flash-preview' },
+                      { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', m: 'deepseek-chat' },
+                      { label: 'OpenAI', base: 'https://api.openai.com/v1', m: 'gpt-4o-mini' },
+                      { label: 'Ollama 本地', base: 'http://127.0.0.1:11434/v1', m: 'qwen2.5:7b' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setName(preset.label);
+                          setBaseUrl(preset.base);
+                          setModel(preset.m);
+                        }}
+                        className="px-2 py-0.5 rounded border cursor-pointer hover:opacity-85"
+                        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   <input
                     value={name}
