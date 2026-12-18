@@ -1,3 +1,4 @@
+import {StudioTabs} from './Studio';
 import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
@@ -34,6 +35,8 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
   onDataUpdated,
   onClose,
 }) => {
+  const langName = languageCode === 'es' ? '西班牙语' : languageCode === 'en' ? '英语' : '俄语';
+  const isEnglish = languageCode === 'en';
   const [tab, setTab] = useState<'difficulty' | 'expressions' | 'maintenance'>('difficulty');
   const [difficulty, setDifficulty] = useState<VideoDifficultyResponse | null>(null);
   const [expressions, setExpressions] = useState<ColloquialExpressionItem[]>([]);
@@ -45,6 +48,7 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
     setLoading(true);
     try {
       const res = await api.getVideoDifficulty(videoId);
+      if (!Array.isArray(res?.top_unknown_lemmas)) throw new Error('分析结果未完整返回，请重新分析。');
       setDifficulty(res);
     } finally {
       setLoading(false);
@@ -55,6 +59,7 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
     setLoading(true);
     try {
       const res = await api.extractExpressions(videoId);
+      if (!Array.isArray(res?.expressions)) throw new Error('表达列表未完整返回，请重新提取。');
       setExpressions(res.expressions);
     } finally {
       setLoading(false);
@@ -92,7 +97,7 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
   };
 
   return (
-    <dialog ref={node=>{if(node && !node.open) node.showModal()}} onCancel={onClose} aria-modal="true" aria-label="深度分析" className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+    <dialog ref={node=>{if(node && !node.open) node.showModal()}} onCancel={onClose} onClick={e=>{if(e.target===e.currentTarget) onClose()}} aria-modal="true" aria-label="深度分析" className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
       <div
         className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-lg border shadow-lg overflow-hidden"
         style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
@@ -100,36 +105,34 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
         <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: 'var(--border-subtle)' }}>
           <h3 className="font-medium text-base flex items-center gap-2">
             <Sparkles size={16} style={{ color: 'var(--accent)' }} />
-            深度分析与智能维护（M4）
+            视频分析与字幕维护
           </h3>
           <button aria-label="关闭" onClick={onClose} className="p-1 cursor-pointer" style={{ color: 'var(--text-muted)' }}>
             <X size={18} />
           </button>
         </div>
 
-        <div className="flex border-b px-5 gap-5 text-sm" style={{ borderColor: 'var(--border-subtle)' }}>
+        <StudioTabs label="分析栏目" index={['difficulty', 'expressions', 'maintenance'].indexOf(tab)}>
+
           {[
             ['difficulty', '视频难度分析', BarChart3],
-            ['expressions', `口语与地道表达`, MessageSquareQuote],
-            ['maintenance', '智能断句与重音刷新', Scissors],
+            ['expressions', '口语与地道表达', MessageSquareQuote],
+            ['maintenance', languageCode === 'ru' ? '智能断句与重音刷新' : '智能断句与字幕维护', Scissors],
           ].map(([k, label, Icon]) => {
             const IconComp = Icon as React.ComponentType<{ size?: number }>;
             return (
               <button
                 key={String(k)}
-                onClick={() => setTab(k as typeof tab)}
-                className="py-2.5 border-b-2 cursor-pointer flex items-center gap-1.5"
-                style={{
-                  borderColor: tab === k ? 'var(--accent)' : 'transparent',
-                  color: tab === k ? 'var(--accent)' : 'var(--text-secondary)',
-                }}
+                aria-pressed={tab === k} onClick={() => setTab(k as typeof tab)}
+                className="cursor-pointer flex items-center gap-1.5"
+
               >
                 <IconComp size={14} />
                 {String(label)}
               </button>
             );
           })}
-        </div>
+        </StudioTabs>
 
         <div className="p-5 overflow-y-auto flex-1 space-y-4 text-sm">
           {tab === 'difficulty' && (
@@ -139,12 +142,12 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
               <>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {[
-                    ['预估难度等级', difficulty.estimated_level],
-                    ['语速估算 (WPM)', `${difficulty.speech_rate_wpm} 词/分`],
-                    ['平均句长', `${difficulty.avg_words_per_sentence} 词/句`],
-                    ['总词次 / 不重复词元', `${difficulty.total_tokens} / ${difficulty.unique_lemmas}`],
-                    ['词汇丰富度 (TTR)', `${(difficulty.lexical_diversity * 100).toFixed(1)}%`],
-                    ['新词占比 (New)', `${(difficulty.new_ratio * 100).toFixed(1)}%`],
+                    ['预估难度等级', difficulty.estimated_level || '—'],
+                    ['语速估算 (WPM)', `${difficulty.speech_rate_wpm ?? '—'} 词/分`],
+                    ['平均句长', `${difficulty.avg_words_per_sentence ?? '—'} 词/句`],
+                    ['总词次 / 不重复词元', `${difficulty.total_tokens ?? '—'} / ${difficulty.unique_lemmas ?? '—'}`],
+                    ['词汇丰富度 (TTR)', Number.isFinite(difficulty.lexical_diversity) ? `${(difficulty.lexical_diversity * 100).toFixed(1)}%` : '—'],
+                    ['新词占比 (New)', Number.isFinite(difficulty.new_ratio) ? `${(difficulty.new_ratio * 100).toFixed(1)}%` : '—'],
                   ].map(([k, v]) => (
                     <div
                       key={String(k)}
@@ -168,7 +171,7 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
                       {difficulty.top_unknown_lemmas.map((u) => (
                         <div key={u.lemma_id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                           <div className="min-w-0">
-                            <span className="ru-text font-semibold text-sm">{u.lemma}</span>
+                            <span className="ru-text font-semibold text-sm" lang={languageCode}>{u.lemma}</span>
                             <span className="ml-2" style={{ color: 'var(--text-muted)' }}>
                               {u.pos} · 出现 {u.count} 次
                             </span>
@@ -214,7 +217,7 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="ru-text font-semibold text-base">{item.expression}</span>
+                          <span className="ru-text font-semibold text-base" lang={languageCode}>{item.expression}</span>
                           <span
                             className="text-[11px] px-1.5 py-0.5 rounded"
                             style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
@@ -249,10 +252,13 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
                         </div>
                       </div>
                       <div className="text-sm">
-                        {item.meaning_zh} <span className="text-xs opacity-75">· {item.meaning_en}</span>
+                        {item.meaning_zh}{' '}
+                        {item.meaning_en && (!isEnglish || item.meaning_en.trim().toLowerCase() !== item.expression.trim().toLowerCase()) && (
+                          <span className="text-xs opacity-75">· {item.meaning_en}</span>
+                        )}
                       </div>
                       <div className="text-xs" style={{ color: 'var(--text-muted)' }}>{item.note}</div>
-                      <div className="text-xs ru-text pl-2 border-l-2" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                      <div className="text-xs ru-text pl-2 border-l-2" lang={languageCode} style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
                         {item.sentence_text}
                       </div>
                     </div>
@@ -275,7 +281,11 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
                   onClick={async () => {
                     const res = await api.reanalyzeVideo(videoId);
                     await onDataUpdated();
-                    setActionMsg(`已重新分析 ${res.reanalyzed_sentences} 句俄语词形与重音。`);
+                    setActionMsg(
+                      languageCode === 'ru'
+                        ? `已重新分析 ${res.reanalyzed_sentences} 句俄语词形与重音。`
+                        : `已重新分析 ${res.reanalyzed_sentences} 句${langName}词形与索引。`,
+                    );
                   }}
                   className="px-3 py-1.5 rounded text-xs text-white flex items-center gap-1.5 cursor-pointer shrink-0"
                   style={{ backgroundColor: 'var(--accent)' }}
@@ -289,7 +299,9 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
                 <div>
                   <div className="font-medium">智能断句与碎句合并（保留 RawCue 映射）</div>
                   <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    按句末标点与停顿阈值合并零碎短行，同时保留 raw_cue_ids 映射并自动重对齐中文/英文辅助字幕。
+                    {isEnglish
+                      ? '按句末标点与停顿阈值合并零碎短行，同时保留 raw_cue_ids 映射并自动重对齐中文辅助字幕。'
+                      : '按句末标点与停顿阈值合并零碎短行，同时保留 raw_cue_ids 映射并自动重对齐中文/英文辅助字幕。'}
                   </div>
                 </div>
                 <button

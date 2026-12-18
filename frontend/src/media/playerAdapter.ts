@@ -29,6 +29,9 @@ export interface PlayerAdapter {
   unMute(): void;
   isMuted(): boolean;
   onStateChange(cb: (state: PlayerState, error?: PlayerErrorInfo) => void): () => void;
+  onRateChange?(cb: (rate: number) => void): () => void;
+  onSeek?(cb: (ms: number) => void): () => void;
+  resetClockAnchor?(): void;
   destroy(): void;
 }
 
@@ -139,6 +142,79 @@ export function mapYouTubeError(code: number): PlayerErrorInfo {
   };
 }
 
+export function maxClockExtrapolationMs(rate: number): number {
+  const safeRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  return Math.min(280 * Math.max(0.5, safeRate), 360);
+}
+
+/**
+ * Bounded micro-extrapolation clock anchor for coarse iframe player ticks (e.g. YouTube 200-250ms ticks).
+ * - Extrapolates only while playing and while rawMs is unchanged from the last raw sample.
+ * - Strictly clamps extrapolation to Math.min(280 * Math.max(0.5, rate), 360) ms so silent buffering never runs away.
+ * - Resets immediately on any rawMs change (even 1ms), rate change, seek, or state change for zero cumulative drift.
+ */
+export class PlaybackClockAnchor {
+  private anchorPlayerMs = 0;
+  private anchorPerfMs = 0;
+  private anchorRate = 1;
+  private playing = false;
+  private lastRawMs: number | null = null;
+
+  private now(perfNowMs?: number): number {
+    if (perfNowMs !== undefined) return perfNowMs;
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
+
+  reset(playerMs: number, rate = this.anchorRate, playing = this.playing, perfNowMs?: number): void {
+    const safeMs = Number.isFinite(playerMs) && playerMs >= 0 ? Math.round(playerMs) : 0;
+    const safeRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+    this.anchorPlayerMs = safeMs;
+    this.anchorPerfMs = this.now(perfNowMs);
+    this.anchorRate = safeRate;
+    this.playing = playing;
+    this.lastRawMs = safeMs;
+  }
+
+  sample(rawMs: number, rate = this.anchorRate, perfNowMs?: number): number {
+    const safeRawMs = Number.isFinite(rawMs) && rawMs >= 0 ? Math.round(rawMs) : this.anchorPlayerMs;
+    const safeRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+    const nowPerf = this.now(perfNowMs);
+
+    if (
+      !this.playing ||
+      this.lastRawMs === null ||
+      safeRawMs !== this.lastRawMs ||
+      safeRate !== this.anchorRate
+    ) {
+      this.anchorPlayerMs = safeRawMs;
+      this.anchorPerfMs = nowPerf;
+      this.anchorRate = safeRate;
+      this.lastRawMs = safeRawMs;
+      return safeRawMs;
+    }
+
+    const elapsedPerfMs = Math.max(0, nowPerf - this.anchorPerfMs);
+    const deltaMs = Math.min(elapsedPerfMs * safeRate, maxClockExtrapolationMs(safeRate));
+    return Math.round(this.anchorPlayerMs + deltaMs);
+  }
+
+  getSnapshot(): {
+    anchorPlayerMs: number;
+    anchorPerfMs: number;
+    anchorRate: number;
+    playing: boolean;
+  } {
+    return {
+      anchorPlayerMs: this.anchorPlayerMs,
+      anchorPerfMs: this.anchorPerfMs,
+      anchorRate: this.anchorRate,
+      playing: this.playing,
+    };
+  }
+}
+
 export class YouTubeAdapter implements PlayerAdapter {
   private container: HTMLElement;
   private player: YTPlayerInstance | null = null;
@@ -147,6 +223,11 @@ export class YouTubeAdapter implements PlayerAdapter {
   private pendingPlay = false;
   private watchdog = 0;
   private listeners = new Set<(state: PlayerState, error?: PlayerErrorInfo) => void>();
+  private rateListeners = new Set<(rate: number) => void>();
+  private seekListeners = new Set<(ms: number) => void>();
+  private clock = new PlaybackClockAnchor();
+  private currentState: PlayerState = 'unstarted';
+  private currentRate = 1;
   private lastKnownTimeMs = 0;
   private lastKnownDurationMs = 0;
   private desiredVolume = 100;
@@ -162,8 +243,51 @@ export class YouTubeAdapter implements PlayerAdapter {
     }
   }
 
+  private emitRate(rate: number): void {
+    for (const cb of this.rateListeners) {
+      cb(rate);
+    }
+  }
+
+  private readRawPlayerTimeMs(): number {
+    if (!this.ready || !this.player) return this.lastKnownTimeMs;
+    try {
+      const sec = this.player.getCurrentTime();
+      if (Number.isFinite(sec) && sec >= 0) {
+        return Math.round(sec * 1000);
+      }
+    } catch {
+      // ignore
+    }
+    return this.lastKnownTimeMs;
+  }
+
+  private readRawPlaybackRate(): number {
+    if (!this.ready || !this.player) return this.currentRate;
+    try {
+      const rate = this.player.getPlaybackRate();
+      if (Number.isFinite(rate) && rate > 0) {
+        return rate;
+      }
+    } catch {
+      // ignore
+    }
+    return this.currentRate;
+  }
+
+  resetClockAnchor(): void {
+    const rawMs = this.readRawPlayerTimeMs();
+    const rate = this.readRawPlaybackRate();
+    this.lastKnownTimeMs = rawMs;
+    this.currentRate = rate;
+    this.clock.reset(rawMs, rate, this.currentState === 'playing');
+  }
+
   async load(videoId: string, startMs = 0): Promise<void> {
-    this.lastKnownTimeMs = startMs;
+    const safeStartMs = Math.max(0, Math.round(startMs));
+    this.lastKnownTimeMs = safeStartMs;
+    this.currentState = 'unstarted';
+    this.clock.reset(safeStartMs, this.currentRate, false);
     try {
       await loadYouTubeIframeAPI();
       if (this.disposed) return;
@@ -176,10 +300,12 @@ export class YouTubeAdapter implements PlayerAdapter {
       return;
     }
 
-    const startSeconds = Math.max(0, startMs / 1000);
+    const startSeconds = Math.max(0, safeStartMs / 1000);
     if (this.player && this.ready) {
       this.player.cueVideoById({ videoId, startSeconds });
-      this.lastKnownTimeMs = startMs;
+      this.lastKnownTimeMs = safeStartMs;
+      this.currentState = 'cued';
+      this.clock.reset(safeStartMs, this.currentRate, false);
       return;
     }
 
@@ -219,6 +345,7 @@ export class YouTubeAdapter implements PlayerAdapter {
         },
         events: {
           onReady: () => {
+            clearTimeout(this.watchdog);
             this.ready = true;
             try {
               this.player?.setVolume(this.desiredVolume);
@@ -237,6 +364,9 @@ export class YouTubeAdapter implements PlayerAdapter {
                 // ignore
               }
             }
+            this.currentRate = this.readRawPlaybackRate();
+            this.currentState = 'cued';
+            this.clock.reset(this.lastKnownTimeMs, this.currentRate, false);
             this.emit('cued');
             if(this.pendingPlay) this.play();
             resolve();
@@ -244,28 +374,47 @@ export class YouTubeAdapter implements PlayerAdapter {
           onStateChange: (ev: { data: number }) => {
             const S = window.YT?.PlayerState;
             if (!S) return;
+            let nextState: PlayerState = 'unstarted';
             switch (ev.data) {
               case S.PLAYING:
-                this.emit('playing');
+                nextState = 'playing';
                 break;
               case S.PAUSED:
-                this.emit('paused');
+                nextState = 'paused';
                 break;
               case S.BUFFERING:
-                this.emit('buffering');
+                nextState = 'buffering';
                 break;
               case S.ENDED:
-                this.emit('ended');
+                nextState = 'ended';
                 break;
               case S.CUED:
-                this.emit('cued');
+                nextState = 'cued';
                 break;
               default:
-                this.emit('unstarted');
+                nextState = 'unstarted';
             }
+            this.currentState = nextState;
+            const rawMs = this.readRawPlayerTimeMs();
+            const rate = this.readRawPlaybackRate();
+            this.lastKnownTimeMs = rawMs;
+            this.currentRate = rate;
+            this.clock.reset(rawMs, rate, nextState === 'playing');
+            this.emit(nextState);
+          },
+          onPlaybackRateChange: (ev: { data: number }) => {
+            const nextRate =
+              Number.isFinite(ev?.data) && ev.data > 0 ? ev.data : this.readRawPlaybackRate();
+            this.currentRate = nextRate;
+            const rawMs = this.readRawPlayerTimeMs();
+            this.lastKnownTimeMs = rawMs;
+            this.clock.reset(rawMs, nextRate, this.currentState === 'playing');
+            this.emitRate(nextRate);
           },
           onError: (ev: { data: number }) => {
             clearTimeout(this.watchdog);
+            this.currentState = 'error';
+            this.clock.reset(this.lastKnownTimeMs, this.currentRate, false);
             this.emit('error', mapYouTubeError(ev.data));
             resolve();
           },
@@ -307,8 +456,9 @@ export class YouTubeAdapter implements PlayerAdapter {
   }
 
   seek(ms: number): void {
-    const safeMs = Math.max(0, ms);
+    const safeMs = Math.max(0, Math.round(ms));
     this.lastKnownTimeMs = safeMs;
+    this.clock.reset(safeMs, this.currentRate, this.currentState === 'playing');
     if (!this.ready || !this.player) return;
     try {
       this.player.seekTo(safeMs / 1000, true);
@@ -319,15 +469,12 @@ export class YouTubeAdapter implements PlayerAdapter {
 
   getCurrentTime(): number {
     if (!this.ready || !this.player) return this.lastKnownTimeMs;
-    try {
-      const sec = this.player.getCurrentTime();
-      if (Number.isFinite(sec) && sec >= 0) {
-        this.lastKnownTimeMs = Math.round(sec * 1000);
-      }
-    } catch {
-      // ignore
-    }
-    return this.lastKnownTimeMs;
+    const rawMs = this.readRawPlayerTimeMs();
+    const rate = this.readRawPlaybackRate();
+    this.currentRate = rate;
+    const sampledMs = this.clock.sample(rawMs, rate);
+    this.lastKnownTimeMs = sampledMs;
+    return sampledMs;
   }
 
   getDuration(): number {
@@ -344,12 +491,9 @@ export class YouTubeAdapter implements PlayerAdapter {
   }
 
   getPlaybackRate(): number {
-    if (!this.ready || !this.player) return 1;
-    try {
-      return this.player.getPlaybackRate() || 1;
-    } catch {
-      return 1;
-    }
+    const rate = this.readRawPlaybackRate();
+    this.currentRate = rate;
+    return rate;
   }
 
   getAvailablePlaybackRates(): number[] {
@@ -363,6 +507,11 @@ export class YouTubeAdapter implements PlayerAdapter {
   }
 
   setPlaybackRate(rate: number): void {
+    if (!Number.isFinite(rate) || rate <= 0) return;
+    this.currentRate = rate;
+    const rawMs = this.readRawPlayerTimeMs();
+    this.lastKnownTimeMs = rawMs;
+    this.clock.reset(rawMs, rate, this.currentState === 'playing');
     if (!this.ready || !this.player) return;
     try {
       this.player.setPlaybackRate(rate);
@@ -440,10 +589,28 @@ export class YouTubeAdapter implements PlayerAdapter {
     };
   }
 
+  onRateChange(cb: (rate: number) => void): () => void {
+    this.rateListeners.add(cb);
+    return () => {
+      this.rateListeners.delete(cb);
+    };
+  }
+
+  onSeek(cb: (ms: number) => void): () => void {
+    this.seekListeners.add(cb);
+    return () => {
+      this.seekListeners.delete(cb);
+    };
+  }
+
   destroy(): void {
     this.disposed = true;
     clearTimeout(this.watchdog);
     this.listeners.clear();
+    this.rateListeners.clear();
+    this.seekListeners.clear();
+    this.currentState = 'unstarted';
+    this.clock.reset(0, 1, false);
     if (this.player) {
       try {
         this.player.destroy();

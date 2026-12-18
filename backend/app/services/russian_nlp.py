@@ -1,12 +1,106 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import pymorphy3
 
 from .russian_stress import RussianStressResolver, links
+
+_GLOSS_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "ru_gloss_lexicon.db"
+
+# High-frequency Russian acronyms & abbreviations that pymorphy3 otherwise mis-lemmatizes (e.g. ИИ -> ия Genitive!)
+RUSSIAN_ACRONYMS: dict[str, dict[str, str]] = {
+    "ИИ": {"zh": "人工智能（искусственный интеллект）", "en": "artificial intelligence (AI)", "full": "искусственный интеллект"},
+    "СМИ": {"zh": "大众传媒；媒体（средства массовой информации）", "en": "mass media", "full": "средства массовой информации"},
+    "РФ": {"zh": "俄罗斯联邦（Российская Федерация）", "en": "Russian Federation", "full": "Российская Федерация"},
+    "США": {"zh": "美国（Соединённые Штаты Америки）", "en": "United States (USA)", "full": "Соединённые Штаты Америки"},
+    "ООН": {"zh": "联合国（Организация Объединённых Наций）", "en": "United Nations (UN)", "full": "Организация Объединённых Наций"},
+    "СССР": {"zh": "苏联（Союз Советских Социалистических Республик）", "en": "USSR / Soviet Union", "full": "Союз Советских Социалистических Республик"},
+    "ВВП": {"zh": "国内生产总值（валовой внутренний продукт）", "en": "GDP (gross domestic product)", "full": "валовой внутренний продукт"},
+    "НДС": {"zh": "增值税（налог на добавленную стоимость）", "en": "VAT (value-added tax)", "full": "налог на добавленную стоимость"},
+    "МГУ": {"zh": "莫斯科国立大学（Московский государственный университет）", "en": "Moscow State University (MSU)", "full": "Московский государственный университет"},
+    "МВД": {"zh": "内务部（Министерство внутренних дел）", "en": "Ministry of Internal Affairs", "full": "Министерство внутренних дел"},
+    "МИД": {"zh": "外交部（Министерство иностранных дел）", "en": "Ministry of Foreign Affairs", "full": "Министерство иностранных дел"},
+    "МЧС": {"zh": "紧急情况部（Министерство по чрезвычайным ситуациям）", "en": "Ministry of Emergency Situations", "full": "Министерство по чрезвычайным ситуациям"},
+    "ФСБ": {"zh": "联邦安全局（Федеральная служба безопасности）", "en": "Federal Security Service (FSB)", "full": "Федеральная служба безопасности"},
+    "КГБ": {"zh": "克格勃；国家安全委员会", "en": "KGB", "full": "Комитет государственной безопасности"},
+    "ЦРУ": {"zh": "美国中央情报局（CIA）", "en": "CIA", "full": "Центральное разведывательное управление"},
+    "ФБР": {"zh": "美国联邦调查局（FBI）", "en": "FBI", "full": "Федеральное бюро расследований"},
+    "ЦБ": {"zh": "中央银行（Центральный банк）", "en": "Central Bank", "full": "Центральный банк"},
+    "ЕС": {"zh": "欧盟（Европейский союз）", "en": "European Union (EU)", "full": "Европейский союз"},
+    "СНГ": {"zh": "独联体（Содружество Независимых Государств）", "en": "CIS", "full": "Содружество Независимых Государств"},
+    "НАТО": {"zh": "北约（NATO）", "en": "NATO", "full": "Организация Североатлантического договора"},
+    "ВОЗ": {"zh": "世界卫生组织（WHO）", "en": "World Health Organization (WHO)", "full": "Всемирная организация здравоохранения"},
+    "МВФ": {"zh": "国际货币基金组织（IMF）", "en": "IMF", "full": "Международный валютный фонд"},
+    "КНР": {"zh": "中华人民共和国（Китайская Народная Республика）", "en": "People's Republic of China (PRC)", "full": "Китайская Народная Республика"},
+    "ОАЭ": {"zh": "阿联酋（Объединённые Арабские Эмираты）", "en": "UAE", "full": "Объединённые Арабские Эмираты"},
+    "ЖКХ": {"zh": "住房与市政公用事业", "en": "housing and communal services", "full": "жилищно-коммунальное хозяйство"},
+    "ДТП": {"zh": "交通事故（дорожно-транспортное происшествие）", "en": "traffic accident", "full": "дорожно-транспортное происшествие"},
+    "БПЛА": {"zh": "无人机（беспилотный летательный аппарат）", "en": "UAV / drone", "full": "беспилотный летательный аппарат"},
+    "ПВО": {"zh": "防空（противовоздушная оборона）", "en": "air defense", "full": "противовоздушная оборона"},
+    "АЭС": {"zh": "核电站（атомная электростанция）", "en": "nuclear power plant", "full": "атомная электростанция"},
+    "ГЭС": {"zh": "水电站（гидроэлектростанция）", "en": "hydroelectric power plant", "full": "гидроэлектростанция"},
+    "ТЦ": {"zh": "购物中心（торговый центр）", "en": "shopping mall", "full": "торговый центр"},
+    "ВУЗ": {"zh": "高等院校（высшее учебное заведение）", "en": "university / higher education institution", "full": "высшее учебное заведение"},
+    "НИИ": {"zh": "科学研究所（научно-исследовательский институт）", "en": "research institute", "full": "научно-исследовательский институт"},
+    "РАН": {"zh": "俄罗斯科学院（Российская академия наук）", "en": "Russian Academy of Sciences", "full": "Российская академия наук"},
+    "ЕГЭ": {"zh": "俄罗斯统一国家考试（高考）", "en": "Unified State Exam (EGE)", "full": "Единый государственный экзамен"},
+    "ОГЭ": {"zh": "俄罗斯基础国家考试（中考）", "en": "Basic State Exam (OGE)", "full": "Основной государственный экзамен"},
+    "ЧП": {"zh": "突发事件；紧急情况（чрезвычайное происшествие）", "en": "emergency / incident", "full": "чрезвычайное происшествие"},
+    "ИТ": {"zh": "信息技术（информационные технологии）", "en": "IT (information technology)", "full": "информационные технологии"},
+    "ПК": {"zh": "个人电脑（персональный компьютер）", "en": "PC (personal computer)", "full": "персональный компьютер"},
+    "МФЦ": {"zh": "多功能政务服务中心", "en": "multifunctional public service center", "full": "многофункциональный центр"},
+    "ЗАГС": {"zh": "民事登记处（民政局）", "en": "civil registry office", "full": "запись актов гражданского состояния"},
+    "ГИБДД": {"zh": "国家交通安全检查局（交警）", "en": "traffic police", "full": "Государственная инспекция безопасности дорожного движения"},
+    "ИНН": {"zh": "纳税人识别号（税号）", "en": "taxpayer identification number", "full": "идентификационный номер налогоплательщика"},
+    "ОМС": {"zh": "强制医疗保险", "en": "compulsory medical insurance", "full": "обязательное медицинское страхование"},
+    "ДМС": {"zh": "商业补充医疗保险", "en": "voluntary medical insurance", "full": "добровольное медицинское страхование"},
+    "ООО": {"zh": "有限责任公司", "en": "LLC", "full": "общество с ограниченной ответственностью"},
+    "ИП": {"zh": "个体工商户", "en": "sole proprietor", "full": "индивидуальный предприниматель"},
+    "МФТИ": {"zh": "莫斯科物理技术学院", "en": "MIPT", "full": "Московский физико-технический институт"},
+    "ВШЭ": {"zh": "俄罗斯高等经济大学（HSE）", "en": "Higher School of Economics (HSE)", "full": "Высшая школа экономики"},
+    "МКАД": {"zh": "莫斯科环城公路", "en": "Moscow Ring Road (MKAD)", "full": "Московская кольцевая автомобильная дорога"},
+}
+
+
+@lru_cache(maxsize=4096)
+def lookup_openrussian_gloss(lemma: str, pos: str = "") -> str:
+    """Return authoritative English glosses from the local OpenRussian SQLite index (45k+ lemmas)."""
+    clean = normalize_ru(lemma, fold_yo=True)
+    if not clean or not _GLOSS_DB_PATH.exists():
+        return ""
+    pos_map = {"NOUN": "nouns", "VERB": "verbs", "INFN": "verbs", "ADJF": "adjectives", "ADJS": "adjectives"}
+    target_pos = pos_map.get(pos.upper(), "")
+    try:
+        conn = sqlite3.connect(f"file:{_GLOSS_DB_PATH}?mode=ro", uri=True)
+        try:
+            if target_pos:
+                rows = conn.execute(
+                    "SELECT translations_en FROM lexicon_glosses WHERE normalized = ? AND pos = ? LIMIT 3",
+                    (clean, target_pos),
+                ).fetchall()
+            else:
+                rows = []
+            if not rows:
+                rows = conn.execute(
+                    "SELECT translations_en FROM lexicon_glosses WHERE normalized = ? LIMIT 3",
+                    (clean,),
+                ).fetchall()
+        finally:
+            conn.close()
+        parts: list[str] = []
+        for (en_str,) in rows:
+            for item in str(en_str or "").split(";"):
+                s = item.strip()
+                if s and s not in parts:
+                    parts.append(s)
+        return "; ".join(parts[:4])
+    except Exception:
+        return ""
 
 # Preserve Cyrillic + combining acute accent (\u0301) + hyphenated Russian words (по-русски)
 TOKEN_RE = re.compile(
@@ -309,6 +403,7 @@ def _parse_to_dict(p: Any) -> dict[str, Any]:
     pos = tag.POS or ""
     lemma = p.normal_form
     gloss = OFFLINE_GLOSSARY.get(lemma) or OFFLINE_GLOSSARY.get(normalize_ru(lemma, fold_yo=True))
+    en_gloss = (gloss["en"] if gloss else "") or lookup_openrussian_gloss(lemma, pos)
     reflexive = lemma.endswith("ся") or lemma.endswith("сь")
     return {
         "lemma": lemma,
@@ -331,7 +426,7 @@ def _parse_to_dict(p: Any) -> dict[str, Any]:
         "score": round(float(p.score), 4),
         "raw_tag": str(tag),
         "gloss_zh": gloss["zh"] if gloss else "",
-        "gloss_en": gloss["en"] if gloss else "",
+        "gloss_en": en_gloss,
         "stressed_lemma": gloss["stress"] if gloss else "",
     }
 
@@ -446,8 +541,112 @@ def _build_paradigm_table(parse_obj: Any, resolver: RussianStressResolver | None
 def analyze_word(
     word: str, sentence: str = "", include_paradigm: bool = True, *, resolver=None
 ) -> dict[str, Any]:
-    detail = (resolver or RussianStressResolver()).resolve_word(word, sentence)
+    raw_surface = COMBINING_ACCENT_RE.sub("", word or "").strip()
     clean = normalize_ru(word)
+
+    # Protect uppercase Russian acronyms (e.g. ИИ, СМИ, РФ, США, ООН) from pymorphy3 mis-lemmatization (ИИ -> ия Genitive!)
+    if raw_surface and raw_surface in RUSSIAN_ACRONYMS:
+        acro = RUSSIAN_ACRONYMS[raw_surface]
+        primary_acro = {
+            "lemma": raw_surface,
+            "pos": "NOUN",
+            "pos_zh": "缩略词 · 名词(不变格)",
+            "case": "",
+            "case_zh": "",
+            "number": "",
+            "number_zh": "",
+            "gender": "",
+            "gender_zh": "",
+            "tense": "",
+            "tense_zh": "",
+            "person": "",
+            "person_zh": "",
+            "aspect": "",
+            "aspect_zh": "",
+            "animacy": "inan",
+            "reflexive": False,
+            "score": 1.0,
+            "raw_tag": "NOUN,inan,Abbr,Fixd",
+            "gloss_zh": acro["zh"],
+            "gloss_en": acro["en"],
+            "stressed_lemma": raw_surface,
+        }
+        return {
+            "surface": word,
+            "stress_detail": {
+                "surface": raw_surface,
+                "lemma": raw_surface,
+                "stressedForm": raw_surface,
+                "stressPositions": [],
+                "source": "Built-in Russian Acronym Glossary",
+                "sourceReference": f"acronym:{raw_surface}",
+                "confidence": "VERIFIED",
+                "ambiguous": False,
+                "alternatives": [],
+                "conflict": None,
+                "yoRestored": False,
+            },
+            "external_stress_links": links(raw_surface),
+            "normalized": clean,
+            "is_russian": True,
+            "primary": primary_acro,
+            "candidates": [primary_acro],
+            "is_ambiguous": False,
+            "disambiguation_note": f"常见俄语缩略词：{raw_surface} = {acro['full']}",
+            "stressed_form": raw_surface,
+            "stress_confidence": "high",
+            "paradigm": [],
+            "paradigm_table": [],
+        }
+
+    # General protection for short all-caps Cyrillic acronyms (2..5 chars, not an all-caps shouting sentence)
+    if (
+        2 <= len(raw_surface) <= 5
+        and raw_surface.isupper()
+        and bool(re.fullmatch(r"[А-ЯЁ]+", raw_surface))
+        and not (sentence and len(sentence) >= 12 and sentence.isupper())
+    ):
+        primary_gen_acro = {
+            "lemma": raw_surface,
+            "pos": "NOUN",
+            "pos_zh": "缩略词 / 专名",
+            "case": "",
+            "case_zh": "",
+            "number": "",
+            "number_zh": "",
+            "gender": "",
+            "gender_zh": "",
+            "tense": "",
+            "tense_zh": "",
+            "person": "",
+            "person_zh": "",
+            "aspect": "",
+            "aspect_zh": "",
+            "animacy": "",
+            "reflexive": False,
+            "score": 1.0,
+            "raw_tag": "NOUN,Abbr",
+            "gloss_zh": "",
+            "gloss_en": "",
+            "stressed_lemma": raw_surface,
+        }
+        return {
+            "surface": word,
+            "stress_detail": (resolver or RussianStressResolver()).resolve_word(word, sentence),
+            "external_stress_links": links(raw_surface),
+            "normalized": clean,
+            "is_russian": True,
+            "primary": primary_gen_acro,
+            "candidates": [primary_gen_acro],
+            "is_ambiguous": False,
+            "disambiguation_note": "全大写西里尔字母缩略词（按原样保留，不强行作名词变格还原）",
+            "stressed_form": "",
+            "stress_confidence": "unknown",
+            "paradigm": [],
+            "paradigm_table": [],
+        }
+
+    detail = (resolver or RussianStressResolver()).resolve_word(word, sentence)
     if not clean or not is_russian_word(clean):
         return {
             "surface": word,

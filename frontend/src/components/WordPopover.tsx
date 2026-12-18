@@ -122,7 +122,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
     const unavailable = '当前设备无法朗读，请安装对应语言的系统语音，或回放原句。';
     try {
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = lang === 'es' ? 'es-ES' : 'ru-RU';
+      utterance.lang = lang === 'es' ? 'es-ES' : lang === 'en' ? 'en-US' : 'ru-RU';
       const voices = synth.getVoices().filter(v => v.lang.split(/[-_]/)[0].toLowerCase() === lang);
       const preferred = voices.find(v => v.localService && v.lang === utterance.lang)
         || voices.find(v => v.localService) || voices.find(v => v.lang === utterance.lang) || voices[0];
@@ -159,17 +159,46 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
     }
   };
 
+  const isEnglish = lang === 'en';
   const enclitics = analysis?.grammar_features?.enclitic_pronouns;
-  const tags = primary ? [
-    primary.pos_zh, analysis?.grammar_features?.mood || primary.aspect_zh,
-    primary.case_zh, primary.gender_zh, primary.number_zh,
-    primary.tense_zh, primary.person_zh,
-    primary.reflexive && '反身 / 代词式',
-    enclitics?.length && '附着代词 ' + enclitics.join(' + '),
-  ].filter(Boolean) : [];
   const valid = translation && !translation.is_mock ? translation : null;
+  const phonetic =
+    analysis?.phonetic ||
+    analysis?.ipa ||
+    primary?.phonetic ||
+    primary?.ipa ||
+    valid?.phonetic ||
+    valid?.ipa ||
+    '';
+  const tags = primary
+    ? (isEnglish
+        ? [
+            primary.pos_zh,
+            primary.tense_zh,
+            primary.number_zh,
+            valid?.register && valid.register !== 'neutral' ? valid.register : '',
+          ]
+        : [
+            primary.pos_zh,
+            analysis?.grammar_features?.mood || primary.aspect_zh,
+            primary.case_zh,
+            primary.gender_zh,
+            primary.number_zh,
+            primary.tense_zh,
+            primary.person_zh,
+            primary.reflexive && '反身 / 代词式',
+            enclitics?.length && '附着代词 ' + enclitics.join(' + '),
+          ]
+      ).filter(Boolean)
+    : isEnglish && valid?.register && valid.register !== 'neutral'
+      ? [valid.register]
+      : [];
   const zh = valid?.zh || primary?.gloss_zh || analysis?.db_lemma?.gloss_zh;
-  const en = valid?.en || primary?.gloss_en || analysis?.db_lemma?.gloss_en;
+  const rawEn = valid?.en || primary?.gloss_en || analysis?.db_lemma?.gloss_en;
+  const en =
+    rawEn && (!isEnglish || rawEn.trim().toLowerCase() !== text.trim().toLowerCase())
+      ? rawEn
+      : '';
   const senses = (valid?.senses || []).filter((s) => s && s.meanings && s.meanings.length > 0);
   const online = valid && valid.source !== 'offline_glossary';
   const sourceLabel =
@@ -179,12 +208,12 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
         ? valid.source
         : '本地词表';
   const cleanContextNote =
-    online &&
-    valid.context_note &&
-    !valid.context_note.includes('已由免费双语翻译服务补全并本地缓存') &&
-    !valid.context_note.includes('离线核心词表命中')
+    (online &&
+      valid.context_note &&
+      !valid.context_note.includes('已由免费双语翻译服务补全并本地缓存') &&
+      !valid.context_note.includes('离线核心词表命中')
       ? valid.context_note
-      : '';
+      : '') || analysis?.usage_note || '';
   const paradigmTable = analysis?.paradigm_table || [];
   const hasNounCols = paradigmTable.some((r) => Boolean(r.sg || r.pl));
   const comparisons = compareItems?.filter(item => !item.is_mock && item.source !== 'offline_glossary');
@@ -242,8 +271,13 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       <div className="study-word-head">
         <div className="study-word-title">
           <strong className="ru-text" lang={lang}>{displayHeadWord}</strong>
+          {phonetic && (
+            <span className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
+              {phonetic}
+            </span>
+          )}
           {primary && primary.lemma !== text.toLowerCase() && (
-            <span>原形 <b lang={lang}>{primary.stressed_lemma || primary.lemma}</b></span>
+            <span>原形 <b lang={lang}>{lang === 'ru' ? (primary.stressed_lemma || primary.lemma) : primary.lemma}</b></span>
           )}
         </div>
         <div className="study-word-actions">
@@ -251,15 +285,15 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
             title={speaking ? '停止朗读' : '朗读选词'} aria-label={speaking ? '停止朗读' : '朗读选词'}>
             {speaking ? <Square size={14} /> : <Volume2 size={16} />}
           </button>
-          <button type="button" onClick={onReplaySentence} title="回放当前句" aria-label="回放当前句">
+          <button type="button" onClick={onReplaySentence} data-tip="回放当前句" aria-label="回放当前句">
             <Play size={15} />
           </button>
-          <button type="button" className="save-word" disabled={loading || writing || Boolean(savedNotice)}
+          <button type="button" className="save-word" aria-busy={loading || writing} data-saved={Boolean(savedNotice)} disabled={loading || writing || Boolean(savedNotice)}
             onClick={() => run(onSaveToCorpus, '收藏失败，请检查本地服务后重试。', true)}>
             {savedNotice ? <Check size={15} /> : <BookmarkPlus size={15} />}
             {savedNotice ? '已收藏' : '收藏'}
           </button>
-          {onClose && <button type="button" onClick={onClose} aria-label="关闭词卡" title="关闭词卡"><X size={17} /></button>}
+          {onClose && <button type="button" onClick={onClose} aria-label="关闭词卡" data-tip="关闭词卡"><X size={17} /></button>}
         </div>
       </div>
 
@@ -308,8 +342,8 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       {!analysis?.is_ambiguous && analysis?.disambiguation_note && <p>{analysis.disambiguation_note}</p>}
 
       {paradigmTable.length > 0 && (
-        <div className="study-paradigm-box" aria-label={lang === 'es' ? '常用变位' : '简明变格变位'}>
-          <div className="study-paradigm-title">{lang === 'es' ? '常用变位' : hasNounCols ? '六格变格速查' : '变位 / 词形速查'}</div>
+        <div className="study-paradigm-box" aria-label={lang === 'es' ? '常用变位' : isEnglish ? '词形变化' : '简明变格变位'}>
+          <div className="study-paradigm-title">{lang === 'es' ? '常用变位' : isEnglish ? '常见词形变化' : hasNounCols ? '六格变格速查' : '变位 / 词形速查'}</div>
           {hasNounCols ? (
             <table className="study-paradigm-table">
               <thead>
@@ -492,7 +526,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       )}
       {analysis && !paradigmTable.length && analysis.paradigm.length > 0 && (
         <details onToggle={e => setShowParadigm(e.currentTarget.open)}>
-          <summary>{lang === 'es' ? '变位表' : '完整变格 / 变位表'} · {analysis.paradigm.length}</summary>
+          <summary>{lang === 'es' ? '变位表' : isEnglish ? '词形变化' : '完整变格 / 变位表'} · {analysis.paradigm.length}</summary>
           {showParadigm && <div className="max-h-48 overflow-y-auto">
             {analysis.paradigm.map((p, i) => <div className="study-row" key={i}>
               <strong lang={lang}>{p.form}</strong><span>{p.label}</span>
@@ -503,7 +537,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
 
       <div className="study-word-actions">
         <button type="button" disabled={deepLoading || loading} onClick={() => run(onRequestDeepExplain, apiError)}>
-          <Sparkles size={14} /> {deepLoading ? '解析中…' : 'AI 深度语法解析'}
+          <Sparkles size={14} /> {deepLoading ? '解析中…' : isEnglish ? 'AI 语境与用法解析' : 'AI 深度语法解析'}
         </button>
         <button type="button" disabled={compareLoading || loading} onClick={() => run(onRequestCompare, apiError)}>
           <Columns2 size={14} /> {compareLoading ? '对比中…' : '多引擎/模式对比'}
@@ -511,7 +545,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       </div>
       {deepExplain && <div className="study-gloss" role="status">
         {deepExplain.is_mock || deepExplain.source === 'offline_glossary'
-          ? '当前仅提供本地词形分析。可在设置中配置模型以启用语境解析。'
+          ? '当前仅提供本地词典分析。可在设置中配置模型以启用语境解析。'
           : <>
             <small>{deepExplain.source}{deepExplain.cache_hit ? ' · 缓存' : ''}</small>
             <p>{deepExplain.context_note || deepExplain.zh}</p>
@@ -523,12 +557,12 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
         <div className="study-gloss" key={idx}>
           <small>{cmp.label} · {cmp.source}{cmp.cache_hit ? ' · 缓存' : ''}</small>
           <div className="study-zh">{cmp.literal_zh || cmp.zh}</div>
-          {cmp.en && <div lang="en">{cmp.en}</div>}
+          {cmp.en && (!isEnglish || cmp.en.trim().toLowerCase() !== text.trim().toLowerCase()) && <div lang="en">{cmp.en}</div>}
         </div>
       ))}
       {analysis && analysis.dictionaries.length > 0 && (
-        <details>
-          <summary>外部词典链接 · {analysis.dictionaries.length}</summary>
+        <details open={isEnglish}>
+          <summary>{isEnglish ? '权威英语词典' : '外部词典链接'} · {analysis.dictionaries.length}</summary>
           <nav className="study-word-actions mt-1.5" aria-label="外部词典">
             {analysis.dictionaries.filter(d => /^https?:\/\//i.test(d.url)).map(d => (
               <a key={d.id} href={d.url} target="_blank" rel="noreferrer">{d.name}<ExternalLink size={12} /></a>

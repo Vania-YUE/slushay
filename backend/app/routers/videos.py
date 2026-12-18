@@ -5,12 +5,23 @@ import re
 from pathlib import Path
 
 from app.services.captions import fill_estimated_token_timings
-from app.services.youtube import cancel_job, enqueue, extract_youtube_id as parse_youtube_id, recover_stale_job
-from fastapi import BackgroundTasks, APIRouter, HTTPException
+from app.services import asr
+from app.services.study_rows import missing_count, reading_counts, reading_rows
+from app.services.youtube import (
+    cancel_job,
+    enqueue,
+    enqueue_local_audio,
+    extract_youtube_id as parse_youtube_id,
+    list_low_precision_videos,
+    recover_stale_job,
+    word_timing_healer,
+)
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+from uuid import uuid4
 
 from app.db import ROOT_DIR, get_conn, utc_now
 from app.languages.registry import get_adapter
-from app.schemas import PipelineRunRequest, VideoCreate, VideoUpdate
+from app.schemas import BatchAlignWordsRequest, PipelineRunRequest, VideoCreate, VideoUpdate
 from app.routers.captions import ingest_sentences_for_video
 
 router = APIRouter(prefix="/api/videos", tags=["videos"])
@@ -24,7 +35,7 @@ def extract_youtube_id(url: str) -> str:
 
 
 @router.get("")
-def list_videos(language_code: str | None = None):
+def list_videos(language_code: str | None = None, study: bool = False):
     where = ""
     params: list = []
     if language_code and language_code != "all":
@@ -35,61 +46,89 @@ def list_videos(language_code: str | None = None):
             f"""
             SELECT v.*,
                    (SELECT COUNT(*) FROM sentences s WHERE s.video_id = v.id) AS sentence_count,
-                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = v.id AND COALESCE(s.text_zh, '') != '' AND COALESCE(s.text_en, '') != '') AS translated_count
+                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = v.id
+                    AND COALESCE(s.text_zh, '') != ''
+                    AND (v.language_code = 'en' OR COALESCE(s.text_en, '') != '')) AS translated_count
             FROM videos v
             {where}
             ORDER BY v.updated_at DESC, v.id DESC
             """,
             params,
         ).fetchall()
-    return [dict(r) for r in rows]
+        lessons = [dict(r) for r in rows]
+        if study:
+            for lesson in lessons:
+                if lesson["language_code"] == "ru" and lesson["sentence_count"]:
+                    reading_counts(conn, lesson["id"], lesson)
+        return lessons
 
 
 @router.post("")
 def create_video(payload: VideoCreate, tasks: BackgroundTasks):
     yt_id = extract_youtube_id(payload.url)
     now = utc_now()
-    adapter = get_adapter(payload.language_code)
-    title = payload.title.strip() or f"YouTube {adapter.display_name}学习单元 ({yt_id})"
+    is_auto = payload.language_code == "auto"
+    if is_auto:
+        req_lang = "auto"
+        title = payload.title.strip() or f"YouTube 学习单元 ({yt_id})"
+    else:
+        adapter = get_adapter(payload.language_code)
+        req_lang = adapter.language_code
+        title = payload.title.strip() or f"YouTube {adapter.display_name}学习单元 ({yt_id})"
     thumb = f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg"
     canonical_url = f"https://www.youtube.com/watch?v={yt_id}"
 
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        old = conn.execute("""SELECT * FROM videos WHERE youtube_id=? AND language_code=?
-            AND COALESCE(channel,'') != 'Слушай Built-in Fixture' ORDER BY id LIMIT 1""",
-            (yt_id,adapter.language_code)).fetchone()
+        if is_auto:
+            old = conn.execute(
+                """SELECT * FROM videos WHERE youtube_id=?
+                AND COALESCE(channel,'') != 'Слушай Built-in Fixture' ORDER BY id LIMIT 1""",
+                (yt_id,),
+            ).fetchone()
+        else:
+            old = conn.execute(
+                """SELECT * FROM videos WHERE youtube_id=? AND language_code=?
+                AND COALESCE(channel,'') != 'Слушай Built-in Fixture' ORDER BY id LIMIT 1""",
+                (yt_id, req_lang),
+            ).fetchone()
         if old:
             has_sent = conn.execute("SELECT 1 FROM sentences WHERE video_id=? LIMIT 1", (old["id"],)).fetchone()
             if not has_sent:
+                if is_auto and old["language_code"] != "auto" and old["caption_state"] not in ("fetching", "checking"):
+                    new_title = old["title"]
+                    if f"({yt_id})" in (new_title or ""):
+                        new_title = title
+                    conn.execute(
+                        "UPDATE videos SET language_code = 'auto', title = ?, caption_error_code = '', updated_at = ? WHERE id = ?",
+                        (new_title, now, old["id"]),
+                    )
+                    old = conn.execute("SELECT * FROM videos WHERE id = ?", (old["id"],)).fetchone()
                 enqueue(conn, tasks, old)
             else:
-                missing_tr = conn.execute(
-                    "SELECT 1 FROM sentences WHERE video_id=? AND (COALESCE(text_zh,'')='' OR COALESCE(text_en,'')='') LIMIT 1",
-                    (old["id"],),
-                ).fetchone()
+                missing_tr = missing_count(conn, old["id"], old["language_code"])
                 if missing_tr and old["caption_state"] not in ("fetching", "checking"):
-                    enqueue(conn, tasks, old, action="auto_repair")
+                    enqueue(conn, tasks, old, action="retranslate")
             return dict(old)
         cur = conn.execute(
             """
             INSERT INTO videos (youtube_id, url, title, channel, duration_ms, thumbnail_url, language_code, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (yt_id, canonical_url, title, payload.channel.strip(), payload.duration_ms, thumb, adapter.language_code, now, now),
+            (yt_id, canonical_url, title, payload.channel.strip(), payload.duration_ms, thumb, req_lang, now, now),
         )
         row = conn.execute("SELECT * FROM videos WHERE id = ?", (cur.lastrowid,)).fetchone()
-        enqueue(conn,tasks,row)
+        enqueue(conn, tasks, row)
     return dict(row)
 
 
 @router.get("/{video_id}/captions/status")
-def caption_status(video_id: int):
+def caption_status(video_id: int, study: bool = False):
     with get_conn() as conn:
         recover_stale_job(conn, video_id)
         row = conn.execute(
             """
-            SELECT caption_state AS state,
+            SELECT language_code, caption_state AS state,
                    caption_message AS message,
                    pipeline_stage,
                    pipeline_progress,
@@ -102,7 +141,9 @@ def caption_status(video_id: int):
                    caption_attempt_count AS attempt_count,
                    caption_diagnostics_json,
                    (SELECT COUNT(*) FROM sentences s WHERE s.video_id = videos.id) AS sentence_count,
-                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = videos.id AND COALESCE(s.text_zh,'') != '' AND COALESCE(s.text_en,'') != '') AS translated_count
+                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = videos.id
+                    AND COALESCE(s.text_zh,'') != ''
+                    AND (videos.language_code = 'en' OR COALESCE(s.text_en,'') != '')) AS translated_count
             FROM videos WHERE id = ?
             """,
             (video_id,),
@@ -114,6 +155,19 @@ def caption_status(video_id: int):
             d["diagnostics"] = json.loads(d.pop("caption_diagnostics_json", "{}") or "{}")
         except Exception:
             d["diagnostics"] = {}
+        language = d.get("language_code") or "ru"
+        if study and language == "ru" and d["sentence_count"]:
+            visible = reading_counts(conn, video_id, d)
+            if d["pipeline_stage"] == "TRANSLATING":
+                d["translations"] = [{k: s[k] for k in ("id", "text_zh", "text_en")}
+                                     for s in visible if s["text_zh"] or s["text_en"]]
+        elif d["pipeline_stage"] == "TRANSLATING":
+            # Lightweight rows only. Avoid repeatedly serializing all tokens, notes and timings.
+            d["translations"] = [dict(r) for r in conn.execute(
+                """SELECT id, text_zh, text_en FROM sentences WHERE video_id = ?
+                   AND (COALESCE(text_zh, '') != '' OR COALESCE(text_en, '') != '')""",
+                (video_id,),
+            )]
         return d
 
 
@@ -127,6 +181,90 @@ def cancel_captions(video_id: int):
     return {"cancelled": cancelled, "state": "cancelled"}
 
 
+@router.post("/align-words/batch")
+def batch_align_words(payload: BatchAlignWordsRequest):
+    with get_conn() as conn:
+        pending = list_low_precision_videos(conn, video_ids=payload.video_ids or None)
+    ids = [int(r["id"]) for r in pending]
+    if ids:
+        word_timing_healer.start()
+        word_timing_healer.wake(force=True, video_ids=ids)
+    return {
+        "queued": len(ids),
+        "video_ids": ids,
+        "healer": word_timing_healer.get_status(),
+    }
+
+
+@router.post("/{video_id}/captions/align-local-audio")
+async def align_local_media(video_id: int, tasks: BackgroundTasks, file: UploadFile = File(...)):
+    caps = asr.get_asr_capabilities()
+    if not caps["installed"]:
+        raise HTTPException(
+            status_code=503,
+            detail="本地语音对齐模块（faster-whisper / PyAV）尚未安装，无法执行本地离线对齐。",
+        )
+    suffix = Path(file.filename or "audio.mp3").suffix.lower()
+    if suffix not in (".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".opus", ".mp4", ".webm", ".mkv", ".mov"):
+        raise HTTPException(status_code=400, detail=f"不支持的本地音视频格式：{suffix or '未知'}")
+
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="课程不存在")
+        if row["caption_state"] in ("fetching", "checking") or row["pipeline_stage"] in ("ALIGNING", "TRANSCRIBING"):
+            raise HTTPException(status_code=409, detail="当前课程已有字幕任务正在运行，请先取消或等待完成。")
+        has_sents = conn.execute("SELECT 1 FROM sentences WHERE video_id = ? LIMIT 1", (video_id,)).fetchone()
+        if not has_sents:
+            raise HTTPException(status_code=400, detail="当前课程尚无字幕可对齐，请先导入字幕或使用「本地音视频转写」。")
+
+    tmp_dir = asr.get_tmp_audio_dir()
+    dest = tmp_dir / f"align_{video_id}_{uuid4().hex[:10]}{suffix}"
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="上传的音视频文件为空")
+    dest.write_bytes(data)
+
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+        job = enqueue_local_audio(conn, tasks, row, dest, mode="align")
+    return {"state": "ready", "pipeline_stage": "ALIGNING", "job_id": job, "device": caps["device"]}
+
+
+@router.post("/{video_id}/captions/transcribe-local")
+async def transcribe_local_media(video_id: int, tasks: BackgroundTasks, file: UploadFile = File(...)):
+    caps = asr.get_asr_capabilities()
+    if not caps["installed"]:
+        raise HTTPException(
+            status_code=503,
+            detail="本地语音转写模块（faster-whisper / PyAV）尚未安装，无法执行本地转写。",
+        )
+    suffix = Path(file.filename or "audio.mp3").suffix.lower()
+    if suffix not in (".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".opus", ".mp4", ".webm", ".mkv", ".mov"):
+        raise HTTPException(status_code=400, detail=f"不支持的本地音视频格式：{suffix or '未知'}")
+
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="课程不存在")
+        if row["caption_state"] in ("fetching", "checking"):
+            raise HTTPException(status_code=409, detail="当前课程已有字幕任务正在运行，请先取消或等待完成。")
+
+    tmp_dir = asr.get_tmp_audio_dir()
+    dest = tmp_dir / f"upload_{video_id}_{uuid4().hex[:10]}{suffix}"
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="上传的音视频文件为空")
+    dest.write_bytes(data)
+
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+        job = enqueue_local_audio(conn, tasks, row, dest)
+    return {"state": "fetching", "pipeline_stage": "TRANSCRIBING", "job_id": job, "device": caps["device"]}
+
+
 @router.post("/{video_id}/captions/retry")
 def retry(video_id: int, tasks: BackgroundTasks):
     with get_conn() as conn:
@@ -135,7 +273,10 @@ def retry(video_id: int, tasks: BackgroundTasks):
         if not row or row["channel"] == "Слушай Built-in Fixture":
             raise HTTPException(400, "仅支持真实视频课程")
         enqueue(conn, tasks, row, action="full", force=True)
-    return {"state": "fetching", "pipeline_stage": "parsing_video", "pipeline_progress": 5}
+        return dict(conn.execute(
+            "SELECT caption_state AS state, pipeline_stage, pipeline_progress, caption_message AS message FROM videos WHERE id=?",
+            (video_id,),
+        ).fetchone())
 
 
 @router.post("/{video_id}/pipeline/run")
@@ -162,14 +303,19 @@ def run_pipeline(video_id: int, payload: PipelineRunRequest, tasks: BackgroundTa
 
 @router.post("/seed-sample")
 def seed_sample_video(language_code: str = "ru"):
-    """Create a ready-to-use sample study unit (ru or es) with aligned trilingual subtitles."""
-    lang = "es" if language_code == "es" else "ru"
+    """Create a ready-to-use sample study unit (ru, en, or es) with aligned subtitles."""
+    lang = language_code if language_code in ("ru", "en", "es") else "ru"
     fixtures_dir = ROOT_DIR / "data" / "fixtures"
+    en_path = None
     if lang == "es":
         src_path = fixtures_dir / "sample_madrid_conversation.srt"
         zh_path = fixtures_dir / "sample_madrid_conversation_zh.srt"
         en_path = fixtures_dir / "sample_madrid_conversation_en.srt"
         sample_title = "马德里日常对话示例（含虚拟式与附着代词测试）"
+    elif lang == "en":
+        src_path = fixtures_dir / "sample_london_podcast.srt"
+        zh_path = fixtures_dir / "sample_london_podcast_zh.srt"
+        sample_title = "伦敦播客访谈示例（含英式口语、缩写与连字符分词测试）"
     else:
         src_path = fixtures_dir / "sample_moscow_interview.srt"
         zh_path = fixtures_dir / "sample_moscow_interview_zh.srt"
@@ -211,7 +357,7 @@ def seed_sample_video(language_code: str = "ru"):
     ingest_sentences_for_video(video_id, src_path.read_text(encoding="utf-8"), fmt="srt", track_lang=lang, replace_existing=True)
     if zh_path.exists():
         ingest_sentences_for_video(video_id, zh_path.read_text(encoding="utf-8"), fmt="srt", track_lang="zh", replace_existing=False)
-    if en_path.exists():
+    if en_path and en_path.exists():
         ingest_sentences_for_video(video_id, en_path.read_text(encoding="utf-8"), fmt="srt", track_lang="en", replace_existing=False)
 
     with get_conn() as conn:
@@ -220,7 +366,7 @@ def seed_sample_video(language_code: str = "ru"):
 
 
 @router.get("/{video_id}")
-def get_video(video_id: int):
+def get_video(video_id: int, study: bool = False):
     with get_conn() as conn:
         video = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
         if not video:
@@ -252,6 +398,18 @@ def get_video(video_id: int):
             (video_id,),
         ).fetchall()
 
+        raw_filter = "track_lang != 'zh'" if (video["language_code"] or "ru") == "en" else "track_lang NOT IN ('zh', 'en')"
+        raw_cue_rows = conn.execute(
+            f"""
+            SELECT id, start_ms, end_ms, raw_text
+            FROM raw_cues
+            WHERE video_id = ? AND {raw_filter}
+            ORDER BY cue_index ASC, id ASC
+            """,
+            (video_id,),
+        ).fetchall()
+
+    raw_cues_by_id = {r["id"]: dict(r) for r in raw_cue_rows}
     tokens_by_sentence: dict[int, list[dict]] = {}
     for tr in token_rows:
         d = dict(tr)
@@ -268,7 +426,8 @@ def get_video(video_id: int):
         sd = dict(s)
         sd["raw_cue_ids"] = json.loads(sd.pop("raw_cue_ids_json", "[]") or "[]")
         toks = tokens_by_sentence.get(sd["id"], [])
-        sd["tokens"] = fill_estimated_token_timings(sd["start_ms"], sd["end_ms"], toks)
+        sub_cues = [raw_cues_by_id[cid] for cid in sd["raw_cue_ids"] if cid in raw_cues_by_id]
+        sd["tokens"] = fill_estimated_token_timings(sd["start_ms"], sd["end_ms"], toks, sub_cues=sub_cues)
         sentence_list.append(sd)
 
     vid_dict = dict(video)
@@ -276,6 +435,8 @@ def get_video(video_id: int):
         vid_dict["caption_diagnostics"] = json.loads(vid_dict.pop("caption_diagnostics_json", "{}") or "{}")
     except Exception:
         vid_dict["caption_diagnostics"] = {}
+    if study:
+        sentence_list = reading_rows(sentence_list, vid_dict["language_code"])
     return {"video": vid_dict, "sentences": sentence_list}
 
 
@@ -285,9 +446,17 @@ def update_video(video_id: int, payload: VideoUpdate):
     if not updates:
         return get_video(video_id)["video"]
     updates["updated_at"] = utc_now()
-    cols = ", ".join(f"{k} = ?" for k in updates)
-    vals = list(updates.values()) + [video_id]
     with get_conn() as conn:
+        if "language_code" in updates and "title" not in updates:
+            prev = conn.execute(
+                "SELECT title, youtube_id, (SELECT COUNT(*) FROM sentences WHERE video_id = videos.id) AS sc FROM videos WHERE id = ?",
+                (video_id,),
+            ).fetchone()
+            if prev and prev["sc"] == 0 and f"({prev['youtube_id']})" in (prev["title"] or ""):
+                adapter = get_adapter(updates["language_code"])
+                updates["title"] = f"YouTube {adapter.display_name}学习单元 ({prev['youtube_id']})"
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        vals = list(updates.values()) + [video_id]
         cur = conn.execute(f"UPDATE videos SET {cols} WHERE id = ?", vals)
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")

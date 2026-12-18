@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import asdict
 from time import perf_counter
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 
 from app.db import get_conn, utc_now
 from app.languages.registry import get_adapter
 from app.schemas import (
     CaptionImportRequest,
+    CaptionPreviewRequest,
     SemanticResegmentRequest,
     SentenceMergeRequest,
     SentenceSplitRequest,
@@ -23,9 +25,12 @@ from app.services.captions import (
     PreparedSentence,
     TimedWord,
     align_translation_by_interval,
+    deduplicate_rolling_cues,
     norm_match_token,
     parse_captions,
+    preview_pasted_captions,
     resegment_raw_cues,
+    sanitize_cues,
 )
 from app.services.russian_stress import RussianStressResolver, persist, refresh_tokens
 from app.services.segmenter import (
@@ -35,6 +40,7 @@ from app.services.segmenter import (
     match_words,
     tokens,
 )
+from app.services.study_rows import missing_count
 from app.services.translation import translate_video_sentences
 
 router = APIRouter(prefix="/api", tags=["captions"])
@@ -43,6 +49,205 @@ router = APIRouter(prefix="/api", tags=["captions"])
 def _get_video_lang(conn: sqlite3.Connection, video_id: int) -> str:
     row = conn.execute("SELECT language_code FROM videos WHERE id = ?", (video_id,)).fetchone()
     return (row["language_code"] if row and row["language_code"] else "ru")
+
+
+def _is_primary_track(track_lang: str, video_lang: str) -> bool:
+    if track_lang in ("source", "auto"):
+        return True
+    if track_lang == video_lang:
+        return True
+    return track_lang not in ("zh", "en")
+
+
+def _primary_raw_filter(video_lang: str) -> str:
+    return "track_lang != 'zh'" if video_lang == "en" else "track_lang NOT IN ('zh', 'en')"
+
+
+_CORE_EDGE_RE = re.compile(r"^[^\w\u0301\u0300]+|[^\w\u0301\u0300]+$")
+
+
+def _core_text(raw: str) -> str:
+    stripped = (raw or "").strip()
+    if not norm_match_token(stripped):
+        return stripped
+    return _CORE_EDGE_RE.sub("", stripped)
+
+
+def _align_token_spans(adapter, text, parts, target_words):
+    if not target_words or not parts:
+        return None
+    norms = [norm_match_token(w.text) for w in target_words]
+    raws = [(w.text or "").strip() for w in target_words]
+    if any(not raw for raw in raws):
+        return None
+
+    needed_norms = {k for k in norms if k}
+    max_norm_len = max((len(k) for k in needed_norms), default=0)
+    punct_targets = {raw for key, raw in zip(norms, raws) if not key}
+    max_punct_len = max((len(p) for p in punct_targets), default=0)
+
+    # Split into contiguous whitespace-free groups so we never merge across spaces.
+    groups = []
+    g_start = 0
+    for i in range(1, len(parts)):
+        if parts[i]["start_char"] > parts[i - 1]["end_char"]:
+            groups.append((g_start, i))
+            g_start = i
+    groups.append((g_start, len(parts)))
+
+    part_norms = [norm_match_token(t["surface"]) for t in parts]
+    by_norm = defaultdict(list)
+    by_punct = defaultdict(list)
+    for gs, ge in groups:
+        if needed_norms:
+            for lo in range(gs, ge):
+                if not part_norms[lo]:
+                    continue
+                acc_len = 0
+                for hi in range(lo, ge):
+                    if part_norms[hi]:
+                        acc_len += len(part_norms[hi])
+                        if acc_len > max_norm_len:
+                            break
+                        surface = text[parts[lo]["start_char"]:parts[hi]["end_char"]]
+                        key = norm_match_token(surface)
+                        if key in needed_norms:
+                            by_norm[key].append((lo, hi, surface))
+        if punct_targets:
+            for lo in range(gs, ge):
+                if not parts[lo]["is_punctuation"]:
+                    continue
+                for hi in range(lo, ge):
+                    if not parts[hi]["is_punctuation"]:
+                        break
+                    surface = text[parts[lo]["start_char"]:parts[hi]["end_char"]]
+                    if len(surface) > max_punct_len:
+                        break
+                    if surface in punct_targets:
+                        by_punct[surface].append((lo, hi, surface))
+
+    cands = []
+    for key, raw in zip(norms, raws):
+        hits = by_norm.get(key) if key else by_punct.get(raw)
+        if not hits:
+            return None
+        cands.append(list(hits))
+
+    min_hi = min(hi for _, hi, _ in cands[0])
+    for j in range(1, len(cands)):
+        cands[j] = [c for c in cands[j] if c[0] > min_hi]
+        if not cands[j]:
+            return None
+        min_hi = min(hi for _, hi, _ in cands[j])
+    max_lo = max(lo for lo, _, _ in cands[-1])
+    for j in range(len(cands) - 2, -1, -1):
+        cands[j] = [c for c in cands[j] if c[1] < max_lo]
+        if not cands[j]:
+            return None
+        max_lo = max(lo for lo, _, _ in cands[j])
+
+    lex_prefix = [0] * (len(parts) + 1)
+    for i, pnorm in enumerate(part_norms):
+        lex_prefix[i + 1] = lex_prefix[i] + (1 if pnorm else 0)
+
+    cores = [_core_text(raw).lower() for raw in raws]
+    parents = []
+    prev_states = []
+    for idx, (lo, hi, surface) in enumerate(cands[0]):
+        ex = 1 if surface.lower() == cores[0] else 0
+        prev_states.append((hi, lex_prefix[hi + 1], (ex, 0, -(hi - lo), 0), idx))
+
+    for j in range(1, len(cands)):
+        prev_by_hi = sorted(prev_states, key=lambda s: (s[0], s[3]))
+        cur_order = sorted(range(len(cands[j])), key=lambda idx: (cands[j][idx][0], cands[j][idx][1]))
+        cur_states = [None] * len(cands[j])
+        back = [-1] * len(cands[j])
+        p = 0
+        best_any = None
+        best_adj = {}
+        for idx in cur_order:
+            lo, hi, surface = cands[j][idx]
+            while p < len(prev_by_hi) and prev_by_hi[p][0] < lo:
+                _, lex_a, sc_a, idx_a = prev_by_hi[p]
+                key_any = (sc_a[0], sc_a[1], sc_a[2], sc_a[3] + lex_a)
+                if best_any is None or key_any > best_any[0]:
+                    best_any = (key_any, idx_a)
+                if lex_a not in best_adj or sc_a > best_adj[lex_a][0]:
+                    best_adj[lex_a] = (sc_a, idx_a)
+                p += 1
+            lex_b = lex_prefix[lo]
+            ex_b = 1 if surface.lower() == cores[j] else 0
+            merge_b = hi - lo
+            best_sc = None
+            best_prev = -1
+            if lex_b in best_adj:
+                sc_a, idx_a = best_adj[lex_b]
+                best_sc = (sc_a[0] + ex_b, sc_a[1] + 1, sc_a[2] - merge_b, sc_a[3])
+                best_prev = idx_a
+            if best_any is not None:
+                key_any, idx_a = best_any
+                sc_any = (key_any[0] + ex_b, key_any[1], key_any[2] - merge_b, key_any[3] - lex_b)
+                if best_sc is None or sc_any > best_sc:
+                    best_sc = sc_any
+                    best_prev = idx_a
+            if best_sc is None:
+                return None
+            cur_states[idx] = (hi, lex_prefix[hi + 1], best_sc, idx)
+            back[idx] = best_prev
+        parents.append(back)
+        prev_states = cur_states
+
+    best_last = max(prev_states, key=lambda s: s[2])
+    chosen = [None] * len(cands)
+    cur_idx = best_last[3]
+    for j in range(len(cands) - 1, -1, -1):
+        chosen[j] = cands[j][cur_idx]
+        if j > 0:
+            cur_idx = parents[j - 1][cur_idx]
+
+    rebuilt, exact = [], {}
+    cursor = 0
+    for (lo, hi, surface), word in zip(chosen, target_words):
+        if lo < cursor:
+            return None
+        rebuilt.extend(dict(t) for t in parts[cursor:lo])
+        exact[len(rebuilt)] = word
+        is_punct = all(parts[k]["is_punctuation"] for k in range(lo, hi + 1))
+        rebuilt.append({
+            **parts[lo],
+            "surface": surface,
+            "normalized": adapter.normalize(surface),
+            "end_char": parts[hi]["end_char"],
+            "is_punctuation": is_punct,
+        })
+        cursor = hi + 1
+    rebuilt.extend(dict(t) for t in parts[cursor:])
+    for idx, tok in enumerate(rebuilt):
+        tok["token_index"] = idx
+    return rebuilt, exact
+
+
+def _timed_tokens_for_text(adapter, text, words):
+    parts = adapter.tokenize(text)
+    if not words:
+        return parts, {}
+    lexical = [i for i, t in enumerate(parts) if not t["is_punctuation"]]
+    direct = match_words([parts[i]["surface"] for i in lexical], words)
+    mapping = {lexical[k]: w for k, w in direct.items()}
+    real = [w for w in words if w.timing_source in REAL]
+    if len(real) == sum(w.timing_source in REAL for w in mapping.values()):
+        return parts, mapping
+
+    # A caption offset can cover one indivisible written unit (e.g. 7:30)
+    # that the dictionary splits into several tokens, while another part of
+    # the same sentence joins words with punctuation without spaces. Reconcile
+    # monotone non-overlapping slices within whitespace spans. Never duplicate
+    # an offset, merge across spaces, or assign an offset to a nearby word.
+    for target in (words, real) if len(words) != len(real) else (real,):
+        aligned = _align_token_spans(adapter, text, parts, target)
+        if aligned is not None:
+            return aligned
+    return parts, mapping
 
 
 def _upsert_tokens_for_sentence(
@@ -59,14 +264,8 @@ def _upsert_tokens_for_sentence(
                WHERE sentence_id=? AND timing_source IN ('caption','aligned','asr') ORDER BY token_index""",(sentence_id,))]
     conn.execute("DELETE FROM token_occurrences WHERE sentence_id = ?", (sentence_id,))
     adapter = get_adapter(language_code)
-    tokens = adapter.tokenize(text)
+    tokens, word_map = _timed_tokens_for_text(adapter, text, aligned_words)
     now = utc_now()
-
-    non_punct_indices = [idx for idx, t in enumerate(tokens) if not t["is_punctuation"]]
-    word_map: dict[int, TimedWord] = {}
-    if aligned_words:
-        mapped = match_words([tokens[i]["surface"] for i in non_punct_indices],aligned_words)
-        word_map = {non_punct_indices[k]:w for k,w in mapped.items()}
 
     resolver = RussianStressResolver(conn) if language_code == "ru" else None
     for tok_pos, tok in enumerate(tokens):
@@ -166,7 +365,7 @@ def _upsert_tokens_for_sentence(
                         )
                         word_form_id = cur.lastrowid
 
-        tw = word_map.get(tok_pos) if not tok["is_punctuation"] else None
+        tw = word_map.get(tok_pos)
         token = conn.execute(
             """
             INSERT INTO token_occurrences (
@@ -321,6 +520,7 @@ def ingest_sentences_for_video(
     replace_existing: bool = True,
     verified=None,
     bundle=None,
+    semantic_segment: bool = False,
 ) -> dict:
     try:
         if bundle is not None:
@@ -339,22 +539,25 @@ def ingest_sentences_for_video(
         conn.execute("BEGIN IMMEDIATE")
         if bundle is not None:
             if not conn.execute(
-                "SELECT 1 FROM videos WHERE id=? AND caption_job=? AND youtube_id=? AND language_code=?",
+                "SELECT 1 FROM videos WHERE id=? AND caption_job=? AND youtube_id=? AND language_code IN (?, 'auto')",
                 (video_id, bundle.job_id, bundle.video_id, bundle.course_lang),
             ).fetchone():
                 return {}
-        elif verified and not conn.execute("SELECT 1 FROM videos WHERE id=? AND caption_job=? AND youtube_id=? AND language_code=?", (video_id,job,yt,track_lang)).fetchone():
+        elif verified and not conn.execute("SELECT 1 FROM videos WHERE id=? AND caption_job=? AND youtube_id=? AND language_code IN (?, 'auto')", (video_id,job,yt,track_lang)).fetchone():
             return {}
         vid = conn.execute("SELECT id, title, channel, youtube_id, language_code FROM videos WHERE id = ?", (video_id,)).fetchone()
         if not vid:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
         video_lang = vid["language_code"] or "ru"
-        effective_track = video_lang if track_lang == "source" else track_lang
-        is_primary_track = effective_track not in ("zh", "en")
+        if bundle is not None and video_lang == "auto" and bundle.course_lang in ("ru", "en", "es"):
+            video_lang = bundle.course_lang
+            conn.execute("UPDATE videos SET language_code = ? WHERE id = ?", (video_lang, video_id))
+        effective_track = video_lang if track_lang in ("source", "auto") else track_lang
+        is_primary_track = _is_primary_track(track_lang, video_lang)
 
         if replace_existing:
             if is_primary_track:
-                conn.execute("DELETE FROM raw_cues WHERE video_id = ? AND track_lang NOT IN ('zh', 'en')", (video_id,))
+                conn.execute(f"DELETE FROM raw_cues WHERE video_id = ? AND {_primary_raw_filter(video_lang)}", (video_id,))
             else:
                 conn.execute("DELETE FROM raw_cues WHERE video_id = ? AND track_lang = ?", (video_id, effective_track))
 
@@ -370,7 +573,8 @@ def ingest_sentences_for_video(
             cue_ids.append(cur.lastrowid)
 
         if bundle is not None:
-            for aux_lang, aux_cues in (("zh", bundle.aux_zh_cues), ("en", bundle.aux_en_cues)):
+            aux_tracks = (("zh", bundle.aux_zh_cues),) if video_lang == "en" else (("zh", bundle.aux_zh_cues), ("en", bundle.aux_en_cues))
+            for aux_lang, aux_cues in aux_tracks:
                 if aux_cues:
                     conn.execute("DELETE FROM raw_cues WHERE video_id = ? AND track_lang = ?", (video_id, aux_lang))
                     for ac in aux_cues:
@@ -414,14 +618,44 @@ def ingest_sentences_for_video(
                     )
                     _upsert_tokens_for_sentence(conn, video_id, cur.lastrowid, sent.text, video_lang, aligned_words=sent.words)
                     created_sentences += 1
+            elif semantic_segment and resolved_fmt in ("youtube_transcript", "timestamped") and not verified:
+                cleaned_for_seg = deduplicate_rolling_cues(sanitize_cues(cues))
+                seg_sentences = SemanticSentenceSegmenter(video_lang).segment(cleaned_for_seg, strict_words=False)
+                for idx, sent in enumerate(seg_sentences):
+                    mapped_cue_ids = [cue_ids[i] for i in sent.raw_cue_indices if 0 <= i < len(cue_ids)]
+                    if not mapped_cue_ids and cue_ids:
+                        mapped_cue_ids = [cue_ids[min(idx, len(cue_ids) - 1)]]
+                    cur = conn.execute(
+                        """
+                        INSERT INTO sentences (
+                            video_id, seq_index, start_ms, end_ms, text_ru, timing_source,
+                            raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms,
+                            segmentation_source
+                        ) VALUES (?, ?, ?, ?, ?, 'estimated', ?, 0, ?, ?, ?, 'semantic')
+                        """,
+                        (
+                            video_id,
+                            idx,
+                            sent.start_ms,
+                            sent.end_ms,
+                            sent.text,
+                            json.dumps(mapped_cue_ids),
+                            sent.text,
+                            sent.start_ms,
+                            sent.end_ms,
+                        ),
+                    )
+                    _upsert_tokens_for_sentence(conn, video_id, cur.lastrowid, sent.text, video_lang)
+                    created_sentences += 1
             else:
+                ts_tag = "unaligned" if resolved_fmt == "plain" else ("estimated" if resolved_fmt in ("youtube_transcript", "timestamped") else "")
                 for idx, (cue, cid) in enumerate(zip(cues, cue_ids)):
                     cur = conn.execute(
                         """
                         INSERT INTO sentences (
-                            video_id, seq_index, start_ms, end_ms, text_ru,
+                            video_id, seq_index, start_ms, end_ms, text_ru, timing_source,
                             raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms
-                        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
                         """,
                         (
                             video_id,
@@ -429,6 +663,7 @@ def ingest_sentences_for_video(
                             cue.start_ms,
                             cue.end_ms,
                             cue.text,
+                            ts_tag,
                             json.dumps([cid]),
                             cue.text,
                             cue.start_ms,
@@ -497,11 +732,42 @@ def ingest_sentences_for_video(
                         (reason, duration, duration, video_id),
                     )
                 else:
+                    if resolved_fmt == "youtube_transcript":
+                        msg = f"已粘贴 YouTube 文字记录（{created_sentences} 句 · 结束时间按下一条推算）"
+                        state_val = "ready"
+                        timing_src = "estimated"
+                    elif resolved_fmt == "plain":
+                        msg = f"已导入无时间戳纯文本（{created_sentences} 句 · 精确时间同步不可用）"
+                        state_val = "manual"
+                        timing_src = "unaligned"
+                    else:
+                        msg = f"手动导入 {resolved_fmt.upper()} 字幕（{created_sentences} 句）"
+                        state_val = "manual"
+                        timing_src = "estimated"
                     conn.execute(
-                        "UPDATE videos SET caption_state='manual',caption_message='手动导入',caption_job='',pipeline_stage='completed',pipeline_progress=100 WHERE id=?",
-                        (video_id,),
+                        """
+                        UPDATE videos
+                        SET caption_state = ?,
+                            caption_message = ?,
+                            caption_error_code = '',
+                            caption_job = '',
+                            word_timing_source = ?,
+                            caption_diagnostics_json = '{}',
+                            pipeline_stage = 'completed',
+                            pipeline_progress = 100
+                        WHERE id = ?
+                        """,
+                        (state_val, msg, timing_src, video_id),
                     )
-            return {"format": resolved_fmt, "track_lang": effective_track, "imported_cues": len(cues), "sentences": created_sentences}
+            return {
+                "format": resolved_fmt,
+                "track_lang": effective_track,
+                "is_primary": True,
+                "imported_cues": len(cues),
+                "sentences": created_sentences,
+                "has_timestamps": resolved_fmt != "plain",
+                "inferred_end_times": resolved_fmt in ("youtube_panel", "youtube_transcript", "timestamped", "plain"),
+            }
 
         # Secondary track alignment (zh / en) by time interval
         sent_rows = conn.execute(
@@ -515,18 +781,41 @@ def ingest_sentences_for_video(
         for sid, text in aligned.items():
             conn.execute(f"UPDATE sentences SET {col} = ? WHERE id = ?", (text, sid))
         conn.execute("UPDATE videos SET updated_at = ? WHERE id = ?", (now, video_id))
-        return {"format": resolved_fmt, "track_lang": effective_track, "imported_cues": len(cues), "aligned_sentences": len(aligned)}
+        return {"format": resolved_fmt, "track_lang": effective_track, "is_primary": False, "imported_cues": len(cues), "aligned_sentences": len(aligned)}
+
+
+@router.post("/videos/{video_id}/captions/preview")
+def preview_captions(video_id: int, payload: CaptionPreviewRequest):
+    with get_conn() as conn:
+        vid = conn.execute("SELECT id, language_code FROM videos WHERE id = ?", (video_id,)).fetchone()
+        if not vid:
+            raise HTTPException(status_code=404, detail="视频学习单元不存在")
+        lang = vid["language_code"] or payload.language_code or "ru"
+    try:
+        return preview_pasted_captions(payload.content, fmt=payload.format, language_code=lang)
+    except CaptionParseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/videos/{video_id}/captions/import")
-def import_captions(video_id: int, payload: CaptionImportRequest):
-    return ingest_sentences_for_video(
+def import_captions(video_id: int, payload: CaptionImportRequest, tasks: BackgroundTasks):
+    res = ingest_sentences_for_video(
         video_id,
         payload.content,
         fmt=payload.format,
         track_lang=payload.track_lang,
         replace_existing=payload.replace_existing,
+        semantic_segment=payload.semantic_segment,
     )
+    # Only primary imports start a fill. Auxiliary uploads must not overwrite the other language.
+    if res.get("sentences") and res.get("is_primary"):
+        from app.services.youtube import enqueue
+
+        with get_conn() as conn:
+            row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+            if row and row["channel"] != "Слушай Built-in Fixture" and missing_count(conn, video_id, row["language_code"]):
+                enqueue(conn, tasks, row, action="retranslate", force=False)
+    return res
 
 
 @router.patch("/sentences/{sentence_id}")
@@ -706,7 +995,9 @@ def _realign_secondary_tracks(conn: sqlite3.Connection, video_id: int) -> None:
     ]
     if not sent_rows:
         return
-    for lang, col in (("zh", "text_zh"), ("en", "text_en")):
+    v_lang = _get_video_lang(conn, video_id)
+    secondary_cols = (("zh", "text_zh"),) if v_lang == "en" else (("zh", "text_zh"), ("en", "text_en"))
+    for lang, col in secondary_cols:
         raw_rows = conn.execute(
             "SELECT cue_index, start_ms, end_ms, raw_text FROM raw_cues WHERE video_id = ? AND track_lang = ? ORDER BY cue_index ASC",
             (video_id, lang),
@@ -751,7 +1042,7 @@ def resegment_video(video_id: int):
         raw_ru = [
             dict(r)
             for r in conn.execute(
-                "SELECT id, cue_index, start_ms, end_ms, raw_text, words_json FROM raw_cues WHERE video_id = ? AND track_lang NOT IN ('zh', 'en') ORDER BY cue_index ASC",
+                f"SELECT id, cue_index, start_ms, end_ms, raw_text, words_json FROM raw_cues WHERE video_id = ? AND {_primary_raw_filter(v_lang)} ORDER BY cue_index ASC",
                 (video_id,),
             ).fetchall()
         ]
@@ -798,7 +1089,7 @@ def restore_raw_cues(video_id: int):
         raw_ru = [
             dict(r)
             for r in conn.execute(
-                "SELECT id, cue_index, start_ms, end_ms, raw_text, words_json FROM raw_cues WHERE video_id = ? AND track_lang NOT IN ('zh', 'en') ORDER BY cue_index ASC",
+                f"SELECT id, cue_index, start_ms, end_ms, raw_text, words_json FROM raw_cues WHERE video_id = ? AND {_primary_raw_filter(v_lang)} ORDER BY cue_index ASC",
                 (video_id,),
             ).fetchall()
         ]
@@ -839,8 +1130,9 @@ def restore_raw_cues(video_id: int):
 
 
 def raw_rows(conn, video_id):
+    v_lang = _get_video_lang(conn, video_id)
     return conn.execute(
-        """SELECT * FROM raw_cues WHERE video_id=? AND track_lang NOT IN ('zh','en')
+        f"""SELECT * FROM raw_cues WHERE video_id=? AND {_primary_raw_filter(v_lang)}
                            ORDER BY cue_index,id""",
         (video_id,),
     ).fetchall()
@@ -860,15 +1152,34 @@ def save_raw_words(conn, video_id, words):
     words = [w for w in words if w.timing_source in REAL]
     if not words or not rows:
         return
+    row_pos = {r["id"]: i for i, r in enumerate(rows)}
     parts = [(r["id"], p) for r in rows for p in r["raw_text"].split()]
     matched = match_words([p for _, p in parts], words)
+    owners = {id(w): row_pos[parts[k][0]] for k, w in matched.items()}
+    next_owner = [len(rows) - 1] * len(words)
+    bound = len(rows) - 1
+    for i in range(len(words) - 1, -1, -1):
+        if id(words[i]) in owners:
+            bound = owners[id(words[i])]
+        next_owner[i] = bound
     grouped = defaultdict(list)
-    owners = {id(w): parts[k][0] for k, w in matched.items()}
-    for w in words:
-        cid = owners.get(id(w))
-        if cid is None:
-            cid = min(rows, key=lambda r: abs(r["start_ms"] - w.start_ms))["id"]
-        grouped[cid].append(asdict(w))
+    floor = 0
+    for i, w in enumerate(words):
+        idx = owners.get(id(w))
+        if idx is None or idx < floor:
+            hi = max(floor, next_owner[i])
+            idx = min(
+                range(floor, hi + 1),
+                key=lambda r_idx: (
+                    0 if rows[r_idx]["start_ms"] <= w.start_ms <= rows[r_idx]["end_ms"] else min(
+                        abs(rows[r_idx]["start_ms"] - w.start_ms),
+                        abs(rows[r_idx]["end_ms"] - w.start_ms),
+                    ),
+                    r_idx,
+                ),
+            )
+        floor = idx
+        grouped[rows[idx]["id"]].append(asdict(w))
     conn.executemany(
         "UPDATE raw_cues SET words_json=? WHERE id=?",
         [(json.dumps(grouped[r["id"]], ensure_ascii=False), r["id"]) for r in rows],

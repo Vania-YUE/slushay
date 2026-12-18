@@ -1,0 +1,94 @@
+"""After frontend build, run with backend/.venv/Scripts/python.exe qa/word_seek.py.
+Offline Chrome regression for the actual transcript click -> media seek -> lookup path.
+"""
+import io
+import os
+import sys
+import tempfile
+import wave
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+
+
+def check():
+    from app.db import init_db
+    from app.routers.videos import get_video, seed_sample_video
+
+    init_db()
+    lesson = get_video(seed_sample_video("ru")["id"], study=True)
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as stream:
+        stream.setparams((1, 2, 8000, 0, "NONE", ""))
+        stream.writeframes(bytes(16000 * 60))
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        if url.hostname != "127.0.0.1":
+            return route.fulfill(content_type="application/javascript", body="")
+        if url.path.startswith("/api/"):
+            fixtures = {
+                "/api/videos": [lesson["video"]],
+                f"/api/videos/{lesson['video']['id']}": lesson,
+                "/api/nlp/analyze": {"candidates": [], "dictionaries": [], "paradigm": []},
+                "/api/translate": {"zh": "测试", "en": "test"},
+            }
+            return route.fulfill(json=fixtures.get(url.path, []))
+        return route.fulfill(path=ROOT / "frontend/dist" / (url.path.lstrip("/") or "index.html"))
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.set_default_timeout(6000)
+        page.route("**/*", serve)
+        page.goto(f"http://127.0.0.1:18768/#study/{lesson['video']['id']}")
+        page.locator("#study-file").set_input_files({
+            "name": "silent.wav", "mimeType": "audio/wav", "buffer": audio.getvalue()
+        })
+        page.wait_for_function("document.querySelector('video')?.readyState >= 2")
+        media = page.locator("video")
+        media.evaluate("""v => {v.currentTime = 25; v.play()}""")
+        page.wait_for_function("document.querySelector('video').currentTime > 25.05")
+        words = page.locator(".study-cue").nth(1).locator(".word-token")
+        for index in (2, 0, 0):
+            word = words.nth(index)
+            target = max(0, int(word.get_attribute("data-start-ms")) - 140)
+            media.evaluate("""v => {window.seekEvent = null;
+                v.addEventListener('seeking', () => window.seekEvent = v.currentTime * 1000, {once:true})}""")
+            word.click()
+            page.wait_for_timeout(320)
+            seek, paused = media.evaluate("v => [window.seekEvent, v.paused]")
+            print(f"word {index}, expected {target}ms, observed {seek}ms, paused={paused}")
+            assert seek is not None and abs(seek-target) < 120 and not paused
+            page.locator(".word-drill-bar").first.wait_for()
+            page.get_by_role("button", name="关闭词卡", exact=True).first.wait_for()
+        close = page.get_by_role("button", name="关闭词卡", exact=True).first
+        close.click()
+        media.evaluate("""v => {window.didSeek = false;
+            v.addEventListener('seeking', () => window.didSeek = true, {once:true})}""")
+        words.evaluate_all("""tokens => {
+            const range = document.createRange();
+            range.setStartBefore(tokens[0]);
+            range.setEndAfter(tokens[2]);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            tokens[2].dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+        }""")
+        close.wait_for()
+        page.wait_for_function("document.querySelector('video').paused")
+        assert not page.evaluate("window.didSeek")
+        close.click()
+        page.wait_for_function("!document.querySelector('video').paused")
+        print("Phrase selection paused without seeking and resumed on close")
+        browser.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["SLUSHAY_DB_PATH"] = str(Path(tmp) / "word-seek.db")
+        check()

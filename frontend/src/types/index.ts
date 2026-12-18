@@ -1,4 +1,4 @@
-export type LearningLanguage = 'ru' | 'es';
+export type LearningLanguage = 'ru' | 'en' | 'es';
 export type MasteryStatus = 'New' | 'Learning' | 'Reviewing' | 'Known' | 'Ignored';
 export type StressMode = 'off' | 'new_only' | 'reliable';
 export type DisplayMode = 'all' | 'source_zh' | 'source_en' | 'source_only' | 'blind';
@@ -26,10 +26,19 @@ export interface CaptionDiagnosticEvent {
   provider?: string;
   status: string;
   elapsed_ms?: number;
+  language_code?: string;
+  is_generated?: boolean;
+  is_translated?: boolean;
+  selection_reason?: string;
+  body_requested?: boolean;
   http_status?: number;
   error_code?: string;
+  exception_type?: string;
   tracks_count?: number;
   cues_count?: number;
+  valid_text_length?: number;
+  fallback_reason?: string;
+  final_source?: string;
   detail?: string;
   at?: string;
 }
@@ -38,10 +47,81 @@ export interface CaptionDiagnostics {
   task_id?: string;
   video_id?: string;
   language?: string;
+  detected_language?: string;
   provider?: string;
+  final_source?: string;
+  fallback_reason?: string;
   started_at?: string;
   elapsed_ms?: number;
   events?: CaptionDiagnosticEvent[];
+}
+
+export interface CaptionPreviewResponse {
+  detected_format: string;
+  has_timestamps: boolean;
+  inferred_end_times: boolean;
+  cue_count: number;
+  sentence_count: number;
+  out_of_order_count: number;
+  duplicate_count: number;
+  warnings: string[];
+  sample_cues: Array<{
+    cue_index: number;
+    start_ms: number;
+    end_ms: number;
+    text: string;
+    inferred_end?: boolean;
+  }>;
+  sample_sentences: Array<{
+    seq_index: number;
+    start_ms: number;
+    end_ms: number;
+    text: string;
+  }>;
+}
+
+export interface AsrCapabilitiesResponse {
+  installed: boolean;
+  faster_whisper: boolean;
+  pyav: boolean;
+  ffmpeg: boolean;
+  device: string;
+  compute_type: string;
+  model_size: string;
+  model_cached: boolean;
+  cpu_count: number;
+}
+
+export interface WordTimingHealerStatus {
+  enabled: boolean;
+  running: boolean;
+  pending_count: number;
+  pending_video_ids: number[];
+  upgraded_count: number;
+  current_video_id: number | null;
+  last_error_code: string;
+  last_message: string;
+  last_run_at: string;
+  cooldown_remaining_sec: number;
+}
+
+export interface YouTubeSettingsResponse {
+  youtube_proxy: string;
+  effective_proxy: string;
+  using_env_fallback: boolean;
+  auto_heal_enabled: boolean;
+  healer: WordTimingHealerStatus;
+}
+
+export interface YouTubeProxyTestResponse {
+  ok: boolean;
+  timedtext_ok: boolean;
+  words_count: number;
+  probe_video_id: string;
+  latency_ms: number;
+  proxy_used: string;
+  error_code: string;
+  detail: string;
 }
 
 export interface VideoItem {
@@ -182,6 +262,8 @@ export interface TokenOccurrence {
 }
 
 export interface SentenceItem {
+  follow_end_ms?: number;
+  source_line?: string;
   id: number;
   video_id: number;
   seq_index: number;
@@ -226,6 +308,8 @@ export interface MorphCandidate {
   gloss_zh: string;
   gloss_en: string;
   stressed_lemma: string;
+  phonetic?: string;
+  ipa?: string;
 }
 
 export interface DictionaryLink {
@@ -247,6 +331,9 @@ export interface MorphAnalysisResponse {
   disambiguation_note: string;
   stressed_form: string;
   stress_confidence: string;
+  phonetic?: string;
+  ipa?: string;
+  usage_note?: string;
   stress_detail?: StressDetail | null;
   external_stress_links?: DictionaryLink[];
   paradigm: { form: string; label: string; raw_tag: string }[];
@@ -273,6 +360,8 @@ export interface TranslationResponse {
   en: string;
   literal_zh: string;
   context_note: string;
+  phonetic?: string;
+  ipa?: string;
   senses?: Array<{ pos: string; meanings: string[] }>;
   collocations: string[];
   register: string;

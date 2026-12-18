@@ -120,3 +120,377 @@ def test_error_classification_taxonomy():
     assert yt.classify_caption_error(RuntimeError("Sign in to confirm you're not a bot"))[0] == "REQUEST_BLOCKED"
     assert yt.classify_caption_error(RuntimeError("Private video"))[0] == "PRIVATE_VIDEO"
     assert yt.classify_caption_error(yt.InvalidTrack("mismatch"))[0] == "VALIDATION_FAILED"
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected_id"),
+    [
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),
+        ("https://www.youtube.com/watch?app=desktop&list=PL123&v=dQw4w9WgXcQ&t=125s&si=xyz", "dQw4w9WgXcQ"),
+        ("https://youtu.be/dQw4w9WgXcQ?si=share123&t=45&list=PL999", "dQw4w9WgXcQ"),
+        ("youtu.be/dQw4w9WgXcQ?t=12", "dQw4w9WgXcQ"),
+        ("https://m.youtube.com/watch?v=dQw4w9WgXcQ&feature=youtu.be", "dQw4w9WgXcQ"),
+        ("https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=abc", "dQw4w9WgXcQ"),
+        ("https://www.youtube.com/shorts/dQw4w9WgXcQ?feature=share", "dQw4w9WgXcQ"),
+        ("https://www.youtube.com/live/dQw4w9WgXcQ?si=live1", "dQw4w9WgXcQ"),
+        ("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=10", "dQw4w9WgXcQ"),
+        ("dQw4w9WgXcQ", "dQw4w9WgXcQ"),
+        ("推荐精听播客：https://youtu.be/dQw4w9WgXcQ?si=abc&t=30。", "dQw4w9WgXcQ"),
+    ],
+)
+def test_extract_youtube_id_all_variants(raw_url: str, expected_id: str):
+    assert yt.extract_youtube_id(raw_url) == expected_id
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "",
+        "https://example.com/watch?v=dQw4w9WgXcQ",
+        "https://www.youtube.com/playlist?list=PL1234567890",
+        "not-a-youtube-url",
+    ],
+)
+def test_extract_youtube_id_rejects_invalid(bad_url: str):
+    with pytest.raises(ValueError):
+        yt.extract_youtube_id(bad_url)
+
+
+def test_auto_lang_disambiguates_multilingual_auto_dubbed_asr():
+    from types import SimpleNamespace as Obj
+    from app.services import youtube_panel as yp
+
+    # Auto-dubbed Russian podcast exposes both en(asr) and ru(asr)
+    tracks_meta = [["en", True, False], ["ru", True, False]]
+    assert yp._detect_auto_lang(tracks_meta, title="Масштаб катастрофы в индустрии ИИ") == "ru"
+    assert yp._detect_auto_lang(tracks_meta, title="Podcast Episode 42", sample_text="К 2030 году ИИ изменит мир.") == "ru"
+    assert yp._detect_auto_lang(tracks_meta, title="The Future of AI Systems") == "en"
+
+    yta_tracks = [Obj(language_code="en", is_generated=True), Obj(language_code="ru", is_generated=True)]
+    assert yt._detect_auto_lang_from_yta(yta_tracks, title="Интервью о будущем технологий") == "ru"
+
+
+def test_panel_cues_tolerates_bidi_and_isolated_empty_rows_in_long_transcript():
+    from app.services.youtube_panel import panel_cues
+
+    rows = [
+        ["\u200e0:00", "The following is a conversation about modern technology and engineering."],
+        ["0:05", "We will discuss systems, history, and how people build reliable tools."],
+        ["0:10", "   "],  # isolated blank separator in a multi-row transcript
+        ["0:15", "That is why careful testing matters so much for every team."],
+        ["0:20", "Let us start with the first chapter of the story today."],
+        ["0:25", "Everything begins with understanding the real root cause."],
+        ["0:30", "Once you measure it directly, the solution becomes clear."],
+        ["0:35", "Many engineers overlook edge cases in long-running jobs."],
+        ["0:40", "Caching and clean fallback strategies keep systems fast."],
+        ["0:45", "Thank you for listening to this episode &amp;#39;s discussion."],
+    ]
+    cues = panel_cues(rows, 0, "en")  # duration=0 (e.g. LOGIN_REQUIRED watch page)
+    assert len(cues) == 9
+    assert cues[-1].text.endswith("episode 's discussion.")
+    assert all(c.start_ms < c.end_ms and c.inferred_end for c in cues)
+
+
+def test_persistent_caption_cache_reused_without_network_after_delete(isolated_db: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.services import translation
+
+    async def fake_tr(texts, src, tgt):
+        return ["测试译文" for _ in texts]
+
+    monkeypatch.setattr(translation, "translate_free_gtx_batch", fake_tr)
+    fetch_calls = []
+
+    def fake_retrieve(yt_id: str, lang: str):
+        fetch_calls.append((yt_id, lang))
+        cues = [
+            ParsedCue(0, 0, 2500, "Hello everyone, welcome to the podcast today."),
+            ParsedCue(1, 2600, 5200, "We are talking about reliable systems."),
+        ]
+        return yt._build_bundle_from_tracks(
+            yt_id=yt_id,
+            course_lang="en",
+            track_lang="en",
+            is_generated=True,
+            extractor_level="youtube_panel",
+            raw_cues=cues,
+            words=[],
+            companion_asr_words=[],
+            aux_zh=[],
+            aux_en=[],
+            title="Cached Podcast",
+            channel="Podcast Channel",
+            duration_ms=6000,
+            job_id="j_cache_1",
+        )
+
+    monkeypatch.setattr(yt, "retrieve", fake_retrieve)
+    client = TestClient(app)
+
+    r1 = client.post("/api/videos", json={"url": "https://www.youtube.com/watch?v=cacheTest11&t=15", "language_code": "auto"})
+    assert r1.status_code == 200
+    vid1 = r1.json()["id"]
+    assert len(fetch_calls) == 1
+
+    # Delete lesson and re-add via a complex youtu.be short link
+    assert client.delete(f"/api/videos/{vid1}").status_code == 200
+    monkeypatch.setattr(yt, "retrieve", lambda *a, **kw: pytest.fail("should have hit persistent caption_cache"))
+    r2 = client.post("/api/videos", json={"url": "https://youtu.be/cacheTest11?si=abc&t=45&list=PL1", "language_code": "auto"})
+    assert r2.status_code == 200
+    vid2 = r2.json()["id"]
+    detail = client.get(f"/api/videos/{vid2}").json()
+    assert detail["video"]["caption_state"] == "ready"
+    assert detail["video"]["language_code"] == "en"
+    assert len(detail["sentences"]) >= 1
+    assert "caption_cache" in str((detail["video"].get("caption_diagnostics") or {}).get("final_source") or "")
+
+
+def test_p1_request_blocked_falls_back_to_ytdlp(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(yt.youtube_panel, "read_panel", lambda *a: (_ for _ in ()).throw(yt.youtube_panel.PanelInvalid("no panel")))
+    monkeypatch.setattr(
+        yt,
+        "YouTubeTranscriptApi",
+        lambda **kw: type("Api", (), {"list": lambda self, vid: (_ for _ in ()).throw(yt.RequestBlocked(vid))})(),
+    )
+    cues = [ParsedCue(0, 0, 3000, "This is a clean fallback transcript from yt-dlp.")]
+    fallback_bundle = yt._build_bundle_from_tracks(
+        yt_id="fb123456789",
+        course_lang="en",
+        track_lang="en",
+        is_generated=True,
+        extractor_level="L3_ytdlp_auto",
+        raw_cues=cues,
+        words=[],
+        companion_asr_words=[],
+        aux_zh=[],
+        aux_en=[],
+        title="Fallback OK",
+        channel="Ch",
+        duration_ms=4000,
+        job_id="j_fb",
+    )
+    ytdlp_called = []
+
+    def fake_ytdlp(*args, **kwargs):
+        ytdlp_called.append(True)
+        return fallback_bundle
+
+    monkeypatch.setattr(yt, "_retrieve_via_ytdlp", fake_ytdlp)
+    res = yt.retrieve("fb123456789", "en")
+    assert ytdlp_called == [True]
+    assert res.extractor_level == "L3_ytdlp_auto"
+
+
+def test_clean_caption_text_decodes_double_entities_and_strips_bidi():
+    from app.services.captions import clean_caption_text
+
+    assert clean_caption_text("It&amp;#39;s\u200b &amp;quot;great&amp;quot;\u200e\xa0today!") == 'It\'s "great" today!'
+
+
+def test_language_mismatch_never_triggers_wrong_language_local_asr(monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace as Obj
+
+    monkeypatch.setenv("SLUSHAY_ALLOW_TEST_ASR", "1")
+    monkeypatch.delenv("SLUSHAY_DISABLE_ASR", raising=False)
+    monkeypatch.setattr(yt.youtube_panel, "read_panel", lambda *a: (_ for _ in ()).throw(yt.youtube_panel.PanelInvalid("mismatch")))
+    monkeypatch.setattr(
+        yt,
+        "YouTubeTranscriptApi",
+        lambda **kw: Obj(list=lambda _vid: [Obj(language_code="en", is_generated=True, _url="")]),
+    )
+    monkeypatch.setattr(
+        yt,
+        "_retrieve_via_ytdlp",
+        lambda *a, **kw: yt.TrackBundle(
+            video_id="mismatch123",
+            course_lang="ru",
+            language_code="ru",
+            is_generated=True,
+            extractor_level="NO_CAPTIONS_META",
+            title="English Podcast Episode",
+            channel="Host",
+            duration_ms=2400_000,
+            detected_language="en",
+        ),
+    )
+    monkeypatch.setattr(yt.asr, "download_youtube_audio", lambda *a, **kw: pytest.fail("must not download audio on language mismatch"))
+    monkeypatch.setattr(yt.asr, "transcribe_audio_with_whisper", lambda *a, **kw: pytest.fail("must not run ASR on language mismatch"))
+
+    tracer = yt._JobTracer("job_mm", "mismatch123", "ru")
+    tok = yt._ACTIVE_JOB_CTX.set({"job_id": "job_mm", "update_cb": None, "tracer": tracer})
+    try:
+        with pytest.raises(yt.CaptionFetchError) as exc_info:
+            yt.retrieve("mismatch123", "ru")
+    finally:
+        yt._ACTIVE_JOB_CTX.reset(tok)
+
+    assert exc_info.value.error_code == "LANGUAGE_NOT_FOUND"
+    assert "英语" in exc_info.value.user_message
+    assert tracer.detected_language == "en"
+
+
+def test_long_captionless_video_skips_auto_cpu_asr_instead_of_hanging(monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace as Obj
+
+    monkeypatch.setenv("SLUSHAY_ALLOW_TEST_ASR", "1")
+    monkeypatch.setenv("SLUSHAY_ASR_MAX_CPU_DURATION_SEC", "1200")
+    monkeypatch.delenv("SLUSHAY_DISABLE_ASR", raising=False)
+    monkeypatch.setattr(yt.asr, "_detect_asr_device", lambda: ("cpu", "int8"))
+    monkeypatch.setattr(yt.youtube_panel, "read_panel", lambda *a: (_ for _ in ()).throw(yt.youtube_panel.PanelInvalid("no panel")))
+    monkeypatch.setattr(
+        yt,
+        "YouTubeTranscriptApi",
+        lambda **kw: Obj(list=lambda _vid: (_ for _ in ()).throw(yt.TranscriptsDisabled(_vid))),
+    )
+    monkeypatch.setattr(
+        yt,
+        "_retrieve_via_ytdlp",
+        lambda *a, **kw: yt.TrackBundle(
+            video_id="longnocap11",
+            course_lang="ru",
+            language_code="ru",
+            is_generated=True,
+            extractor_level="NO_CAPTIONS_META",
+            title="Long Russian Lecture",
+            channel="Host",
+            duration_ms=2500_000,
+        ),
+    )
+    monkeypatch.setattr(yt.asr, "download_youtube_audio", lambda *a, **kw: pytest.fail("must not download 40m audio for CPU auto-ASR"))
+
+    with pytest.raises(yt.CaptionFetchError) as exc_info:
+        yt.retrieve("longnocap11", "ru")
+    assert exc_info.value.error_code == "NO_CAPTIONS"
+    assert "CPU 自动转写上限" in exc_info.value.user_message
+
+
+def test_detect_auto_lang_from_ytdlp_prefers_orig_key_over_translated_bare_keys():
+    info = {
+        "title": "General Podcast Title",
+        "language": "",
+        "automatic_captions": {"ru": [], "es": [], "en-orig": [], "en": []},
+        "subtitles": {},
+    }
+    assert yt._detect_auto_lang_from_ytdlp(info) == "en"
+
+
+def test_readding_empty_mismatched_video_with_auto_resets_language(isolated_db: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.services import translation
+
+    async def fake_tr(texts, src, tgt):
+        return ["测试中文译文" for _ in texts]
+
+    monkeypatch.setattr(translation, "translate_free_gtx_batch", fake_tr)
+    now = utc_now()
+    with get_conn() as conn:
+        vid = conn.execute(
+            """INSERT INTO videos (youtube_id, url, title, language_code, caption_state, caption_error_code, created_at, updated_at)
+               VALUES ('readd123456', 'https://www.youtube.com/watch?v=readd123456', 'YouTube 俄语学习单元 (readd123456)', 'ru', 'failed', 'LANGUAGE_NOT_FOUND', ?, ?)""",
+            (now, now),
+        ).lastrowid
+
+    seen_langs: list[str] = []
+
+    def fake_retrieve(yt_id: str, lang: str):
+        seen_langs.append(lang)
+        cues = [ParsedCue(0, 0, 2600, "Welcome back to our weekly English conversation.")]
+        return yt._build_bundle_from_tracks(
+            yt_id=yt_id,
+            course_lang="en",
+            track_lang="en",
+            is_generated=True,
+            extractor_level="youtube_panel",
+            raw_cues=cues,
+            words=[],
+            companion_asr_words=[],
+            aux_zh=[],
+            aux_en=[],
+            title="Weekly English Conversation",
+            channel="Show",
+            duration_ms=3000,
+            job_id=(yt._ACTIVE_JOB_CTX.get() or {}).get("job_id", ""),
+        )
+
+    monkeypatch.setattr(yt, "retrieve", fake_retrieve)
+    client = TestClient(app)
+    resp = client.post("/api/videos", json={"url": "https://www.youtube.com/watch?v=readd123456", "language_code": "auto"})
+    assert resp.status_code == 200
+    assert resp.json()["id"] == vid
+    assert seen_langs == ["auto"]
+
+    detail = client.get(f"/api/videos/{vid}").json()
+    assert detail["video"]["language_code"] == "en"
+    assert detail["video"]["caption_state"] == "ready"
+    assert len(detail["sentences"]) == 1
+
+
+def test_empty_lesson_auto_reconciles_mismatched_language_without_ytdlp_or_asr(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from app.services import translation
+
+    async def fake_tr(texts, src, tgt):
+        return ["测试中文译文" for _ in texts]
+
+    monkeypatch.setattr(translation, "translate_free_gtx_batch", fake_tr)
+    panel_calls: list[str] = []
+
+    def fake_panel(vid_id: str, lang: str, _cancelled):
+        panel_calls.append(lang)
+        if lang == "ru":
+            raise yt.youtube_panel.PanelLanguageMismatch("en")
+        cues = [
+            ParsedCue(0, 0, 3200, "Hello everyone, today we talk about modern literature.", inferred_end=True),
+            ParsedCue(1, 3200, 6500, "It is a fascinating conversation with a renowned author.", inferred_end=True),
+        ]
+        return cues, "Author Interview", "Book Channel", 7000, ["en", True, False]
+
+    monkeypatch.setattr(yt.youtube_panel, "read_panel", fake_panel)
+    monkeypatch.setattr(yt, "retrieve_asr_word_stream", lambda *a, **kw: [])
+    monkeypatch.setattr(yt, "_retrieve_via_ytdlp", lambda *a, **kw: pytest.fail("must not invoke yt-dlp"))
+    monkeypatch.setattr(yt.asr, "download_youtube_audio", lambda *a, **kw: pytest.fail("must not invoke ASR"))
+
+    client = TestClient(app)
+    resp = client.post("/api/videos", json={"url": "https://www.youtube.com/watch?v=autoRec1234", "language_code": "ru"})
+    assert resp.status_code == 200
+    vid = resp.json()["id"]
+
+    assert panel_calls == ["ru", "en"]
+    detail = client.get(f"/api/videos/{vid}").json()
+    assert detail["video"]["language_code"] == "en"
+    assert detail["video"]["caption_state"] == "ready"
+    assert detail["video"]["title"] == "Author Interview"
+    assert len(detail["sentences"]) >= 1
+    assert detail["sentences"][0]["text_zh"] == "测试中文译文"
+
+
+def test_nonempty_lesson_never_silently_switches_language_on_mismatch(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    now = utc_now()
+    with get_conn() as conn:
+        vid = conn.execute(
+            """INSERT INTO videos (youtube_id, url, title, language_code, caption_state, created_at, updated_at)
+               VALUES ('keepLang123', 'https://www.youtube.com/watch?v=keepLang123', 'Existing RU', 'ru', 'ready', ?, ?)""",
+            (now, now),
+        ).lastrowid
+        conn.execute(
+            """INSERT INTO sentences (video_id, seq_index, start_ms, end_ms, text_ru, original_text_ru, original_start_ms, original_end_ms)
+               VALUES (?, 0, 0, 2000, 'Привет мир.', 'Привет мир.', 0, 2000)""",
+            (vid,),
+        )
+
+    def fake_panel(_vid_id: str, lang: str, _cancelled):
+        assert lang == "ru"
+        raise yt.youtube_panel.PanelLanguageMismatch("en")
+
+    monkeypatch.setattr(yt.youtube_panel, "read_panel", fake_panel)
+    monkeypatch.setattr(yt, "_retrieve_via_ytdlp", lambda *a, **kw: pytest.fail("must not invoke yt-dlp"))
+
+    client = TestClient(app)
+    r = client.post(f"/api/videos/{vid}/pipeline/run", json={"action": "refetch_captions", "force": True})
+    assert r.status_code == 200
+    detail = client.get(f"/api/videos/{vid}").json()
+    # Existing Russian lesson & its sentence are strictly preserved, not silently overwritten with English
+    assert detail["video"]["language_code"] == "ru"
+    assert len(detail["sentences"]) == 1
+    assert detail["sentences"][0]["text_ru"] == "Привет мир."

@@ -9,7 +9,7 @@ class VideoCreate(BaseModel):
     title: str = ""
     channel: str = ""
     duration_ms: int = 0
-    language_code: Literal["ru", "es"] = "ru"
+    language_code: Literal["auto", "ru", "en", "es"] = "ru"
 
 
 class VideoUpdate(BaseModel):
@@ -22,14 +22,21 @@ class VideoUpdate(BaseModel):
     lead_ms: int | None = None
     lag_ms: int | None = None
     embed_status: str | None = None
-    language_code: Literal["ru", "es"] | None = None
+    language_code: Literal["ru", "en", "es"] | None = None
 
 
 class CaptionImportRequest(BaseModel):
     content: str
-    format: Literal["auto", "srt", "vtt", "timestamped", "plain"] = "auto"
+    format: Literal["auto", "srt", "vtt", "youtube_transcript", "timestamped", "plain"] = "auto"
     track_lang: Literal["ru", "es", "zh", "en", "source"] = "source"
     replace_existing: bool = True
+    semantic_segment: bool = True
+
+
+class CaptionPreviewRequest(BaseModel):
+    content: str
+    format: Literal["auto", "srt", "vtt", "youtube_transcript", "timestamped", "plain"] = "auto"
+    language_code: Literal["ru", "en", "es"] = "ru"
 
 
 class SentenceUpdate(BaseModel):
@@ -76,12 +83,12 @@ class MorphAnalyzeRequest(BaseModel):
     word: str
     sentence: str = ""
     include_paradigm: bool = True
-    language_code: Literal["ru", "es"] = "ru"
+    language_code: Literal["ru", "en", "es"] = "ru"
 
 
 class TranslateRequest(BaseModel):
     text: str
-    source_lang: Literal["ru", "es"] = "ru"
+    source_lang: Literal["ru", "en", "es"] = "ru"
     translation_type: Literal["word", "phrase", "sentence", "deep_explain"] = "sentence"
     mode: Literal["natural", "literal", "word_order", "word_by_word", "context"] = "natural"
     context_before: str = ""
@@ -103,7 +110,7 @@ class BatchTranslateRequest(BaseModel):
 
 class CompareTranslateRequest(BaseModel):
     text: str
-    source_lang: Literal["ru", "es"] = "ru"
+    source_lang: Literal["ru", "en", "es"] = "ru"
     sentence_text: str = ""
     context_before: str = ""
     context_after: str = ""
@@ -146,13 +153,13 @@ class DictionarySourceCreate(BaseModel):
     url_template: str
     kind: Literal["external", "local"] = "external"
     enabled: bool = True
-    language_code: Literal["ru", "es"] = "ru"
+    language_code: Literal["ru", "en", "es"] = "ru"
 
 
 class CorpusItemCreate(BaseModel):
     item_type: Literal["word", "phrase", "expression", "sentence", "note"] = "word"
     text_ru: str
-    language_code: Literal["ru", "es"] = "ru"
+    language_code: Literal["ru", "en", "es"] = "ru"
     lemma_text: str = ""
     word_form_text: str = ""
     meaning_zh: str = ""
@@ -186,3 +193,17 @@ class BackupRestoreRequest(BaseModel):
     schema_version: int = 1
     exported_at: str | None = None
     tables: dict[str, list[dict[str, Any]]]
+
+
+class YouTubeSettingsUpdate(BaseModel):
+    youtube_proxy: str | None = None
+    auto_heal_enabled: bool | None = None
+
+
+class YouTubeProxyTestRequest(BaseModel):
+    youtube_proxy: str | None = None
+    probe_video_id: str = ""
+
+
+class BatchAlignWordsRequest(BaseModel):
+    video_ids: list[int] = Field(default_factory=list)

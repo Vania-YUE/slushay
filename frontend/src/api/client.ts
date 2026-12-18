@@ -1,6 +1,8 @@
 import type {
   AIProviderItem,
+  AsrCapabilitiesResponse,
   CaptionDiagnostics,
+  CaptionPreviewResponse,
   ColloquialExpressionItem,
   CompareTranslationItem,
   CorpusItem,
@@ -18,6 +20,9 @@ import type {
   VideoDifficultyResponse,
   VideoItem,
   VocabStats,
+  WordTimingHealerStatus,
+  YouTubeProxyTestResponse,
+  YouTubeSettingsResponse,
 } from '../types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -46,18 +51,19 @@ export const api = {
   listVideos: (languageCode?: LearningLanguage | 'all') =>
     request<VideoItem[]>(
       languageCode && languageCode !== 'all'
-        ? `/api/videos?language_code=${encodeURIComponent(languageCode)}`
-        : '/api/videos',
+        ? `/api/videos?study=true&language_code=${encodeURIComponent(languageCode)}`
+        : '/api/videos?study=true',
     ),
-  createVideo: (payload: { url: string; title?: string; channel?: string; language_code?: LearningLanguage }) =>
+  createVideo: (payload: { url: string; title?: string; channel?: string; language_code?: LearningLanguage | 'auto' }) =>
     request<VideoItem>('/api/videos', { method: 'POST', body: JSON.stringify(payload) }),
   seedSampleVideo: (languageCode: LearningLanguage = 'ru') =>
     request<VideoItem>(`/api/videos/seed-sample?language_code=${encodeURIComponent(languageCode)}`, { method: 'POST' }),
-  getVideo: (id: number) => request<{ video: VideoItem; sentences: SentenceItem[] }>(`/api/videos/${id}`),
-  getPipelineStatus: (id: number) =>
+  getVideo: (id: number, study = true) => request<{ video: VideoItem; sentences: SentenceItem[] }>(`/api/videos/${id}?study=${study}`),
+  getPipelineStatus: (id: number, study = true) =>
     request<{
       state: string;
       message: string;
+      language_code?: LearningLanguage;
       pipeline_stage: string;
       pipeline_progress: number;
       verification_level: string;
@@ -70,7 +76,8 @@ export const api = {
       diagnostics?: CaptionDiagnostics;
       sentence_count: number;
       translated_count: number;
-    }>(`/api/videos/${id}/captions/status`, { cache: 'no-store' }),
+      translations?: { id: number; text_zh: string; text_en: string }[];
+    }>(`/api/videos/${id}/captions/status?study=${study}`, { cache: 'no-store' }),
   cancelCaptions: (id: number) =>
     request<{ cancelled: boolean; state: string }>(`/api/videos/${id}/captions/cancel`, { method: 'POST' }),
   runPipelineAction: (
@@ -87,14 +94,88 @@ export const api = {
   deleteVideo: (id: number) => request<{ deleted: boolean }>(`/api/videos/${id}`, { method: 'DELETE' }),
 
   // Captions & sentences
+  previewCaptions: (
+    videoId: number,
+    payload: { content: string; format?: string; language_code?: LearningLanguage },
+  ) =>
+    request<CaptionPreviewResponse>(`/api/videos/${videoId}/captions/preview`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   importCaptions: (
     videoId: number,
-    payload: { content: string; format?: string; track_lang?: LearningLanguage | 'zh' | 'en' | 'source'; replace_existing?: boolean },
+    payload: {
+      content: string;
+      format?: string;
+      track_lang?: LearningLanguage | 'zh' | 'en' | 'source';
+      replace_existing?: boolean;
+      semantic_segment?: boolean;
+    },
   ) =>
-    request<{ format: string; track_lang: string; imported_cues: number; sentences?: number; aligned_sentences?: number }>(
-      `/api/videos/${videoId}/captions/import`,
-      { method: 'POST', body: JSON.stringify(payload) },
-    ),
+    request<{
+      format: string;
+      track_lang: string;
+      imported_cues: number;
+      sentences?: number;
+      aligned_sentences?: number;
+      has_timestamps?: boolean;
+      inferred_end_times?: boolean;
+    }>(`/api/videos/${videoId}/captions/import`, { method: 'POST', body: JSON.stringify(payload) }),
+  getAsrStatus: () => request<AsrCapabilitiesResponse>('/api/system/asr-status'),
+  getYouTubeSettings: () => request<YouTubeSettingsResponse>('/api/system/youtube-settings', { cache: 'no-store' }),
+  updateYouTubeSettings: (payload: { youtube_proxy?: string; auto_heal_enabled?: boolean }) =>
+    request<YouTubeSettingsResponse>('/api/system/youtube-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testYouTubeProxy: (payload?: { youtube_proxy?: string; probe_video_id?: string }) =>
+    request<YouTubeProxyTestResponse>('/api/system/youtube-proxy/test', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  batchAlignWords: (videoIds?: number[]) =>
+    request<{ queued: number; video_ids: number[]; healer: WordTimingHealerStatus }>('/api/videos/align-words/batch', {
+      method: 'POST',
+      body: JSON.stringify({ video_ids: videoIds || [] }),
+    }),
+  alignLocalAudio: async (videoId: number, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`/api/videos/${videoId}/captions/align-local-audio`, {
+      method: 'POST',
+      body: fd,
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const err = await res.json();
+        msg = err.detail || err.message || msg;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    return res.json() as Promise<{ state: string; pipeline_stage: string; job_id: string; device: string }>;
+  },
+  transcribeLocalAudio: async (videoId: number, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`/api/videos/${videoId}/captions/transcribe-local`, {
+      method: 'POST',
+      body: fd,
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const err = await res.json();
+        msg = err.detail || err.message || msg;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    return res.json() as Promise<{ state: string; pipeline_stage: string; job_id: string; device: string }>;
+  },
   updateSentence: (id: number, payload: Partial<SentenceItem>) =>
     request<SentenceItem>(`/api/sentences/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   restoreSentence: (id: number) => request<SentenceItem>(`/api/sentences/${id}/restore`, { method: 'POST' }),
@@ -177,13 +258,19 @@ export const api = {
   deleteDictionary: (id: number) => request<{ deleted: boolean }>(`/api/dictionaries/${id}`, { method: 'DELETE' }),
 
   // Corpus & stats
-  sentenceNotes: (language: LearningLanguage) =>
-    request<Array<Pick<SentenceItem, 'id' | 'video_id' | 'start_ms' | 'text_ru' | 'note'> & {video_title: string}>>(
-      `/api/corpus/notes?language_code=${language}`),
-  reviewQueue: (language: LearningLanguage) =>
-    request<CorpusItem[]>(`/api/corpus/review?language_code=${language}`),
+  sentenceNotes: (language: LearningLanguage | 'all') =>
+    request<
+      Array<
+        Pick<SentenceItem, 'id' | 'video_id' | 'start_ms' | 'text_ru' | 'note'> & {
+          video_title: string;
+          language_code?: LearningLanguage;
+        }
+      >
+    >(`/api/corpus/notes?language_code=${encodeURIComponent(language)}`),
+  reviewQueue: (language: LearningLanguage | 'all') =>
+    request<CorpusItem[]>(`/api/corpus/review?language_code=${encodeURIComponent(language)}`),
   rateItem: (id: number, language: LearningLanguage, rating: number) =>
-    request<{interval_days: number}>(`/api/corpus/review/${id}?language_code=${language}&rating=${rating}`, {method:'POST'}),
+    request<{interval_days: number}>(`/api/corpus/review/${id}?language_code=${encodeURIComponent(language)}&rating=${rating}`, {method:'POST'}),
   listCorpus: (params?: { item_type?: string; status?: string; q?: string; language_code?: LearningLanguage | 'all' }) => {
     const usp = new URLSearchParams();
     if (params?.item_type) usp.set('item_type', params.item_type);
@@ -203,7 +290,7 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ mastery_status, gloss_zh, gloss_en }),
     }),
-  searchCorpusAcrossVideos: (q: string, languageCode: LearningLanguage = 'ru') =>
+  searchCorpusAcrossVideos: (q: string, languageCode: LearningLanguage | 'all' = 'ru') =>
     request<{
       query: string;
       language_code: LearningLanguage;

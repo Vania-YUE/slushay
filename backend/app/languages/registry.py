@@ -3,6 +3,13 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
+from app.languages.english import (
+    analyze_en_word,
+    detect_en_expressions,
+    is_english_word,
+    normalize_en,
+    tokenize_en,
+)
 from app.languages.spanish import (
     analyze_es_word,
     detect_es_expressions,
@@ -114,8 +121,39 @@ SPANISH_ADAPTER = LanguageAdapter(
     ),
 )
 
+ENGLISH_ADAPTER = LanguageAdapter(
+    language_code="en",
+    display_name="英语",
+    native_name="English",
+    flag="🇬🇧",
+    capabilities=LanguageCapabilities(
+        supportsCases=False,
+        supportsStressAnnotation=False,
+        supportsVerbAspect=False,
+        supportsSubjunctive=False,
+        supportsRegionalVariants=True,
+        supportsVerbConjugation=True,
+    ),
+    tokenize=tokenize_en,
+    normalize=normalize_en,
+    is_target_word=is_english_word,
+    analyze_word=analyze_en_word,
+    detect_expressions=detect_en_expressions,
+    translation_rules=(
+        "Target source language is English (British & American spoken English, podcasts, interviews). "
+        "Preserve natural spoken idioms, contractions (don't, gonna, wanna), phrasal verbs, and British/American nuances. "
+        "Translate faithfully into natural, idiomatic Simplified Chinese."
+    ),
+    grammar_rules=(
+        "In context_note (in Simplified Chinese, concise), cover: exact contextual meaning, "
+        "phrasal verbs or fixed collocations, contractions/connected speech nuances, "
+        "UK vs US usage differences when relevant, and register/tone."
+    ),
+)
+
 _REGISTRY: dict[str, LanguageAdapter] = {
     "ru": RUSSIAN_ADAPTER,
+    "en": ENGLISH_ADAPTER,
     "es": SPANISH_ADAPTER,
 }
 

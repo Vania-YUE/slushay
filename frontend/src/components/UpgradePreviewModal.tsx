@@ -225,7 +225,7 @@ export const UpgradePreviewModal: React.FC<UpgradePreviewModalProps> = ({
           {!applyResult && (
             <button
               type="button"
-              disabled={loading || applying || !preview || !preview.integrity_ok}
+              aria-busy={applying} disabled={loading || applying || !preview || !preview.integrity_ok}
               onClick={() => onApply({ retranslate })}
               className="px-3.5 py-1.5 rounded text-white cursor-pointer disabled:opacity-50"
               style={{ backgroundColor: 'var(--accent)' }}

@@ -1,6 +1,7 @@
 import type { PauseReason } from '../types';
 
 export interface SyncCue {
+  follow_end_ms?: number;
   id: number;
   start_ms: number;
   end_ms: number;
@@ -62,7 +63,7 @@ export class SubtitleSyncEngine {
     this.cues = [...cues].sort((a, b) => a.start_ms - b.start_ms || a.end_ms - b.end_ms);
     this.byId = new Map(this.cues.map(cue => [cue.id, cue]));
     let maxEnd = -Infinity;
-    this.latestEnds = this.cues.map(cue => (maxEnd = Math.max(maxEnd, cue.end_ms)));
+    this.latestEnds = this.cues.map(cue => (maxEnd = Math.max(maxEnd, cue.follow_end_ms ?? cue.end_ms)));
     this.onUserSeek();
   }
 
@@ -154,7 +155,7 @@ export class SubtitleSyncEngine {
     // Walk backward across potential overlaps to find the most recently started matching cue
     for (let i = candidate; i >= 0; i--) {
       const start = this.cues[i].start_ms + offset;
-      const end = this.cues[i].end_ms + offset;
+      const end = (this.cues[i].follow_end_ms ?? this.cues[i].end_ms) + offset;
       if (start <= timeMs && timeMs < end) {
         return i;
       }
@@ -250,28 +251,66 @@ export function computeWordSeekMs(
   return Math.max(0, Math.round(wordStartMs + subtitleOffsetMs - wordLeadMs));
 }
 
+export interface SentenceBounds {
+  startMs: number;
+  endMs: number;
+}
+
 /**
  * Find the currently spoken non-punctuation token index inside an active sentence.
  * Expects timeMs already adjusted by -subtitleOffsetMs (matching raw token timestamps).
+ * - Never highlights a token before its start_ms (strict anti-rush).
+ * - When sentenceBounds is provided, returns -1 outside [startMs, endMs), preventing
+ *   cross-sentence early highlighting and clearing highlights during follow_end_ms intervals.
+ * - Across short inter-word micro-gaps (prevEnd <= rawTimeMs < nextStart), holds the previous
+ *   token only while rawTimeMs - prevEnd < 220ms and strictly before nextStart.
  */
-export function findActiveTokenIndex(tokens: TimedTokenLike[] | undefined, rawTimeMs: number): number {
-  if (!tokens || tokens.length === 0) return -1;
-  let lastStarted = -1;
+export function findActiveTokenIndex(
+  tokens: TimedTokenLike[] | undefined,
+  rawTimeMs: number,
+  sentenceBounds?: SentenceBounds,
+): number {
+  if (!tokens || tokens.length === 0 || !Number.isFinite(rawTimeMs)) return -1;
+  if (sentenceBounds) {
+    if (rawTimeMs < sentenceBounds.startMs || rawTimeMs >= sentenceBounds.endMs) {
+      return -1;
+    }
+  }
+
+  let lastStartedIdx = -1;
+  let lastStartedStart = -Infinity;
+  let lastStartedEnd = -Infinity;
+  let nextStartMs = Infinity;
+
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t.is_punctuation || t.start_ms === null || t.start_ms === undefined) continue;
-    const end = t.end_ms ?? t.start_ms + 250;
-    if (t.start_ms <= rawTimeMs && rawTimeMs < end) {
+    const start = t.start_ms;
+    const end = t.end_ms ?? start + 250;
+
+    if (start <= rawTimeMs && rawTimeMs < end) {
       return i;
     }
-    if (t.start_ms <= rawTimeMs) {
-      lastStarted = i;
+    if (start <= rawTimeMs) {
+      if (lastStartedIdx === -1 || start >= lastStartedStart) {
+        lastStartedIdx = i;
+        lastStartedStart = start;
+        lastStartedEnd = end;
+      }
+    } else if (start < nextStartMs) {
+      nextStartMs = start;
     }
   }
-  // If playback is inside a short micro-gap (< 280ms) right after a token, keep that token lit without flickering
-  if (lastStarted >= 0) {
-    const prevEnd = tokens[lastStarted].end_ms ?? (tokens[lastStarted].start_ms ?? 0) + 250;
-    if (rawTimeMs - prevEnd < 260) return lastStarted;
+
+  // Micro-gap hold: strictly after prevEnd, strictly before nextStart, and within < 220ms.
+  // Never highlights the upcoming token early.
+  if (
+    lastStartedIdx >= 0 &&
+    rawTimeMs >= lastStartedEnd &&
+    rawTimeMs < nextStartMs &&
+    rawTimeMs - lastStartedEnd < 220
+  ) {
+    return lastStartedIdx;
   }
   return -1;
 }

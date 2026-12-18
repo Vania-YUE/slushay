@@ -3,13 +3,14 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.db import ROOT_DIR, init_db
 from app.routers import backup, captions, corpus, nlp, translate, videos
+from app.schemas import YouTubeProxyTestRequest, YouTubeSettingsUpdate
 
 
 @asynccontextmanager
@@ -37,11 +38,21 @@ async def lifespan(_app: FastAPI):
             WHERE caption_state IN ('fetching', 'checking')
                OR pipeline_stage IN (
                    'parsing_video', 'fetching_captions', 'transcribing_audio',
-                   'verifying_captions', 'aligning_words', 'translating_zh', 'translating_en'
+                   'verifying_captions', 'aligning_words', 'translating_zh', 'translating_en',
+                   'FETCHING_METADATA', 'LISTING_TRACKS', 'SELECTING_TRACK',
+                   'FETCHING_CAPTION_BODY', 'PARSING_CAPTIONS', 'VALIDATING_CAPTIONS',
+                   'PROCESSING_SENTENCES', 'SAVING_CAPTIONS', 'TRANSCRIBING', 'TRANSLATING', 'ALIGNING'
                )
             """
         )
-    yield
+    from app.services.youtube import word_timing_healer
+    word_timing_healer.start()
+    try:
+        yield
+    finally:
+        word_timing_healer.stop()
+        from app.services.youtube_panel import close_guest
+        close_guest()
 
 
 app = FastAPI(
@@ -74,6 +85,50 @@ app.include_router(backup.router)
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "slushay"}
+
+
+@app.get("/api/system/asr-status")
+def asr_status():
+    from app.services.asr import get_asr_capabilities
+
+    return get_asr_capabilities()
+
+
+@app.get("/api/system/youtube-settings")
+def get_youtube_settings():
+    from app.services.youtube import get_youtube_proxy_settings, word_timing_healer
+
+    return {
+        **get_youtube_proxy_settings(),
+        "healer": word_timing_healer.get_status(),
+    }
+
+
+@app.put("/api/system/youtube-settings")
+def update_youtube_settings(payload: YouTubeSettingsUpdate):
+    from app.services.youtube import save_youtube_proxy_settings, word_timing_healer
+
+    try:
+        saved = save_youtube_proxy_settings(
+            youtube_proxy=payload.youtube_proxy,
+            auto_heal_enabled=payload.auto_heal_enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        **saved,
+        "healer": word_timing_healer.get_status(),
+    }
+
+
+@app.post("/api/system/youtube-proxy/test")
+def probe_youtube_proxy(payload: YouTubeProxyTestRequest):
+    from app.services.youtube import test_youtube_proxy
+
+    try:
+        return test_youtube_proxy(proxy_url=payload.youtube_proxy, probe_video_id=payload.probe_video_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # Serve built frontend SPA when available (single-port production/local mode)

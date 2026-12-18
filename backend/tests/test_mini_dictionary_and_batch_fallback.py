@@ -86,7 +86,7 @@ def test_batch_video_translation_falls_back_to_gtx_after_ai_429(temp_db: Path, m
 
     async def fake_gtx(texts: list[str], source_lang: str, target_lang: str, timeout: float = 15.0):
         prefix = "免费中:" if target_lang.startswith("zh") else "FreeEN:"
-        return [prefix + t for t in texts]
+        return [prefix + t.rsplit(" ", 1)[-1] for t in texts]
 
     monkeypatch.setattr(translation, "_call_openai_compatible", flaky_ai)
     monkeypatch.setattr(translation, "translate_free_gtx_batch", fake_gtx)
@@ -96,6 +96,7 @@ def test_batch_video_translation_falls_back_to_gtx_after_ai_429(temp_db: Path, m
     with get_conn() as conn:
         rows = conn.execute("SELECT text_zh, text_en FROM sentences WHERE video_id=? ORDER BY seq_index", (vid,)).fetchall()
     assert len(rows) == 6
+    assert [row["text_en"] for row in rows] == ["AI EN 1", "AI EN 2", "FreeEN:2.", "FreeEN:3.", "FreeEN:4.", "FreeEN:5."]
     assert all(r["text_zh"] and r["text_en"] for r in rows), [dict(r) for r in rows]
 
 
@@ -110,3 +111,39 @@ def test_mini_dictionary_paradigm_table_for_noun_and_verb():
     vpt = verb["paradigm_table"]
     labels = [r["label"] for r in vpt]
     assert "я" in labels and "мы" in labels and "过去时" in labels
+
+
+def test_russian_acronym_protection_and_openrussian_gloss(temp_db: Path):
+    from app.services.russian_nlp import lookup_openrussian_gloss
+
+    # ИИ must NEVER be mis-lemmatized as feminine proper noun "ия" or translated as "和"!
+    res = analyze_word("ИИ", "К 2030 году ИИ будет умнее всего человечества.")
+    assert res["primary"]["lemma"] == "ИИ"
+    assert "人工智能" in res["primary"]["gloss_zh"]
+    assert "artificial intelligence" in res["primary"]["gloss_en"]
+    assert res["is_ambiguous"] is False
+    assert res["paradigm_table"] == []
+
+    tr = asyncio.run(
+        translation.translate_text(
+            text="ИИ",
+            source_lang="ru",
+            translation_type="word",
+            sentence_text="К 2030 году ИИ будет умнее всего человечества.",
+            allow_web_fallback=True,
+        )
+    )
+    assert "人工智能" in tr["zh"]
+    assert "artificial intelligence" in tr["en"]
+    assert tr["zh"] != "和"
+
+    # OpenRussian 45k local gloss DB
+    en_gloss = lookup_openrussian_gloss("человечество", "NOUN")
+    assert "humanity" in en_gloss.lower() or "mankind" in en_gloss.lower()
+
+
+def test_translation_quality_validator_rejects_corrupted_outputs():
+    assert translation.is_valid_translation("Простите, что лишил вас сна.", "很抱歉打扰你了", "ru", "en") is False
+    assert translation.is_valid_translation("Это немного, но лучше, чем ничего.", "Это немного, но лучше, чем ничего.", "ru", "zh-CN") is False
+    assert translation.is_valid_translation("К 2030 году ИИ будет умнее всего человечества.", "到2030年，人工智能将比全人类更聪明。", "ru", "zh-CN") is True
+    assert translation.is_valid_translation("К 2030 году ИИ будет умнее всего человечества.", "By 2030, AI will be smarter than all of humanity.", "ru", "en") is True

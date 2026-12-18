@@ -27,9 +27,9 @@ def utc_now() -> str:
 def connect(db_path: Path | None = None) -> sqlite3.Connection:
     path = db_path or get_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA synchronous = NORMAL;")
     return conn
@@ -296,6 +296,24 @@ CREATE TABLE IF NOT EXISTS stress_overrides (
     UNIQUE(normalized_surface, lemma, context_hash)
 );
 CREATE INDEX IF NOT EXISTS idx_stress_overrides_norm ON stress_overrides(normalized_surface, lemma);
+
+CREATE TABLE IF NOT EXISTS caption_cache (
+    youtube_id TEXT NOT NULL,
+    language_code TEXT NOT NULL,
+    track_lang TEXT NOT NULL DEFAULT '',
+    is_generated INTEGER,
+    extractor_level TEXT NOT NULL DEFAULT '',
+    title TEXT DEFAULT '',
+    channel TEXT DEFAULT '',
+    duration_ms INTEGER DEFAULT 0,
+    raw_cues_json TEXT NOT NULL DEFAULT '[]',
+    words_json TEXT NOT NULL DEFAULT '[]',
+    aux_zh_json TEXT NOT NULL DEFAULT '[]',
+    aux_en_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (youtube_id, language_code)
+);
 """
 
 DEFAULT_DICTIONARIES = [
@@ -310,6 +328,12 @@ DEFAULT_DICTIONARIES = [
     ("SpanishDict", "https://www.spanishdict.com/translate/{word}", "external", 1, 3, "es"),
     ("Wikcionario", "https://es.wiktionary.org/wiki/{word}", "external", 1, 4, "es"),
     ("Reverso Context (ES)", "https://context.reverso.net/translation/spanish-english/{word}", "external", 1, 5, "es"),
+    ("Cambridge Dictionary", "https://dictionary.cambridge.org/dictionary/english-chinese-simplified/{word}", "external", 1, 1, "en"),
+    ("Oxford Learner's", "https://www.oxfordlearnersdictionaries.com/definition/english/{word}", "external", 1, 2, "en"),
+    ("Collins Dictionary", "https://www.collinsdictionary.com/dictionary/english/{word}", "external", 1, 3, "en"),
+    ("Longman (LDOCE)", "https://www.ldoceonline.com/dictionary/{word}", "external", 1, 4, "en"),
+    ("Merriam-Webster", "https://www.merriam-webster.com/dictionary/{word}", "external", 1, 5, "en"),
+    ("有道词典", "https://dict.youdao.com/result?word={word}&lang=en", "external", 1, 6, "en"),
 ]
 
 BACKUP_TABLES = [
@@ -342,6 +366,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: s
 
 def init_db(db_path: Path | None = None) -> None:
     with get_conn(db_path) as conn:
+        conn.execute("PRAGMA journal_mode = WAL;")
         conn.executescript(SCHEMA_SQL)
         for name in ('caption_state','caption_message','caption_job','pipeline_stage','verification_level','word_timing_source','caption_error_code','caption_started_at','caption_heartbeat_at'):
             _ensure_column(conn, "videos", name, "TEXT NOT NULL DEFAULT ''")

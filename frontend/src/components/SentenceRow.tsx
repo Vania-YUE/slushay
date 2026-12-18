@@ -139,18 +139,21 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
 
   const isBlindConcealed = displayMode === 'blind' && !isRevealed;
   const showSource = !isBlindConcealed;
+  const isEnglish = videoLang === 'en';
   const showZh =
     displayMode === 'blind'
       ? isRevealed
-      : displayMode === 'source_only'
+      : displayMode === 'source_only' || (isEnglish && displayMode === 'source_en')
         ? isRevealed
         : (displayMode === 'all' || displayMode === 'source_zh') && !isTranslationCollapsed;
   const showEn =
-    displayMode === 'blind'
-      ? isRevealed
-      : displayMode === 'source_only'
+    isEnglish
+      ? false
+      : displayMode === 'blind'
         ? isRevealed
-        : (displayMode === 'all' || displayMode === 'source_en') && !isTranslationCollapsed;
+        : displayMode === 'source_only'
+          ? isRevealed
+          : (displayMode === 'all' || displayMode === 'source_en') && !isTranslationCollapsed;
 
   const focusedToken =
     focusedTokenId !== null ? s.tokens?.find((t) => t.id === focusedTokenId && !t.is_punctuation) ?? null : null;
@@ -220,6 +223,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
             <Play size={10} />
             {formatMsPrecise(s.start_ms).replace(/\.000$/, '')}
           </button>
+          {isActive && <span className="cue-now">当前句</span>}
           {s.is_edited ? (
             <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>已编辑</span>
           ) : null}
@@ -278,8 +282,14 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
             onClick={() => onCopySentence(s, videoLang === 'ru' && copyWithStress)}
             className="p-1 rounded cursor-pointer hover:bg-[var(--bg-subtle)]"
             style={{ color: 'var(--text-muted)' }}
-            title={videoLang === 'ru' && copyWithStress ? '复制带重音原文' : '复制纯原文（不含重音符号）'}
-            aria-label={videoLang === 'ru' && copyWithStress ? '复制带重音原文' : '复制纯原文'}
+            title={
+              videoLang === 'ru'
+                ? copyWithStress
+                  ? '复制带重音原文'
+                  : '复制纯原文（不含重音符号）'
+                : '复制原句'
+            }
+            aria-label={videoLang === 'ru' && copyWithStress ? '复制带重音原文' : '复制原句'}
           >
             <Copy size={13} />
           </button>
@@ -313,13 +323,15 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
             className="w-full px-2 py-1 rounded border"
             style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
           />
-          <input
-            value={editDraft.text_en}
-            onChange={(e) => onChangeEditDraft((d) => ({ ...d, text_en: e.target.value }))}
-            placeholder="英文翻译"
-            className="w-full px-2 py-1 rounded border"
-            style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-          />
+          {!isEnglish && (
+            <input
+              value={editDraft.text_en}
+              onChange={(e) => onChangeEditDraft((d) => ({ ...d, text_en: e.target.value }))}
+              placeholder="英文翻译"
+              className="w-full px-2 py-1 rounded border"
+              style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+            />
+          )}
           <div className="flex items-center gap-2 flex-wrap">
             <label className="flex items-center gap-1">
               起(ms):
@@ -430,6 +442,15 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
                       {needSpace ? ' ' : ''}
                       <span
                         data-token-id={tok.id}
+                        role="button"
+                        tabIndex={isActive ? 0 : -1}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onClickWord(tok, s);
+                          }
+                        }}
                         data-timing-source={tok.timing_source || 'estimated'}
                         data-start-ms={tok.start_ms ?? s.start_ms}
                         data-stress-confidence={(tok.stress_confidence || 'unknown').toLowerCase()}
@@ -478,13 +499,13 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
               className="study-blind-mask"
             >
               <Eye size={14} />
-              盲听隐藏中 · 点击显示本句原文与译文（左侧音视频仍可正常播放）
+              显示本句原文与译文
             </button>
           )}
 
           {showZh && s.text_zh && (
             <div
-              className="study-zh mt-1 leading-relaxed"
+              lang="zh-CN" className="study-zh mt-1 leading-relaxed"
               style={{ fontSize: `${Math.max(14, ruFontSize - 5)}px`, color: 'var(--text-secondary)' }}
             >
               {s.text_zh}
@@ -493,7 +514,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
 
           {showEn && s.text_en && (
             <div
-              className="study-en mt-0.5 leading-relaxed"
+              lang="en" className="study-en mt-0.5 leading-relaxed"
               style={{ fontSize: `${Math.max(13, ruFontSize - 6)}px`, color: 'var(--text-muted)' }}
             >
               {s.text_en}
@@ -551,7 +572,11 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
                 <HeartHandshake size={12} />
                 收藏
               </button>
-              <button type="button" onClick={() => onOpenWordInspector(focusedToken, s)} title="查看词形/语法/词典">
+              <button
+                type="button"
+                onClick={() => onOpenWordInspector(focusedToken, s)}
+                title={isEnglish ? '查看释义与英语词典' : '查看词形/语法/词典'}
+              >
                 <BookOpen size={12} />
                 释义
               </button>

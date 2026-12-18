@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { maxClockExtrapolationMs, PlaybackClockAnchor } from '../playerAdapter';
 import {
   computeWordSeekMs,
   findActiveTokenIndex,
@@ -197,5 +198,107 @@ describe('Word-level intensive listening sync', () => {
     expect(findActiveTokenIndex(tokens, 12960)).toBe(2);
     expect(findActiveTokenIndex(tokens, 13479)).toBe(2);
     expect(findActiveTokenIndex(tokens, 13900)).toBe(-1);
+  });
+});
+
+it('follows the main Russian row through the translation but repeats only the source', () => {
+  const engine = new SubtitleSyncEngine();
+  engine.setCues([
+    { id: 1, start_ms: 0, end_ms: 1272, follow_end_ms: 2545 },
+    { id: 3, start_ms: 2545, end_ms: 5090, follow_end_ms: 7000 },
+  ]);
+  expect(engine.tick(1800, false).activeCueId).toBe(1);
+  expect(engine.tick(2545, false).activeCueId).toBe(3);
+  engine.updateConfig({ singleLoop: true });
+  engine.tick(100, true, 1000);
+  expect(engine.tick(1272, true, 2172)).toMatchObject({ command: 'seek', seekToMs: 0 });
+});
+
+describe('findActiveTokenIndex anti-rush and sentenceBounds', () => {
+  const tokens = [
+    { is_punctuation: 0, start_ms: 1000, end_ms: 1300 },
+    { is_punctuation: 0, start_ms: 1400, end_ms: 1700 },
+    { is_punctuation: 0, start_ms: 2100, end_ms: 2450 },
+    { is_punctuation: 1, start_ms: null, end_ms: null },
+  ];
+  const bounds = { startMs: 950, endMs: 2500 };
+
+  it('never highlights a word before its start_ms', () => {
+    expect(findActiveTokenIndex(tokens, 950, bounds)).toBe(-1);
+    expect(findActiveTokenIndex(tokens, 999, bounds)).toBe(-1);
+    expect(findActiveTokenIndex(tokens, 1000, bounds)).toBe(0);
+    // In long pause between token 1 (end 1700) and token 2 (start 2100):
+    // after 220ms hold expires (1920ms), stays -1 and never rushes token 2 early
+    expect(findActiveTokenIndex(tokens, 1919, bounds)).toBe(1);
+    expect(findActiveTokenIndex(tokens, 1920, bounds)).toBe(-1);
+    expect(findActiveTokenIndex(tokens, 2099, bounds)).toBe(-1);
+    expect(findActiveTokenIndex(tokens, 2100, bounds)).toBe(2);
+  });
+
+  it('holds previous token across short micro-gaps (< 220ms) without rushing next token', () => {
+    // 100ms micro-gap between token 0 (end 1300) and token 1 (start 1400)
+    expect(findActiveTokenIndex(tokens, 1300, bounds)).toBe(0);
+    expect(findActiveTokenIndex(tokens, 1399, bounds)).toBe(0);
+    expect(findActiveTokenIndex(tokens, 1400, bounds)).toBe(1);
+  });
+
+  it('returns -1 outside sentenceBounds, clearing highlight during follow_end_ms window', () => {
+    expect(findActiveTokenIndex(tokens, 949, bounds)).toBe(-1);
+    // Still inside sentenceBounds right after last word (2450..2499) -> holds last word (< 220ms)
+    expect(findActiveTokenIndex(tokens, 2480, bounds)).toBe(2);
+    // Entering follow_end_ms translation interval at sentenceBounds.endMs (2500) -> immediately clears to -1
+    expect(findActiveTokenIndex(tokens, 2500, bounds)).toBe(-1);
+    expect(findActiveTokenIndex(tokens, 2550, bounds)).toBe(-1);
+  });
+});
+
+describe('PlaybackClockAnchor high-precision interpolation', () => {
+  it('smoothly extrapolates at 0.75x / 1.0x / 1.25x / 1.5x and strictly clamps against silent stall', () => {
+    const cases = [
+      { rate: 0.75, elapsedMs: 100, expectedDelta: 75, maxClamp: 210 },
+      { rate: 1.0, elapsedMs: 100, expectedDelta: 100, maxClamp: 280 },
+      { rate: 1.25, elapsedMs: 100, expectedDelta: 125, maxClamp: 350 },
+      { rate: 1.5, elapsedMs: 100, expectedDelta: 150, maxClamp: 360 },
+    ];
+
+    for (const c of cases) {
+      expect(maxClockExtrapolationMs(c.rate)).toBe(c.maxClamp);
+      const clock = new PlaybackClockAnchor();
+      clock.reset(10000, c.rate, true, 1000);
+
+      // Smooth extrapolation while iframe rawMs is unchanged
+      expect(clock.sample(10000, c.rate, 1000 + c.elapsedMs)).toBe(10000 + c.expectedDelta);
+
+      // Silent buffering stall for 3000ms must clamp strictly to maxClamp
+      expect(clock.sample(10000, c.rate, 4000)).toBe(10000 + c.maxClamp);
+    }
+  });
+
+  it('resets anchor immediately on 1ms raw tick change, seek, buffering/pause, and rate change with zero drift', () => {
+    const clock = new PlaybackClockAnchor();
+    clock.reset(5000, 1.0, true, 100);
+
+    // Extrapolate 120ms while rawMs is flat
+    expect(clock.sample(5000, 1.0, 220)).toBe(5120);
+
+    // Even a 1ms rawMs change resets anchor immediately (zero cumulative drift)
+    expect(clock.sample(5001, 1.0, 236)).toBe(5001);
+    expect(clock.sample(5001, 1.0, 286)).toBe(5051);
+
+    // Rate switch to 1.5x resets anchor immediately to real rawMs
+    expect(clock.sample(5001, 1.5, 300)).toBe(5001);
+    expect(clock.sample(5001, 1.5, 340)).toBe(5061);
+
+    // Seek jump resets anchor immediately
+    clock.reset(18000, 1.5, true, 400);
+    expect(clock.sample(18000, 1.5, 420)).toBe(18030);
+
+    // Buffering / paused stops extrapolation immediately
+    clock.reset(18030, 1.5, false, 500);
+    expect(clock.sample(18030, 1.5, 1500)).toBe(18030);
+
+    // Resume playing starts fresh from anchor with zero drift
+    clock.reset(18030, 1.25, true, 1600);
+    expect(clock.sample(18030, 1.25, 1680)).toBe(18130);
   });
 });

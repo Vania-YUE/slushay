@@ -17,6 +17,8 @@ from app.services.captions import (
     deduplicate_rolling_cues,
     fill_estimated_token_timings,
     parse_json3_payload,
+    parse_srv3_payload,
+    parse_vtt_with_words,
     segment_words_into_sentences,
 )
 from app.services.translation import translate_free_gtx_batch
@@ -167,11 +169,16 @@ def test_free_batch_translation_alignment_guard(monkeypatch: pytest.MonkeyPatch)
         # Simulate batch newline collapse mismatch on multi-line payload -> force per-line fallback!
         if "\n" in q:
             return FakeResp(200, "合并成了一行")
-        return FakeResp(200, f"TR({q})")
+        return FakeResp(200, {"Привет": "你好", "Пока": "再见"}[q])
+
+    async def unavailable(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr("app.services.translation.translate_free_yandex_batch", unavailable)
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
     out = asyncio.run(translate_free_gtx_batch(["Привет", "Пока"], "ru", "zh-CN"))
-    assert out == ["TR(Привет)", "TR(Пока)"]
+    assert out == ["你好", "再见"]
     assert len(calls) == 3  # 1 failed aligned batch + 2 safe individual calls
 
 
@@ -189,3 +196,136 @@ def test_api_token_timings_and_pipeline_status_endpoints(tmp_path: Path, monkeyp
         st = client.get(f"/api/videos/{v['id']}/captions/status")
         assert st.status_code == 200
         assert st.json()["sentence_count"] == len(detail["sentences"])
+
+
+def test_parse_vtt_inline_word_timestamps_and_srv3_native_offsets():
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:03.200\n"
+        "Привет<00:00:01.450><c> друзья</c><00:00:02.100><c> сегодня</c>\n\n"
+        "00:00:03.200 --> 00:00:05.000\n"
+        "Привет друзья сегодня\n"
+        "мы<00:00:03.600><c> учим</c><00:00:04.250><c> русский</c>\n"
+    )
+    cues, words = parse_vtt_with_words(vtt)
+    assert len(cues) == 2
+    assert [w.text for w in words] == ["Привет", "друзья", "сегодня", "мы", "учим", "русский"]
+    assert [w.start_ms for w in words] == [1000, 1450, 2100, 3200, 3600, 4250]
+    assert all(w.timing_source == "caption" for w in words)
+    assert all(w.start_ms < w.end_ms for w in words)
+    assert words[0].end_ms <= 1450 and words[2].end_ms <= 3200
+
+    srv3 = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<timedtext format="3"><body>'
+        '<p t="2000" d="2800">'
+        '<s t="0">Доброе</s><s t="550"> утро</s><s t="1200"> Москва</s>'
+        '</p></body></timedtext>'
+    )
+    s_cues, s_words = parse_srv3_payload(srv3)
+    assert len(s_cues) == 1
+    assert [w.text for w in s_words] == ["Доброе", "утро", "Москва"]
+    assert [w.start_ms for w in s_words] == [2000, 2550, 3200]
+    assert all(w.timing_source == "caption" for w in s_words)
+    assert s_words[0].end_ms <= 2550 and s_words[1].end_ms <= 3200
+
+
+def test_anti_rush_estimated_timings_sub_cues_pauses_and_partial_anchors():
+    # 1) Merged sentence with 3 raw sub-cues: slow 4s opening must NOT rush into cue 2 at 1.5s!
+    toks = [
+        {"id": 1, "surface": "Привет", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 2, "surface": ",", "is_punctuation": 1, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 3, "surface": "друзья", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 4, "surface": ".", "is_punctuation": 1, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 5, "surface": "Сегодня", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 6, "surface": "мы", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 7, "surface": "говорим", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 8, "surface": "о", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 9, "surface": "книгах", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 10, "surface": "и", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 11, "surface": "деталях", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+    ]
+    sub_cues = [
+        {"start_ms": 0, "end_ms": 4000, "raw_text": "Привет, друзья."},
+        {"start_ms": 4000, "end_ms": 7000, "raw_text": "Сегодня мы говорим о книгах"},
+        {"start_ms": 7000, "end_ms": 10000, "raw_text": "и деталях"},
+    ]
+    filled = fill_estimated_token_timings(0, 10000, toks, sub_cues=sub_cues)
+    non_punct = [t for t in filled if not t["is_punctuation"]]
+    # 'Сегодня' starts at sub-cue 2 boundary (>= 4000ms), never rushing at 1500ms!
+    assert non_punct[2]["surface"] == "Сегодня"
+    assert non_punct[2]["start_ms"] >= 4000
+    # Comma creates real pause gap between 'Привет' and 'друзья'
+    assert non_punct[1]["start_ms"] - non_punct[0]["end_ms"] >= 200
+    # 'и' starts at sub-cue 3 boundary (>= 7000ms) and ends strictly at 10000ms
+    assert non_punct[7]["surface"] == "и" and non_punct[7]["start_ms"] >= 7000
+    assert non_punct[-1]["end_ms"] == 10000
+    assert all(0 <= t["start_ms"] < t["end_ms"] <= 10000 for t in non_punct)
+    assert all(non_punct[i]["end_ms"] <= non_punct[i + 1]["start_ms"] for i in range(len(non_punct) - 1))
+
+    # 2) Partial anchors preserved strictly and missing gaps filled inside neighbor bounds
+    partial = [
+        {"id": 1, "surface": "Я", "is_punctuation": 0, "start_ms": 1000, "end_ms": 1200, "timing_source": "caption"},
+        {"id": 2, "surface": "учу", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""},
+        {"id": 3, "surface": "русский", "is_punctuation": 0, "start_ms": 2200, "end_ms": 2800, "timing_source": "caption"},
+    ]
+    out_p = fill_estimated_token_timings(1000, 3000, partial)
+    assert out_p[0]["start_ms"] == 1000 and out_p[0]["timing_source"] == "caption"
+    assert out_p[1]["timing_source"] == "estimated" and 1200 <= out_p[1]["start_ms"] < out_p[1]["end_ms"] <= 2200
+    assert out_p[2]["start_ms"] == 2200 and out_p[2]["timing_source"] == "caption"
+
+    # 3) Dense short sentence NEVER overflows sentence end_ms
+    dense = [{"id": i, "surface": f"слово{i}", "is_punctuation": 0, "start_ms": None, "end_ms": None, "timing_source": ""} for i in range(10)]
+    out_d = fill_estimated_token_timings(5000, 5400, dense)
+    assert out_d[0]["start_ms"] == 5000 and out_d[-1]["end_ms"] == 5400
+    assert all(5000 <= t["start_ms"] < t["end_ms"] <= 5400 for t in out_d)
+
+
+def test_segmenter_uses_syllable_and_pause_weights_and_align_words_refines_bounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.db import get_conn, utc_now
+    from app.services import youtube as yt
+    from app.services.segmenter import SemanticSentenceSegmenter
+
+    # 1) Multi-sentence cue with no word timings must account for syllables & terminal pause, not equal word count
+    cue = ParsedCue(0, 8000, 16000, "Достопримечательности Москвы? Да, я тут.")
+    segs = SemanticSentenceSegmenter("ru").segment([cue], strict_words=False)
+    assert len(segs) == 2
+    # Equal word count would split at 8000 + 8000*(2/5) = 11200ms; syllable+pause weights give > 11800ms before 'Да'
+    assert segs[1].start_ms >= 11800
+    assert segs[0].end_ms <= segs[1].start_ms
+
+    # 2) Background align_words action must persist refined millisecond sentence bounds onto unedited sentences
+    db_file = tmp_path / "align_bounds.db"
+    monkeypatch.setenv("SLUSHAY_DB_PATH", str(db_file))
+    init_db(db_file)
+    now = utc_now()
+    with get_conn() as conn:
+        vid = conn.execute(
+            "INSERT INTO videos(youtube_id,url,title,language_code,caption_state,caption_job,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            ("align123456", "https://youtu.be/align123456", "Align Test", "ru", "ready", "job1", now, now),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO sentences(video_id,seq_index,start_ms,end_ms,text_ru,original_text_ru,original_start_ms,original_end_ms,is_edited) VALUES (?,?,?,?,?,?,?,?,0)",
+            (vid, 0, 8000, 9300, "Чем это отличается?", "Чем это отличается?", 8000, 9300),
+        )
+        conn.execute(
+            "INSERT INTO sentences(video_id,seq_index,start_ms,end_ms,text_ru,original_text_ru,original_start_ms,original_end_ms,is_edited) VALUES (?,?,?,?,?,?,?,?,0)",
+            (vid, 1, 9300, 13000, "Что раньше было.", "Что раньше было.", 9300, 13000),
+        )
+        video_row = dict(conn.execute("SELECT * FROM videos WHERE id=?", (vid,)).fetchone())
+
+    fake_words = [
+        TimedWord("Чем", 8500, 8800, "caption", 0.95),
+        TimedWord("это", 8840, 8960, "caption", 0.95),
+        TimedWord("отличается?", 8960, 9600, "caption", 0.95),
+        TimedWord("Что", 10520, 10720, "caption", 0.95),
+        TimedWord("раньше", 10720, 11310, "caption", 0.95),
+        TimedWord("было.", 11400, 11850, "caption", 0.95),
+    ]
+    monkeypatch.setattr(yt, "retrieve_asr_word_stream", lambda *_: fake_words)
+    yt.process(video_row, "job1", action="align_words", force=True)
+
+    with get_conn() as conn:
+        rows = conn.execute("SELECT start_ms, end_ms, timing_source FROM sentences WHERE video_id=? ORDER BY seq_index", (vid,)).fetchall()
+    assert rows[0]["start_ms"] == 8500 and rows[0]["end_ms"] == 9600 and rows[0]["timing_source"] == "caption"
+    assert rows[1]["start_ms"] == 10520 and rows[1]["end_ms"] == 11850 and rows[1]["timing_source"] == "caption"

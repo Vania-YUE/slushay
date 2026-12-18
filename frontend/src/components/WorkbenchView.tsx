@@ -1,11 +1,12 @@
+import { ModeButtons, Skeleton, Toast } from './Studio';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './workbench.css';
 import { LocalMediaAdapter } from '../media/localMediaAdapter';
 import {
   StickyNote, RotateCw, SlidersHorizontal, X, MonitorPlay, BookOpenText, ArrowLeft,
   BookMarked,
-  ChevronLeft,
-  ChevronRight,
+  SkipBack,
+  SkipForward,
   ExternalLink,
   EyeOff,
   FileUp,
@@ -56,7 +57,7 @@ import type {
   VideoItem,
 } from '../types';
 import { formatMs, formatMsPrecise } from '../utils/time';
-import { SubtitleImportModal } from './SubtitleImportModal';
+import { SubtitleImportModal, type ImportModalTab } from './SubtitleImportModal';
 import { UpgradePreviewModal } from './UpgradePreviewModal';
 import { VideoInsightsModal } from './VideoInsightsModal';
 import { WordInspector } from './WordPopover';
@@ -76,6 +77,99 @@ interface WorkbenchViewProps {
 }
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+const LANG_META: Record<LearningLanguage, { zhName: string; short: string; readingHeading: string }> = {
+  ru: { zhName: '俄语', short: '俄', readingHeading: 'Текст' },
+  en: { zhName: '英语', short: '英', readingHeading: 'Transcript' },
+  es: { zhName: '西班牙语', short: '西', readingHeading: 'Texto' },
+};
+
+const ACTIVE_STAGE_SET = new Set([
+  'parsing_video',
+  'fetching_captions',
+  'transcribing_audio',
+  'verifying_captions',
+  'aligning_words',
+  'translating_zh',
+  'translating_en',
+  'FETCHING_METADATA',
+  'LISTING_TRACKS',
+  'SELECTING_TRACK',
+  'FETCHING_TRACKS',
+  'FETCHING_CAPTION_BODY',
+  'DOWNLOADING_CAPTIONS',
+  'PARSING',
+  'PARSING_CAPTIONS',
+  'VERIFYING',
+  'VALIDATING_CAPTIONS',
+  'SEGMENTING',
+  'PROCESSING_SENTENCES',
+  'SAVING',
+  'SAVING_CAPTIONS',
+  'TRANSCRIBING',
+  'ALIGNING',
+  'TRANSLATING',
+]);
+
+const TRANSLATING_STAGE_SET = new Set(['TRANSLATING', 'translating_zh', 'translating_en']);
+const ENHANCING_STAGE_SET = new Set(['TRANSLATING', 'ALIGNING', 'translating_zh', 'translating_en', 'aligning_words']);
+
+type TranslationStats = {
+  total: number;
+  zh: number;
+  en: number;
+  both: number;
+  missingAny: number;
+};
+
+type GraceMode = null | 'handoff' | 'confirm';
+type GraceReason = 'fetch' | 'import' | 'repair' | 'repair_force' | 'refetch' | 'initial' | 'confirm';
+
+function computeTranslationStats(rows: SentenceItem[], lang: LearningLanguage = 'ru'): TranslationStats {
+  const total = rows.length;
+  let zh = 0;
+  let en = 0;
+  let both = 0;
+  const zhOnly = lang === 'en';
+  for (const s of rows) {
+    const hasZh = Boolean(s.text_zh && s.text_zh.trim());
+    const hasEn = Boolean(s.text_en && s.text_en.trim());
+    if (hasZh) zh += 1;
+    if (hasEn) en += 1;
+    if (zhOnly ? hasZh : hasZh && hasEn) both += 1;
+  }
+  return { total, zh, en, both, missingAny: total - both };
+}
+
+function isWorkingState(state?: string | null, stage?: string | null): boolean {
+  const st = state || '';
+  const sg = stage || '';
+  return (
+    st === 'fetching' ||
+    st === 'checking' ||
+    (st !== 'ready' && st !== 'failed' && st !== 'cancelled' && ACTIVE_STAGE_SET.has(sg))
+  );
+}
+
+function isEnhancingState(state?: string | null, stage?: string | null): boolean {
+  return state === 'ready' && ENHANCING_STAGE_SET.has(stage || '');
+}
+
+function buildStatusSignature(
+  stage?: string | null,
+  progress?: number | null,
+  message?: string | null,
+  heartbeatAt?: string | null,
+): string {
+  return `${stage || ''}|${progress ?? ''}|${message || ''}|${heartbeatAt || ''}`;
+}
+
+function formatOffsetSec(ms: number): string {
+  if (ms === 0) return '+0.0s';
+  const sec = ms / 1000;
+  const formatted = Math.abs(ms) % 100 === 0 ? sec.toFixed(1) : sec.toFixed(2);
+  return ms > 0 ? `+${formatted}s` : `${formatted}s`;
+}
 
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   videoId,
@@ -107,8 +201,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [localFile, setLocalFile] = useState<File | null>(null);
   const [rates, setRates] = useState(RATES);
   const [attempt, setAttempt] = useState(0);
+  const [rawLines, setRawLines] = useState(false);
+  const rawLinesRef = useRef(false);
   const [readingOptions, setReadingOptions] = useState(false);
   const [drillOptions, setDrillOptions] = useState(false);
+  const [success, setSuccess] = useState<{text:string} | null>(null);
   const [notice, setNotice] = useState('');
   const [noteId, setNoteId] = useState<number | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
@@ -133,6 +230,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [muted, setMuted] = useState<boolean>(false);
   const [ytReportsMuted, setYtReportsMuted] = useState<boolean>(false);
   const [activeSentenceId, setActiveSentenceId] = useState<number | null>(null);
+  const [activeTokenIdx, setActiveTokenIdx] = useState<number>(-1);
 
   // Listening controls
   const [singleLoop, setSingleLoop] = useState(false);
@@ -145,6 +243,31 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [abStartMs, setAbStartMs] = useState<number | null>(null);
   const [abEndMs, setAbEndMs] = useState<number | null>(null);
 
+  // High-frequency sync refs (avoid 60fps whole-page re-renders and stale closures)
+  const sentencesById = useMemo(() => new Map(sentences.map((s) => [s.id, s])), [sentences]);
+  const sentencesByIdRef = useRef<Map<number, SentenceItem>>(sentencesById);
+  sentencesByIdRef.current = sentencesById;
+  const playerStateRef = useRef<PlayerState>(playerState);
+  playerStateRef.current = playerState;
+  const activeSentenceIdRef = useRef<number | null>(activeSentenceId);
+  activeSentenceIdRef.current = activeSentenceId;
+  const activeTokenIdxRef = useRef<number>(activeTokenIdx);
+  activeTokenIdxRef.current = activeTokenIdx;
+  const subtitleOffsetMsRef = useRef<number>(subtitleOffsetMs);
+  subtitleOffsetMsRef.current = subtitleOffsetMs;
+  const liveTimeMsRef = useRef<number>(0);
+  const lastUiTimeUpdateRef = useRef<number>(0);
+  const durationMsRef = useRef<number>(durationMs);
+  durationMsRef.current = durationMs;
+  const playbackRateRef = useRef<number>(playbackRate);
+  playbackRateRef.current = playbackRate;
+  const volumeRef = useRef<number>(volume);
+  volumeRef.current = volume;
+  const mutedRef = useRef<boolean>(muted);
+  mutedRef.current = muted;
+  const ytReportsMutedRef = useRef<boolean>(ytReportsMuted);
+  ytReportsMutedRef.current = ytReportsMuted;
+
   // Right pane display settings (5 trilingual/blind modes persisted in localStorage)
   const [searchText, setSearchText] = useState('');
   const [displayMode, setDisplayMode] = useState<DisplayMode>(() => {
@@ -154,6 +277,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
     return 'all';
   });
+  const previousMode = useRef<DisplayMode>(displayMode === 'blind' ? 'source_only' : displayMode);
+  useEffect(() => {
+    if (displayMode !== 'blind') previousMode.current = displayMode;
+  }, [displayMode]);
   const [revealedSentences, setRevealedSentences] = useState<Set<number>>(() => new Set());
   const [collapsedTransIds, setCollapsedTransIds] = useState<Set<number>>(() => new Set());
   const [wordLeadMs, setWordLeadMs] = useState<number>(() => {
@@ -166,7 +293,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   });
   const [showAmbiguousHint, setShowAmbiguousHint] = useState(() => localStorage.getItem('slushay_stress_hint') === '1');
   const [copyWithStress, setCopyWithStress] = useState(() => localStorage.getItem('slushay_copy_stress') === '1');
-  const [autoFollow, setAutoFollow] = useState(true);
+  const [autoFollow, setAutoFollow] = useState(() => localStorage.getItem('slushay_follow') !== 'off');
+  useEffect(() => { localStorage.setItem('slushay_follow', autoFollow ? 'on' : 'off'); }, [autoFollow]);
   const [userScrolledAway, setUserScrolledAway] = useState(false);
   const [ruFontSize, setRuFontSize] = useState(() => Number(localStorage.getItem("slushay_font")) || 21);
   const [showMasteryColors, setShowMasteryColors] = useState(() => localStorage.getItem('slushay_word_color') === '1');
@@ -183,6 +311,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   // Modals & batch translate & pipeline repair menu
   const [showImport, setShowImport] = useState(false);
+  const [importTab, setImportTab] = useState<ImportModalTab>('file');
+  const openImportModal = useCallback((tab: ImportModalTab = 'file') => {
+    setImportTab(tab);
+    setShowImport(true);
+  }, []);
   const [showInsights, setShowInsights] = useState(false);
   const [showRepairMenu, setShowRepairMenu] = useState(false);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
@@ -218,6 +351,55 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     token: TokenOccurrence;
   } | null>(null);
   const autoRepairedVideoRef = useRef<number>(0);
+  const [graceMode, setGraceMode] = useState<GraceMode>(null);
+  const graceRef = useRef<{
+    mode: GraceMode;
+    deadline: number;
+    enteredAt: number;
+    reason: GraceReason;
+    initialHeartbeat: string;
+  }>({
+    mode: null,
+    deadline: 0,
+    enteredAt: 0,
+    reason: 'fetch',
+    initialHeartbeat: '',
+  });
+  const translationStatsRef = useRef<TranslationStats>({ total: 0, zh: 0, en: 0, both: 0, missingAny: 0 });
+  const latestVideoRef = useRef<VideoItem | null>(null);
+  const lastFullLoadAtRef = useRef(0);
+  const lastLoadedStatusSigRef = useRef('');
+  const lastCueTimelineSigRef = useRef('');
+  const lastSeenTranslatedRef = useRef(-1);
+  const prevPhaseRef = useRef<'idle' | 'working' | 'enhancing'>('idle');
+
+  const armGrace = useCallback(
+    (mode: Exclude<GraceMode, null>, windowMs: number, reason: GraceReason, initialHeartbeat = '') => {
+      const now = Date.now();
+      graceRef.current = {
+        mode,
+        deadline: now + windowMs,
+        enteredAt: now,
+        reason,
+        initialHeartbeat,
+      };
+      setGraceMode(mode);
+    },
+    [],
+  );
+
+  const clearGrace = useCallback(() => {
+    if (graceRef.current.mode !== null) {
+      graceRef.current = {
+        mode: null,
+        deadline: 0,
+        enteredAt: 0,
+        reason: 'fetch',
+        initialHeartbeat: '',
+      };
+    }
+    setGraceMode(null);
+  }, []);
 
   // Inline sentence editor
   const [editingSentenceId, setEditingSentenceId] = useState<number | null>(null);
@@ -263,39 +445,144 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
   }, []);
 
+  const commitActiveHighlight = useCallback((cueId: number | null, tMs: number, offsetMs: number) => {
+    if (activeSentenceIdRef.current !== cueId) {
+      activeSentenceIdRef.current = cueId;
+      setActiveSentenceId(cueId);
+    }
+    let nextTokIdx = -1;
+    if (cueId !== null) {
+      const s = sentencesByIdRef.current.get(cueId);
+      if (s) {
+        nextTokIdx = findActiveTokenIndex(s.tokens, tMs - offsetMs, {
+          startMs: s.start_ms,
+          endMs: s.end_ms,
+        });
+      }
+    }
+    if (activeTokenIdxRef.current !== nextTokIdx) {
+      activeTokenIdxRef.current = nextTokIdx;
+      setActiveTokenIdx(nextTokIdx);
+    }
+  }, []);
+
   const loadData = useCallback(async (silent = false) => {
     const seq = ++dataSeq.current;
     if (!silent) setLoading(true);
     setError('');
     try {
-      const data = await api.getVideo(videoId);
+      const data = await api.getVideo(videoId, !rawLinesRef.current);
       if (seq !== dataSeq.current) return;
+      const resolvedLang: LearningLanguage = data.video.language_code || activeLanguage;
+      const stats = computeTranslationStats(data.sentences, resolvedLang);
+      translationStatsRef.current = stats;
+      latestVideoRef.current = data.video;
+      lastFullLoadAtRef.current = Date.now();
+      lastLoadedStatusSigRef.current = buildStatusSignature(
+        data.video.pipeline_stage,
+        data.video.pipeline_progress,
+        data.video.caption_message,
+        data.video.caption_heartbeat_at,
+      );
       setVideo(data.video);
       setSentences(data.sentences);
       if (data.video.language_code) {
         onSyncLanguage(data.video.language_code);
       }
+      if (silent && data.video.duration_ms) setDurationMs(prev => prev || data.video.duration_ms);
       if (!silent) {
         loadedId.current = data.video.id;
-        setSubtitleOffsetMs(data.video.subtitle_offset_ms || 0);
+        const initOffset = data.video.subtitle_offset_ms || 0;
+        const initRate = data.video.playback_rate || 1;
+        const initDur = data.video.duration_ms || 0;
+        const initPos = initialSeekMs ?? data.video.last_position_ms ?? 0;
+        subtitleOffsetMsRef.current = initOffset;
+        playbackRateRef.current = initRate;
+        durationMsRef.current = initDur;
+        liveTimeMsRef.current = initPos;
+        setSubtitleOffsetMs(initOffset);
         setLeadMs(data.video.lead_ms || 0);
         setLagMs(data.video.lag_ms || 0);
-        setPlaybackRate(data.video.playback_rate || 1);
-        setDurationMs(data.video.duration_ms || 0);
-        setCurrentTimeMs(initialSeekMs ?? data.video.last_position_ms ?? 0);
+        setPlaybackRate(initRate);
+        setDurationMs(initDur);
+        setCurrentTimeMs(initPos);
+
+        lastSeenTranslatedRef.current = stats.both;
+        if (isWorkingState(data.video.caption_state, data.video.pipeline_stage)) {
+          prevPhaseRef.current = 'working';
+          autoRepairedVideoRef.current = data.video.id;
+          clearGrace();
+        } else if (isEnhancingState(data.video.caption_state, data.video.pipeline_stage)) {
+          prevPhaseRef.current = 'enhancing';
+          autoRepairedVideoRef.current = data.video.id;
+          clearGrace();
+        } else {
+          prevPhaseRef.current = 'idle';
+          const stageVal = data.video.pipeline_stage || '';
+          const recentTs = Date.parse(data.video.caption_heartbeat_at || data.video.caption_started_at || '');
+          const isVeryRecent = Number.isFinite(recentTs) && Date.now() - recentTs >= -5000 && Date.now() - recentTs <= 20000;
+          if (
+            data.video.channel !== 'Слушай Built-in Fixture' &&
+            data.video.caption_state === 'ready' &&
+            (stageVal === 'READY' || !stageVal) &&
+            stats.total > 0 &&
+            stats.missingAny > 0 &&
+            isVeryRecent
+          ) {
+            armGrace('handoff', 6000, 'initial', data.video.caption_heartbeat_at || '');
+          } else {
+            clearGrace();
+          }
+        }
+      } else if (isWorkingState(data.video.caption_state, data.video.pipeline_stage)) {
+        prevPhaseRef.current = 'working';
+        autoRepairedVideoRef.current = data.video.id;
+      } else if (isEnhancingState(data.video.caption_state, data.video.pipeline_stage)) {
+        prevPhaseRef.current = 'enhancing';
+        autoRepairedVideoRef.current = data.video.id;
+      } else if (
+        graceRef.current.mode === null &&
+        data.video.caption_state === 'ready' &&
+        stats.total > 0 &&
+        stats.missingAny > 0
+      ) {
+        // Guard against silent reload catching a brief READY transition right after fetching or translating.
+        if (prevPhaseRef.current === 'working') {
+          armGrace('handoff', 10000, 'fetch', data.video.caption_heartbeat_at || '');
+          prevPhaseRef.current = 'idle';
+        } else if (prevPhaseRef.current === 'enhancing') {
+          armGrace('confirm', 4000, 'confirm', data.video.caption_heartbeat_at || '');
+          prevPhaseRef.current = 'idle';
+        }
       }
-      engineRef.current.setCues(
-        data.sentences.map((s) => ({ id: s.id, start_ms: s.start_ms, end_ms: s.end_ms })),
-      );
+      sentencesByIdRef.current = new Map(data.sentences.map((s) => [s.id, s]));
+      const nextTimelineSig = data.sentences
+        .map((s) => `${s.id}:${s.start_ms}:${s.end_ms}:${s.follow_end_ms ?? ''}`)
+        .join('|');
+      if (!silent || nextTimelineSig !== lastCueTimelineSigRef.current) {
+        lastCueTimelineSigRef.current = nextTimelineSig;
+        engineRef.current.setCues(
+          data.sentences.map((s) => ({ id: s.id, start_ms: s.start_ms, end_ms: s.end_ms, follow_end_ms: s.follow_end_ms })),
+        );
+      }
+      const loadedTick = engineRef.current.tick(liveTimeMsRef.current, false, Date.now());
+      commitActiveHighlight(loadedTick.activeCueId, liveTimeMsRef.current, subtitleOffsetMsRef.current);
     } catch (err) {
       if (seq !== dataSeq.current) return;
       (silent ? setNotice : setError)(err instanceof Error ? err.message : '加载视频失败');
     } finally {
       if (!silent && seq === dataSeq.current) setLoading(false);
     }
-  }, [videoId, initialSeekMs]);
+  }, [videoId, initialSeekMs, armGrace, clearGrace, commitActiveHighlight]);
 
   useEffect(() => {
+    rawLinesRef.current = false;
+    setRawLines(false);
+    clearGrace();
+    prevPhaseRef.current = 'idle';
+    lastSeenTranslatedRef.current = -1;
+    lastFullLoadAtRef.current = 0;
+    lastLoadedStatusSigRef.current = '';
     loadData();
     const refresh = () => { void loadData(true); };
     window.addEventListener('slushay:notes', refresh);
@@ -303,9 +590,148 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       dataSeq.current++;
       window.removeEventListener('slushay:notes', refresh);
     };
-  }, [loadData]);
+  }, [loadData, clearGrace]);
 
-  // Sync engine config updates
+  const syncFrame = useCallback(
+    (opts?: {
+      forceUiTime?: boolean;
+      overrideTimeMs?: number;
+      overrideOffsetMs?: number;
+      resetAnchor?: boolean;
+    }) => {
+      const adapter = adapterRef.current;
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const nowWall = Date.now();
+      const isPlaying = playerStateRef.current === 'playing';
+      const offsetMs = opts?.overrideOffsetMs ?? subtitleOffsetMsRef.current;
+
+      if (opts?.resetAnchor) {
+        adapter?.resetClockAnchor?.();
+      }
+
+      const tMs =
+        opts?.overrideTimeMs !== undefined
+          ? opts.overrideTimeMs
+          : adapter && !['unstarted', 'error'].includes(playerStateRef.current)
+            ? adapter.getCurrentTime()
+            : liveTimeMsRef.current;
+      liveTimeMsRef.current = tMs;
+
+      if (opts?.forceUiTime || !isPlaying || nowPerf - lastUiTimeUpdateRef.current >= 100) {
+        lastUiTimeUpdateRef.current = nowPerf;
+        setCurrentTimeMs((prev) => (prev === tMs ? prev : tMs));
+      }
+
+      if (adapter) {
+        const dMs = adapter.getDuration();
+        if (dMs > 0 && dMs !== durationMsRef.current) {
+          durationMsRef.current = dMs;
+          setDurationMs(dMs);
+        }
+
+        if (isPlaying) {
+          const nextMuted = adapter.isMuted();
+          if (nextMuted !== ytReportsMutedRef.current) {
+            ytReportsMutedRef.current = nextMuted;
+            setYtReportsMuted(nextMuted);
+          }
+          if (nextMuted !== mutedRef.current) {
+            mutedRef.current = nextMuted;
+            setMuted(nextMuted);
+          }
+          const nextVol = adapter.getVolume();
+          if (nextVol !== volumeRef.current) {
+            volumeRef.current = nextVol;
+            setVolume(nextVol);
+          }
+          const nextRate = adapter.getPlaybackRate();
+          if (Number.isFinite(nextRate) && nextRate > 0 && nextRate !== playbackRateRef.current) {
+            playbackRateRef.current = nextRate;
+            setPlaybackRate(nextRate);
+          }
+        }
+      }
+
+      // Word-level bounded playback / loop guard
+      const wl = wordLoopRef.current;
+      if (wl && isPlaying && adapter) {
+        if (tMs >= wl.endMs - 30 && nowWall - wordSeekCooldownRef.current > 240) {
+          wordSeekCooldownRef.current = nowWall;
+          if (wl.mode === 'loop') {
+            adapter.seek(wl.startMs);
+            liveTimeMsRef.current = wl.startMs;
+            lastUiTimeUpdateRef.current = nowPerf;
+            setCurrentTimeMs(wl.startMs);
+            commitActiveHighlight(wl.sentenceId, wl.startMs, offsetMs);
+            return;
+          } else {
+            engineRef.current.markPaused('auto_sentence');
+            adapter.pause();
+            setWordLoopWindow(null);
+            commitActiveHighlight(wl.sentenceId, tMs, offsetMs);
+            return;
+          }
+        }
+      }
+
+      const action = engineRef.current.tick(tMs, isPlaying, nowWall);
+      commitActiveHighlight(action.activeCueId, tMs, offsetMs);
+
+      if (adapter) {
+        if (action.command === 'seek' && action.seekToMs !== undefined) {
+          adapter.seek(action.seekToMs);
+          liveTimeMsRef.current = action.seekToMs;
+          lastUiTimeUpdateRef.current = nowPerf;
+          setCurrentTimeMs(action.seekToMs);
+          const settled = engineRef.current.tick(action.seekToMs, false, nowWall);
+          commitActiveHighlight(settled.activeCueId, action.seekToMs, offsetMs);
+        } else if (action.command === 'pause') {
+          adapter.pause();
+          if (action.delayResumeMs && action.seekToMs !== undefined) {
+            const gen = engineRef.current.getGeneration();
+            const seekTarget = action.seekToMs;
+            if (loopResumeTimerRef.current) window.clearTimeout(loopResumeTimerRef.current);
+            loopResumeTimerRef.current = window.setTimeout(() => {
+              if (
+                engineRef.current.getGeneration() === gen &&
+                engineRef.current.canAutoResumeFrom('loop_gap')
+              ) {
+                adapter.seek(seekTarget);
+                adapter.play();
+              }
+            }, action.delayResumeMs);
+          }
+        }
+      }
+    },
+    [commitActiveHighlight],
+  );
+  const syncFrameRef = useRef(syncFrame);
+  syncFrameRef.current = syncFrame;
+
+  const adjustSubtitleOffset = useCallback(
+    (nextOffsetMs: number) => {
+      const rounded = Math.round(nextOffsetMs);
+      subtitleOffsetMsRef.current = rounded;
+      setSubtitleOffsetMs(rounded);
+      engineRef.current.updateConfig({ subtitleOffsetMs: rounded });
+      syncFrame({ forceUiTime: true, overrideOffsetMs: rounded, resetAnchor: true });
+    },
+    [syncFrame],
+  );
+
+  const handleChangePlaybackRate = useCallback(
+    (nextRate: number) => {
+      if (!Number.isFinite(nextRate) || nextRate <= 0) return;
+      playbackRateRef.current = nextRate;
+      setPlaybackRate(nextRate);
+      adapterRef.current?.setPlaybackRate(nextRate);
+      syncFrame({ forceUiTime: true, resetAnchor: true });
+    },
+    [syncFrame],
+  );
+
+  // Sync engine config updates & immediately re-evaluate active sentence/token
   useEffect(() => {
     engineRef.current.updateConfig({
       subtitleOffsetMs,
@@ -318,7 +744,25 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       abStartMs,
       abEndMs,
     });
-  }, [subtitleOffsetMs, leadMs, lagMs, singleLoop, autoPause, repeatTarget, repeatGapMs, abStartMs, abEndMs]);
+    const tMs =
+      adapterRef.current && !['unstarted', 'error'].includes(playerStateRef.current)
+        ? adapterRef.current.getCurrentTime()
+        : liveTimeMsRef.current;
+    const action = engineRef.current.tick(tMs, false, Date.now());
+    commitActiveHighlight(action.activeCueId, tMs, subtitleOffsetMs);
+  }, [
+    subtitleOffsetMs,
+    leadMs,
+    lagMs,
+    singleLoop,
+    autoPause,
+    repeatTarget,
+    repeatGapMs,
+    abStartMs,
+    abEndMs,
+    sentences,
+    commitActiveHighlight,
+  ]);
 
   // Mount YouTubeAdapter when video loads
   useEffect(() => {
@@ -327,12 +771,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     const adapter: PlayerAdapter = localFile
       ? new LocalMediaAdapter(playerContainerRef.current)
       : new YouTubeAdapter(playerContainerRef.current);
+    playerStateRef.current = 'unstarted';
     setPlayerState('unstarted');
     engineRef.current.onUserSeek();
     adapterRef.current = adapter;
     setPlayerError(null);
 
     const unsub = adapter.onStateChange((st, err) => {
+      playerStateRef.current = st;
       setPlayerState(st);
       if (st === 'playing' || st === 'cued') setPlayerError(null);
       if (st === 'playing') {
@@ -348,26 +794,48 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           api.updateVideo(video.id, { embed_status: 'blocked' }).catch(() => {});
         }
       }
+      if (st === 'playing' || st === 'paused' || st === 'buffering' || st === 'ended' || st === 'cued') {
+        syncFrameRef.current({ forceUiTime: true, resetAnchor: true });
+      }
     });
 
-    const startPos = currentTimeMs;
+    const unsubRate = adapter.onRateChange?.((nextRate) => {
+      if (Number.isFinite(nextRate) && nextRate > 0) {
+        if (playbackRateRef.current !== nextRate) {
+          playbackRateRef.current = nextRate;
+          setPlaybackRate(nextRate);
+        }
+        syncFrameRef.current({ forceUiTime: true, resetAnchor: true });
+      }
+    });
+
+    const unsubSeek = adapter.onSeek?.((seekMs) => {
+      engineRef.current.onUserSeek();
+      syncFrameRef.current({ forceUiTime: true, overrideTimeMs: seekMs, resetAnchor: true });
+    });
+
+    const startPos = liveTimeMsRef.current || currentTimeMs;
     adapter.load(source, startPos).then(() => {
       if (adapterRef.current !== adapter) return;
       setRates(adapter.getAvailablePlaybackRates());
       if (adapter.getDuration() > 0) setDurationMs(adapter.getDuration());
-      if (playbackRate !== 1) adapter.setPlaybackRate(playbackRate);
-      adapter.setVolume(volume);
-      if (muted || volume === 0) adapter.mute();
+      if (playbackRateRef.current !== 1) adapter.setPlaybackRate(playbackRateRef.current);
+      adapter.setVolume(volumeRef.current);
+      if (mutedRef.current || volumeRef.current === 0) adapter.mute();
       else adapter.unMute();
+      syncFrameRef.current({ forceUiTime: true, resetAnchor: true });
     }).catch(() => {
       if (adapterRef.current === adapter) {
         setPlayerError({code: -1, message: '媒体加载失败，请检查文件或网络。', embedBlocked: false});
+        playerStateRef.current = 'error';
         setPlayerState('error');
       }
     });
 
     return () => {
       unsub();
+      unsubRate?.();
+      unsubSeek?.();
       adapter.destroy();
       if (localFile) URL.revokeObjectURL(source);
       adapterRef.current = null;
@@ -375,70 +843,32 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     };
   }, [video?.id, video?.youtube_id, localFile, attempt]);
 
-  // Real-clock polling loop (queries YouTubeAdapter.getCurrentTime — never guesses time with an incrementing counter)
+  // 60fps requestAnimationFrame sync while playing; low-frequency fallback when paused/buffering/ended
   useEffect(() => {
     if (['unstarted', 'error'].includes(playerState) || (playerState === 'cued' && !localFile)) return;
+
+    if (playerState === 'playing') {
+      let rafId = 0;
+      let alive = true;
+      const loop = () => {
+        if (!alive) return;
+        syncFrame();
+        rafId = window.requestAnimationFrame(loop);
+      };
+      syncFrame({ forceUiTime: true });
+      rafId = window.requestAnimationFrame(loop);
+      return () => {
+        alive = false;
+        window.cancelAnimationFrame(rafId);
+      };
+    }
+
+    syncFrame({ forceUiTime: true });
     const timer = window.setInterval(() => {
-      const adapter = adapterRef.current;
-      if (!adapter) return;
-      const tMs = adapter.getCurrentTime();
-      const dMs = adapter.getDuration();
-      setCurrentTimeMs(tMs);
-      if (dMs > 0) setDurationMs(dMs);
-
-      const isPlaying = playerState === 'playing';
-      if (isPlaying) {
-        setYtReportsMuted(adapter.isMuted());
-        setVolume(adapter.getVolume());
-        setMuted(adapter.isMuted());
-        setPlaybackRate(adapter.getPlaybackRate());
-      }
-
-      // Word-level bounded playback / loop guard
-      const wl = wordLoopRef.current;
-      if (wl && isPlaying) {
-        const nowWall = Date.now();
-        if (tMs >= wl.endMs - 30 && nowWall - wordSeekCooldownRef.current > 240) {
-          wordSeekCooldownRef.current = nowWall;
-          if (wl.mode === 'loop') {
-            adapter.seek(wl.startMs);
-            setActiveSentenceId(wl.sentenceId);
-            return;
-          } else {
-            engineRef.current.markPaused('auto_sentence');
-            adapter.pause();
-            setWordLoopWindow(null);
-            return;
-          }
-        }
-      }
-
-      const action = engineRef.current.tick(tMs, isPlaying, Date.now());
-      setActiveSentenceId(action.activeCueId);
-
-      if (action.command === 'seek' && action.seekToMs !== undefined) {
-        adapter.seek(action.seekToMs);
-      } else if (action.command === 'pause') {
-        adapter.pause();
-        if (action.delayResumeMs && action.seekToMs !== undefined) {
-          const gen = engineRef.current.getGeneration();
-          const seekTarget = action.seekToMs;
-          if (loopResumeTimerRef.current) window.clearTimeout(loopResumeTimerRef.current);
-          loopResumeTimerRef.current = window.setTimeout(() => {
-            if (
-              engineRef.current.getGeneration() === gen &&
-              engineRef.current.canAutoResumeFrom('loop_gap')
-            ) {
-              adapter.seek(seekTarget);
-              adapter.play();
-            }
-          }, action.delayResumeMs);
-        }
-      }
-    }, 80);
-
+      syncFrame();
+    }, 250);
     return () => window.clearInterval(timer);
-  }, [playerState, localFile]);
+  }, [playerState, localFile, syncFrame]);
 
   // Maintain a small pending patch and flush even when the clock never stops advancing.
   const flush = useCallback(async () => {
@@ -484,9 +914,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   useEffect(() => {
     if (['unstarted', 'cued', 'error'].includes(playerState)) {
-      setActiveSentenceId(engineRef.current.tick(currentTimeMs, false).activeCueId);
+      const tMs = liveTimeMsRef.current;
+      const cueId = engineRef.current.tick(tMs, false).activeCueId;
+      commitActiveHighlight(cueId, tMs, subtitleOffsetMs);
     }
-  }, [currentTimeMs, sentences, subtitleOffsetMs, playerState]);
+  }, [currentTimeMs, sentences, subtitleOffsetMs, playerState, commitActiveHighlight]);
 
   // Scroll just the transcript, even on short screens.
   useEffect(() => {
@@ -496,12 +928,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     if (el && list) {
       const dy = el.getBoundingClientRect().top - list.getBoundingClientRect().top;
       const h = list.clientHeight;
-      if (dy < 0 || dy + el.offsetHeight > h * .85) {
+      if (dy < h * .12 || dy + el.offsetHeight > h * .78) {
         list.scrollBy({ top: dy - Math.max(0, (h - el.offsetHeight) * .34),
           behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
       }
     }
-  }, [activeSentenceId, autoFollow, userScrolledAway, searchText, notesOnly, noteId, editingSentenceId]);
+  }, [activeSentenceId, autoFollow, userScrolledAway, searchText, notesOnly, noteId, editingSentenceId, displayMode, ruFontSize, lineHeight]);
 
   // Resizable split pane drag handlers
   useEffect(() => {
@@ -540,8 +972,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       const { startMs } = engineRef.current.getCueWindow(s);
       engineRef.current.onUserSeek();
       engineRef.current.lockCue(s.id);
-      setActiveSentenceId(s.id);
+      liveTimeMsRef.current = startMs;
+      lastUiTimeUpdateRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
       setCurrentTimeMs(startMs);
+      commitActiveHighlight(s.id, startMs, subtitleOffsetMsRef.current);
       if (adapter) {
         adapter.seek(startMs);
         if (playImmediately) {
@@ -550,15 +984,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         }
       }
     },
-    [],
+    [commitActiveHighlight],
   );
 
-  const seekToMs = (time: number) => {
-    const ms = Math.max(0, Math.min(durationMs || Infinity, time));
-    engineRef.current.onUserSeek();
-    setCurrentTimeMs(ms);
-    adapterRef.current?.seek(ms);
-  };
+  const seekToMs = useCallback(
+    (time: number) => {
+      const ms = Math.max(0, Math.min(durationMsRef.current || Infinity, Math.round(time)));
+      engineRef.current.onUserSeek();
+      adapterRef.current?.seek(ms);
+      syncFrame({ forceUiTime: true, overrideTimeMs: ms });
+    },
+    [syncFrame],
+  );
 
   const activeIndex = useMemo(
     () => sentences.findIndex((s) => s.id === activeSentenceId),
@@ -776,7 +1213,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       timestamp_ms: selectedLookup.sentence.start_ms,
       mastery_status: 'Learning',
     });
-    if (seq === lookupSeqRef.current) setSavedNotice('已保存到个人语料库');
+    if (seq === lookupSeqRef.current) {
+      setSavedNotice('已保存到个人语料库');
+      setSuccess({text:'已保存到个人语料库'});
+    }
     await loadData(true);
   };
 
@@ -806,14 +1246,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       const ctxStartMs = Math.max(0, Math.min(sentence.start_ms + subtitleOffsetMs, startMs), rawStart + subtitleOffsetMs - 1800);
       const ctxEndMs = Math.min(durationMs || Infinity, Math.max(sentence.end_ms + subtitleOffsetMs, rawEnd + subtitleOffsetMs + 1800));
 
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       setContextMenu(null);
       setFocusedWord({ sentenceId: sentence.id, token: tok, sentence });
       engineRef.current.onUserSeek();
-      setActiveSentenceId(sentence.id);
 
       if (windowMode === 'continuous') {
         setWordLoopWindow(null);
+        liveTimeMsRef.current = startMs;
+        lastUiTimeUpdateRef.current = nowPerf;
         setCurrentTimeMs(startMs);
+        commitActiveHighlight(sentence.id, startMs, subtitleOffsetMs);
         if (adapter) {
           adapter.seek(startMs);
           engineRef.current.markPlaying();
@@ -825,7 +1268,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       if (windowMode === 'once') {
         const endMs = Math.max(startMs + 380, rawEnd + subtitleOffsetMs + 90);
         setWordLoopWindow({ mode: 'once', startMs, endMs, sentenceId: sentence.id, tokenId: tok.id });
+        liveTimeMsRef.current = startMs;
+        lastUiTimeUpdateRef.current = nowPerf;
         setCurrentTimeMs(startMs);
+        commitActiveHighlight(sentence.id, startMs, subtitleOffsetMs);
         wordSeekCooldownRef.current = Date.now();
         if (adapter) {
           adapter.seek(startMs);
@@ -842,7 +1288,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         }
         const endMs = Math.max(startMs + 480, rawEnd + subtitleOffsetMs + 110);
         setWordLoopWindow({ mode: 'loop', startMs, endMs, sentenceId: sentence.id, tokenId: tok.id });
+        liveTimeMsRef.current = startMs;
+        lastUiTimeUpdateRef.current = nowPerf;
         setCurrentTimeMs(startMs);
+        commitActiveHighlight(sentence.id, startMs, subtitleOffsetMs);
         wordSeekCooldownRef.current = Date.now();
         if (adapter) {
           adapter.seek(startMs);
@@ -854,7 +1303,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
       // context mode
       setWordLoopWindow({ mode: 'context', startMs: ctxStartMs, endMs: ctxEndMs, sentenceId: sentence.id, tokenId: tok.id });
+      liveTimeMsRef.current = ctxStartMs;
+      lastUiTimeUpdateRef.current = nowPerf;
       setCurrentTimeMs(ctxStartMs);
+      commitActiveHighlight(sentence.id, ctxStartMs, subtitleOffsetMs);
       wordSeekCooldownRef.current = Date.now();
       if (adapter) {
         adapter.seek(ctxStartMs);
@@ -862,11 +1314,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         adapter.play();
       }
     },
-    [subtitleOffsetMs, wordLeadMs, durationMs, wordLoopWindow],
+    [subtitleOffsetMs, wordLeadMs, durationMs, wordLoopWindow, commitActiveHighlight],
   );
 
   const handleClickWord = useCallback(
     (tok: TokenOccurrence, s: SentenceItem) => {
+      // A direct word click is an explicit playback request. Lookup must not pause it.
       seekToWordAt(tok, s, 'continuous');
       void openLookup('word', tok.surface, s, true);
     },
@@ -894,7 +1347,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         timestamp_ms: tok.start_ms ?? s.start_ms,
         mastery_status: 'Learning',
       });
-      setNotice(`已收藏单词「${tok.surface}」到个人语料库`);
+      setSuccess({text:`已收藏单词「${tok.surface}」到个人语料库`});
       void loadData(true);
     },
     [video, sentences, activeLanguage, loadData],
@@ -905,20 +1358,26 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     if (e.buttons || matchMedia('(hover: none)').matches) return;
     if (tok.is_punctuation || (!tok.gloss_zh && !tok.gloss_en && !tok.lemma && tok.start_ms == null)) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const curLang = latestVideoRef.current?.language_code || activeLanguage;
+    const isEn = curLang === 'en';
+    const cleanGlossEn =
+      tok.gloss_en && (!isEn || tok.gloss_en.trim().toLowerCase() !== tok.surface.trim().toLowerCase())
+        ? tok.gloss_en
+        : '';
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = window.setTimeout(() => {
       setHoverTip({
-        word: tok.stressed_form || tok.surface,
+        word: curLang === 'ru' ? (tok.stressed_form || tok.surface) : tok.surface,
         lemma: tok.lemma || tok.normalized,
-        zh: tok.gloss_zh || '点击单词精听并查看完整词形分析',
-        en: tok.gloss_en || '',
+        zh: tok.gloss_zh || (isEn ? '点击单词精听并查看中文释义' : '点击单词精听并查看完整词形分析'),
+        en: cleanGlossEn,
         startMs: tok.start_ms,
         timingSource: tok.timing_source,
         x: Math.max(8, Math.min(rect.left, window.innerWidth - 308)),
         y: rect.top > 180 ? rect.top - 8 : rect.bottom + 8, above: rect.top > 180,
       });
     }, 300);
-  }, []);
+  }, [activeLanguage]);
 
   const handleTokenHoverEnd = useCallback(() => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
@@ -936,21 +1395,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   }, [openLookup, video?.language_code]);
 
-  const handleBatchTranslate = async () => {
-    if (!video || sentences.length === 0) return;
-    setBatchBusy(true);
-    setBatchStatus('正在补全中英文翻译（优先命中缓存与免费翻译）...');
-    try {
-      const res = await api.translateBatch({ video_id: video.id });
-      setBatchStatus(`完成 ${res.translated} 句（缓存命中 ${res.cache_hits}${res.total_tokens ? ` · Token ${res.total_tokens}` : ''}）`);
-      await loadData(true);
-    } catch (err) {
-      setBatchStatus(err instanceof Error ? err.message : '批量翻译失败');
-    } finally {
-      setBatchBusy(false);
-    }
-  };
-
   const filteredSentences = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     const rows = notesOnly ? sentences.filter(s => s.note) : sentences;
@@ -964,127 +1408,351 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     );
   }, [sentences, searchText, notesOnly]);
 
-  const activeTokenIdx = useMemo(() => {
-    if (activeSentenceId === null) return -1;
-    const s = sentences.find((x) => x.id === activeSentenceId);
-    if (!s) return -1;
-    return findActiveTokenIndex(s.tokens, currentTimeMs - subtitleOffsetMs);
-  }, [sentences, activeSentenceId, currentTimeMs, subtitleOffsetMs]);
-
   const videoLang: LearningLanguage = video?.language_code || activeLanguage;
+  const videoLangMeta = LANG_META[videoLang] || LANG_META.ru;
+  const isEnglish = videoLang === 'en';
   const langCaps = languages.find((l) => l.language_code === videoLang)?.capabilities;
-  const supportsStress = langCaps ? langCaps.supportsStressAnnotation : videoLang === 'ru';
+  const supportsStress = videoLang === 'ru' && (langCaps ? langCaps.supportsStressAnnotation : true);
+
+  const translationStats = useMemo(
+    () => computeTranslationStats(sentences, videoLang),
+    [sentences, videoLang],
+  );
+  useEffect(() => {
+    translationStatsRef.current = translationStats;
+  }, [translationStats]);
+  useEffect(() => {
+    latestVideoRef.current = video;
+  }, [video]);
 
   // Pipeline polling with progressive sentence reload as translations stream in
   const status = video?.caption_state || '';
   const stage = video?.pipeline_stage || '';
-  const working =
-    status === 'fetching' ||
-    status === 'checking' ||
-    [
-      'parsing_video',
-      'fetching_captions',
-      'transcribing_audio',
-      'verifying_captions',
-      'aligning_words',
-      'translating_zh',
-      'translating_en',
-      'FETCHING_METADATA',
-      'FETCHING_TRACKS',
-      'DOWNLOADING_CAPTIONS',
-      'PARSING',
-      'VERIFYING',
-      'SEGMENTING',
-      'TRANSCRIBING',
-      'ALIGNING',
-      'TRANSLATING',
-      'SAVING',
-    ].includes(stage);
+  const working = isWorkingState(status, stage);
+  const enhancing = isEnhancingState(status, stage);
+  const isTranslating = enhancing && TRANSLATING_STAGE_SET.has(stage);
+  const transitionWatching = !working && !enhancing && graceMode !== null;
+  const pollingActive = working || enhancing || graceMode !== null;
+  const stageLabelMap: Record<string, string> = {
+    FETCHING_METADATA: '正在读取视频信息',
+    LISTING_TRACKS: `正在查找${videoLangMeta.zhName}字幕`,
+    SELECTING_TRACK: '已选定原语言字幕轨道',
+    FETCHING_CAPTION_BODY: '正在获取字幕正文',
+    PARSING_CAPTIONS: '正在解析字幕',
+    VALIDATING_CAPTIONS: '正在校验字幕',
+    PROCESSING_SENTENCES: '正在整理完整句子',
+    SAVING_CAPTIONS: '正在保存字幕',
+    TRANSCRIBING: '正在本地语音转写',
+    TRANSLATING: '正在后台生成翻译',
+    translating_zh: '正在后台生成中文翻译',
+    translating_en: '正在后台生成英文翻译',
+    ALIGNING: '正在后台对齐词级时间戳',
+    aligning_words: '正在后台对齐词级时间戳',
+    READY: '字幕已就绪',
+  };
   const [pollError, setPollError] = useState(false);
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [showDiag, setShowDiag] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const lastSeenTranslatedRef = useRef(-1);
+
+  const handleBatchTranslate = async () => {
+    if (!video || sentences.length === 0 || batchBusy || starting || pollingActive) return;
+    setBatchBusy(true);
+    setBatchStatus(
+      isEnglish
+        ? '正在补全中文翻译（优先命中缓存与免费翻译）...'
+        : '正在补全中英文翻译（优先命中缓存与免费翻译）...',
+    );
+    try {
+      const res = await api.translateBatch({ video_id: video.id });
+      setBatchStatus(`完成 ${res.translated} 句（缓存命中 ${res.cache_hits}${res.total_tokens ? ` · Token ${res.total_tokens}` : ''}）`);
+      await loadData(true);
+    } catch (err) {
+      setBatchStatus(err instanceof Error ? err.message : '批量翻译失败');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   useEffect(() => {
-    if (!working) {
+    if (!pollingActive) {
       setElapsedSec(0);
       return;
     }
-    const startedMs = video?.caption_started_at ? Date.parse(video.caption_started_at) : Date.now();
+    const now = Date.now();
+    const parsed = video?.caption_started_at ? Date.parse(video.caption_started_at) : NaN;
+    const startedMs = Number.isFinite(parsed) && now - parsed >= 0 && now - parsed < 30 * 60 * 1000 ? parsed : now;
     const tick = () => {
-      const diff = Math.max(0, Math.floor((Date.now() - (Number.isFinite(startedMs) ? startedMs : Date.now())) / 1000));
+      const diff = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
       setElapsedSec(diff);
     };
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [working, video?.caption_started_at]);
+  }, [pollingActive, video?.caption_started_at]);
 
   useEffect(() => {
-    if (!working) return;
+    if (!pollingActive) return;
     let live = true;
     let timer = 0;
+
+    const patchVideo = (data: Awaited<ReturnType<typeof api.getPipelineStatus>>) => {
+      if (data.language_code) {
+        onSyncLanguage(data.language_code);
+      }
+      setVideo((v) =>
+        v
+          ? {
+              ...v,
+              ...(data.language_code ? { language_code: data.language_code } : {}),
+              caption_state: data.state,
+              caption_message: data.message,
+              caption_error_code: data.error_code,
+              caption_started_at: data.started_at,
+              caption_heartbeat_at: data.heartbeat_at,
+              caption_attempt_count: data.attempt_count,
+              caption_diagnostics: data.diagnostics,
+              pipeline_stage: data.pipeline_stage,
+              pipeline_progress: data.pipeline_progress,
+              verification_level: data.verification_level,
+              word_timing_source: data.word_timing_source,
+              word_timing_coverage: data.word_timing_coverage,
+            }
+          : v,
+      );
+    };
+
     const poll = async () => {
+      let nextDelay = 1200;
+      let continuePolling = true;
       try {
-        const data = await api.getPipelineStatus(videoId);
+        const data = await api.getPipelineStatus(videoId, !rawLinesRef.current);
         if (!live) return;
         setPollError(false);
-        const stillWorking = data.state === 'checking' || data.state === 'fetching';
-        const trChanged = data.translated_count !== lastSeenTranslatedRef.current;
-        if (!stillWorking) {
+
+        const serverWorking = isWorkingState(data.state, data.pipeline_stage);
+        const serverTranslating = data.state === 'ready' && TRANSLATING_STAGE_SET.has(data.pipeline_stage || '');
+        const serverEnhancing = isEnhancingState(data.state, data.pipeline_stage);
+        const serverTerminalError = data.state === 'failed' || data.state === 'cancelled';
+        const serverIncomplete =
+          data.state === 'ready' &&
+          data.sentence_count > 0 &&
+          data.translated_count < data.sentence_count;
+        const statusSig = buildStatusSignature(
+          data.pipeline_stage,
+          data.pipeline_progress,
+          data.message,
+          data.heartbeat_at,
+        );
+        const now = Date.now();
+        const grace = graceRef.current;
+
+        const staleRepairError =
+          serverTerminalError &&
+          grace.mode === 'handoff' &&
+          (grace.reason === 'repair' || grace.reason === 'repair_force' || grace.reason === 'refetch') &&
+          now - grace.enteredAt < 2500 &&
+          (data.heartbeat_at || '') === grace.initialHeartbeat;
+
+        if (staleRepairError) {
+          nextDelay = 1100;
+        } else if (serverTerminalError) {
+          clearGrace();
+          prevPhaseRef.current = 'idle';
           lastSeenTranslatedRef.current = data.translated_count;
           await loadData(true);
-        } else {
-          setVideo((v) =>
-            v
-              ? {
-                  ...v,
-                  caption_state: data.state,
-                  caption_message: data.message,
-                  caption_error_code: data.error_code,
-                  caption_started_at: data.started_at,
-                  caption_heartbeat_at: data.heartbeat_at,
-                  caption_attempt_count: data.attempt_count,
-                  caption_diagnostics: data.diagnostics,
-                  pipeline_stage: data.pipeline_stage,
-                  pipeline_progress: data.pipeline_progress,
-                  verification_level: data.verification_level,
-                  word_timing_source: data.word_timing_source,
-                  word_timing_coverage: data.word_timing_coverage,
-                }
-              : v,
-          );
-          if (trChanged || (data.sentence_count > 0 && sentences.length === 0)) {
+          continuePolling = false;
+        } else if (serverWorking) {
+          clearGrace();
+          prevPhaseRef.current = 'working';
+          autoRepairedVideoRef.current = videoId;
+          patchVideo(data);
+          if (data.sentence_count > 0 && translationStatsRef.current.total === 0) {
+            await loadData(true);
+            if (!live) return;
+            lastSeenTranslatedRef.current = data.translated_count;
+          }
+          nextDelay = 1200;
+        } else if (serverEnhancing) {
+          clearGrace();
+          prevPhaseRef.current = 'enhancing';
+          autoRepairedVideoRef.current = videoId;
+          patchVideo(data);
+
+          const stats = translationStatsRef.current;
+          if (stats.total !== data.sentence_count || (!data.translations && data.translated_count !== stats.both)) {
+            await loadData(true);
+            if (!live) return;
+          } else if (serverTranslating && data.translations?.length) {
+            const listEl = subtitleListRef.current;
+            const anchorId = activeSentenceIdRef.current;
+            const anchorEl = anchorId !== null ? sentenceElMap.current.get(anchorId) ?? null : null;
+            const beforeTop = listEl && anchorEl ? anchorEl.getBoundingClientRect().top : null;
+            const patches = new Map(data.translations.map(row => [row.id, row]));
+            setSentences(previous => {
+              let changed = false;
+              const updated = previous.map(row => {
+                const patch = patches.get(row.id);
+                if (!patch || (row.text_zh === patch.text_zh && row.text_en === patch.text_en)) return row;
+                changed = true;
+                return { ...row, text_zh: patch.text_zh, text_en: patch.text_en };
+              });
+              if (changed && listEl && anchorEl && beforeTop !== null) {
+                window.requestAnimationFrame(() => {
+                  const delta = anchorEl.getBoundingClientRect().top - beforeTop;
+                  if (Math.abs(delta) >= 2 && Math.abs(delta) < 600) {
+                    listEl.scrollTop += delta;
+                  }
+                });
+              }
+              return changed ? updated : previous;
+            });
+          }
+          lastSeenTranslatedRef.current = data.translated_count;
+          nextDelay = 1300;
+        } else if (serverIncomplete) {
+          if (grace.mode === null && prevPhaseRef.current === 'working') {
+            armGrace('handoff', 10000, 'fetch', data.heartbeat_at || '');
+            prevPhaseRef.current = 'idle';
+            patchVideo(data);
+            await loadData(true);
+            if (!live) return;
+            lastSeenTranslatedRef.current = data.translated_count;
+            nextDelay = 1200;
+          } else if (grace.mode === null && prevPhaseRef.current === 'enhancing') {
+            armGrace('confirm', 4000, 'confirm', data.heartbeat_at || '');
+            prevPhaseRef.current = 'idle';
+            patchVideo(data);
+            await loadData(true);
+            if (!live) return;
+            lastSeenTranslatedRef.current = data.translated_count;
+            nextDelay = 1300;
+          } else if (grace.mode !== null) {
+            patchVideo(data);
+            const stats = translationStatsRef.current;
+            const needInitialSentences = data.sentence_count > 0 && stats.total === 0;
+            const trIncreased =
+              lastSeenTranslatedRef.current >= 0 &&
+              data.translated_count > lastSeenTranslatedRef.current;
+            const statusMetaChanged = statusSig !== lastLoadedStatusSigRef.current;
+
+            if (needInitialSentences || trIncreased) {
+              graceRef.current.deadline = Math.max(graceRef.current.deadline, now + 4500);
+              await loadData(true);
+              if (!live) return;
+              lastSeenTranslatedRef.current = data.translated_count;
+            } else if (
+              grace.mode === 'handoff' &&
+              statusMetaChanged &&
+              now - lastFullLoadAtRef.current >= 3000
+            ) {
+              await loadData(true);
+              if (!live) return;
+              lastSeenTranslatedRef.current = data.translated_count;
+            }
+
+            if (Date.now() >= graceRef.current.deadline) {
+              const needsFinalLoad =
+                lastFullLoadAtRef.current < graceRef.current.enteredAt + 1000 ||
+                statusSig !== lastLoadedStatusSigRef.current ||
+                data.translated_count !== translationStatsRef.current.both;
+              if (needsFinalLoad) {
+                await loadData(true);
+                if (!live) return;
+              }
+              clearGrace();
+              prevPhaseRef.current = 'idle';
+              lastSeenTranslatedRef.current = data.translated_count;
+              continuePolling = false;
+            } else {
+              nextDelay = 1300;
+            }
+          } else {
+            prevPhaseRef.current = 'idle';
             lastSeenTranslatedRef.current = data.translated_count;
             await loadData(true);
+            continuePolling = false;
+          }
+        } else {
+          const waitingForceOrRefetch =
+            grace.mode === 'handoff' &&
+            (grace.reason === 'refetch' || grace.reason === 'repair_force') &&
+            now < Math.min(grace.deadline, grace.enteredAt + (grace.reason === 'repair_force' ? 5000 : 10000));
+          if (waitingForceOrRefetch) {
+            patchVideo(data);
+            nextDelay = 1200;
+          } else {
+            clearGrace();
+            prevPhaseRef.current = 'idle';
+            lastSeenTranslatedRef.current = data.translated_count;
+            const stats = translationStatsRef.current;
+            if (
+              stats.total !== data.sentence_count ||
+              stats.both !== data.translated_count ||
+              statusSig !== lastLoadedStatusSigRef.current
+            ) {
+              await loadData(true);
+            } else {
+              patchVideo(data);
+            }
+            continuePolling = false;
           }
         }
       } catch {
         if (live) setPollError(true);
+        nextDelay = 1800;
       }
-      if (live) timer = window.setTimeout(poll, 1100);
+      if (live && continuePolling) {
+        timer = window.setTimeout(poll, nextDelay);
+      }
     };
+
     timer = window.setTimeout(poll, 450);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [working, videoId, loadData, sentences.length]);
+  }, [pollingActive, videoId, loadData, armGrace, clearGrace]);
 
-  // Automatic backfill when opening an untranslated historical real YouTube lesson
+  // One automatic fill per visit. Never refetch YouTube just to repair translations.
   useEffect(() => {
-    if (!video || working || video.channel === 'Слушай Built-in Fixture') return;
+    if (
+      !video ||
+      pollingActive ||
+      starting ||
+      rawLines ||
+      status === 'failed' ||
+      status === 'cancelled' ||
+      video.channel === 'Слушай Built-in Fixture'
+    ) return;
     if (autoRepairedVideoRef.current === video.id) return;
     if (sentences.length > 0) {
-      const missingAll = sentences.every((s) => !s.text_zh || !s.text_en);
-      if (missingAll && video.pipeline_stage !== 'completed') {
+      const needsFill =
+        video.language_code === 'en'
+          ? sentences.some((s) => !s.text_zh?.trim())
+          : sentences.some((s) => !s.text_zh?.trim() || !s.text_en?.trim());
+      const lastUpdate = Date.parse(video.caption_heartbeat_at || '');
+      const cooledDown = !Number.isFinite(lastUpdate) || Date.now() - lastUpdate >= 60_000;
+      if (needsFill && cooledDown && video.caption_error_code !== 'TASK_INTERRUPTED') {
         autoRepairedVideoRef.current = video.id;
-        api.runPipelineAction(video.id, 'auto_repair').then(() => loadData(true)).catch(() => {});
+        api
+          .runPipelineAction(video.id, 'retranslate', false)
+          .then(async () => {
+            await loadData(true);
+            const latest = latestVideoRef.current;
+            const alreadyActive = latest
+              ? isWorkingState(latest.caption_state, latest.pipeline_stage) ||
+                isEnhancingState(latest.caption_state, latest.pipeline_stage)
+              : false;
+            if (!alreadyActive && translationStatsRef.current.missingAny > 0) {
+              armGrace('handoff', 8000, 'repair', video.caption_heartbeat_at || '');
+            }
+          })
+          .catch(() => {});
       }
     }
-  }, [video, sentences, working, loadData]);
+  }, [video, sentences, rawLines, pollingActive, starting, status, loadData, armGrace]);
 
   // Dismiss right-click word menu on outside click / Escape
   useEffect(() => {
@@ -1175,12 +1843,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       textToCopy = parts.join('');
     }
     if (navigator.clipboard?.writeText) {
+      const copyMsg = withStress
+        ? '已复制带重音原文'
+        : videoLang === 'ru'
+          ? '已复制纯原文（不含重音符号）'
+          : '已复制原句';
       navigator.clipboard.writeText(textToCopy).then(
-        () => setNotice(withStress ? '已复制带重音原文' : '已复制纯原文（不含重音符号）'),
+        () => setSuccess({ text: copyMsg }),
         () => setNotice('复制失败，请手动选中复制'),
       );
     }
-  }, []);
+  }, [videoLang]);
 
   const handleStressUpdated = useCallback((detail: StressDetail) => {
     setAnalysis((prev) =>
@@ -1209,22 +1882,110 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   };
 
+  const detectedMismatchLang: LearningLanguage | null = useMemo(() => {
+    if (!video || sentences.length > 0 || video.caption_error_code !== 'LANGUAGE_NOT_FOUND') {
+      return null;
+    }
+    const raw = (video.caption_diagnostics?.detected_language || '').toLowerCase();
+    if ((raw === 'ru' || raw === 'en' || raw === 'es') && raw !== videoLang) {
+      return raw;
+    }
+    return null;
+  }, [video, sentences.length, videoLang]);
+
+  const handleSwitchLanguageAndRefetch = async (targetLang: LearningLanguage) => {
+    if (!video || starting || pollingActive) return;
+    setStarting(true);
+    setBatchStatus('');
+    try {
+      await api.updateVideo(video.id, { language_code: targetLang });
+      onSyncLanguage(targetLang);
+      await api.runPipelineAction(video.id, 'refetch_captions', true);
+      lastSeenTranslatedRef.current = -1;
+      await loadData(true);
+      setSuccess({ text: `已切换为${LANG_META[targetLang].zhName}并开始获取字幕` });
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '切换课程语言失败，请稍后重试');
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const localAlignInputRef = useRef<HTMLInputElement>(null);
+
+  const handleAlignLocalAudioFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !video || starting) return;
+    setShowRepairMenu(false);
+    setStarting(true);
+    setNotice('');
+    try {
+      await api.alignLocalAudio(video.id, file);
+      await loadData(true);
+      armGrace('handoff', 10000, 'repair_force', video.caption_heartbeat_at || '');
+      setSuccess({ text: '已启动本地音频离线逐词对齐（保留原字幕、译文与笔记）' });
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '启动本地音频对齐失败');
+    } finally {
+      setStarting(false);
+    }
+  };
+
   const runRepair = async (action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio', force = false) => {
-    if (!video) return;
+    if (!video || starting) return;
+    if (pollingActive) {
+      setNotice('后台任务正在进行中，请稍候完成后再操作');
+      return;
+    }
     if (action === 'refetch_captions' && sentences.length && !confirm('重新获取成功后将替换当前原文（保留笔记和收藏）。失败时保留现有字幕。继续？')) {
       return;
     }
     setShowRepairMenu(false);
     setStarting(true);
+    setBatchStatus('');
+    autoRepairedVideoRef.current = video.id;
+    const prevHeartbeat = video.caption_heartbeat_at || '';
     try {
       await api.runPipelineAction(video.id, action, force);
+      lastSeenTranslatedRef.current = -1;
       await loadData(true);
+      const latest = latestVideoRef.current;
+      const alreadyActive = latest
+        ? isWorkingState(latest.caption_state, latest.pipeline_stage) ||
+          isEnhancingState(latest.caption_state, latest.pipeline_stage)
+        : false;
+      const alreadyFilled =
+        action === 'retranslate' &&
+        !force &&
+        translationStatsRef.current.total > 0 &&
+        translationStatsRef.current.missingAny === 0;
+      if (!alreadyActive && !alreadyFilled) {
+        const reason: GraceReason =
+          action === 'refetch_captions' ? 'refetch' : force ? 'repair_force' : 'repair';
+        armGrace('handoff', 10000, reason, prevHeartbeat);
+      }
     } catch {
       setNotice('未能启动课程处理任务，请检查本地服务');
     } finally {
       setStarting(false);
     }
   };
+
+  const handleImported = useCallback(async () => {
+    autoRepairedVideoRef.current = videoId;
+    lastSeenTranslatedRef.current = -1;
+    setBatchStatus('');
+    await loadData(true);
+    const latest = latestVideoRef.current;
+    const alreadyActive = latest
+      ? isWorkingState(latest.caption_state, latest.pipeline_stage) ||
+        isEnhancingState(latest.caption_state, latest.pipeline_stage)
+      : false;
+    if (!alreadyActive && translationStatsRef.current.total > 0 && translationStatsRef.current.missingAny > 0) {
+      armGrace('handoff', 10000, 'import', latest?.caption_heartbeat_at || '');
+    }
+  }, [videoId, loadData, armGrace]);
 
   const toggleSentenceTranslation = useCallback((sentenceId: number) => {
     if (displayMode === 'blind' || displayMode === 'source_only') {
@@ -1320,16 +2081,55 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 <button className="ml-3 underline" onClick={() => {setSearchText('');setNotesOnly(false);}}>清除筛选</button>
               </div>
             ) : filteredSentences.length === 0 ? (
-              <div className="py-16 text-center space-y-3" style={{ color: 'var(--text-muted)' }}>
-                <p className="text-sm">也可使用本地字幕文件。</p>
-                <button
-                  onClick={() => setShowImport(true)}
-                  className="px-4 py-2 rounded text-sm text-white cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)' }}
-                >
-                  导入{videoLang === 'ru' ? '俄语' : '西班牙语'}字幕（SRT / VTT）
-                </button>
-              </div>
+              <section className="caption-empty" aria-busy={pollingActive}>
+                <BookOpenText size={25}/>
+                <h3>{pollingActive ? (enhancing ? '正在显示精听原文' : '正在准备精听原文') : status === 'cancelled' ? '已取消获取' : '暂时没有字幕'}</h3>
+                {pollingActive ? <>
+                  <progress aria-label="字幕获取进度" value={video.pipeline_progress || 5} max={100}/>
+                  <p>可以先播放视频，原文准备好后会自动显示。</p>
+                </> : <>
+                  <p>{video.caption_message || '可在下方重试获取字幕，或通过粘贴文字记录 / 导入字幕文件开始精听。'}</p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
+                    {detectedMismatchLang && (
+                      <button
+                        type="button"
+                        disabled={starting || pollingActive}
+                        onClick={() => void handleSwitchLanguageAndRefetch(detectedMismatchLang)}
+                        className="px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--accent)' }}
+                      >
+                        <Languages size={13} />
+                        {starting ? '正在切换…' : `切换为${LANG_META[detectedMismatchLang].zhName}并获取`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={starting || pollingActive}
+                      onClick={() => void runRepair('refetch_captions', true)}
+                      className={detectedMismatchLang
+                        ? 'px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50'
+                        : 'px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50'}
+                      style={detectedMismatchLang ? { borderColor: 'var(--border-subtle)' } : { backgroundColor: 'var(--accent)' }}
+                    >
+                      <RotateCw size={13} />
+                      {starting ? '正在重试…' : '重试获取字幕'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openImportModal('youtube_transcript')}
+                      className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      粘贴 YouTube 文字记录
+                    </button>
+                  </div>
+                  <details>
+                    <summary>其他导入方式</summary>
+                    <button onClick={() => openImportModal('file')}>导入 SRT / VTT</button>
+                    <button onClick={() => openImportModal('local_asr')}>本地音视频转写</button>
+                  </details>
+                </>}
+              </section>
             ) : (
               filteredSentences.map((s, idx) => {
                 const isActive = s.id === activeSentenceId;
@@ -1338,7 +2138,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   <SentenceRow
                     key={s.id}
                     sentence={s}
-                    nextSentence={nextSentence}
+                    nextSentence={nextSentence?.seq_index === s.seq_index + 1 ? nextSentence : null}
                     videoLang={videoLang}
                     isActive={isActive}
                     activeTokenIndex={isActive ? activeTokenIdx : -1}
@@ -1373,14 +2173,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                     onToggleWordLoop={(tok, row) => seekToWordAt(tok, row, 'loop')}
                     onPlayWordContext={(tok, row) => seekToWordAt(tok, row, 'context')}
                     onToggleSentenceLoop={() => setSingleLoop((v) => !v)}
-                    onChangeDrillRate={(r) => {
-                      setPlaybackRate(r);
-                      adapterRef.current?.setPlaybackRate(r);
-                    }}
+                    onChangeDrillRate={handleChangePlaybackRate}
                     onQuickSaveWord={handleQuickSaveWord}
                     onOpenWordInspector={(tok, row) => {
                       void openLookup('word', tok.surface, row, true);
-                      inspectRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      inspectRef.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' });
                     }}
                     onDismissFocusedWord={() => {
                       setFocusedWord(null);
@@ -1402,7 +2199,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       } else {
                         setEditingSentenceId(row.id);
                         setEditDraft({
-                          text_ru: row.text_ru,
+                          text_ru: row.source_line ?? row.text_ru,
                           text_zh: row.text_zh,
                           text_en: row.text_en,
                           start_ms: row.start_ms,
@@ -1418,20 +2215,46 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 );
               })
             )}
-  </>), [video, filteredSentences, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
+  </>), [video, pollingActive, enhancing, status, detectedMismatchLang, starting, openImportModal, filteredSentences, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
     focusedWord, wordLoopWindow, singleLoop, playbackRate, editingSentenceId, editDraft, noteId, noteDraft, noteBusy,
     displayMode, revealedSentences, collapsedTransIds, stressMode, showAmbiguousHint, copyWithStress, showMasteryColors, ruFontSize,
-    setRowRef, seekToSentence, handleCopySentence, handleClickWord, seekToWordAt, handleQuickSaveWord, openLookup,
+    setRowRef, seekToSentence, handleCopySentence, handleClickWord, seekToWordAt, handleChangePlaybackRate, handleQuickSaveWord, openLookup,
     handleTokenHoverStart, handleTokenHoverEnd, handleSentenceMouseUp, handleToggleBookmark,
     toggleSentenceTranslation, handleSaveNote, handleSaveEdit, handleMergeNext, handleRestoreOriginal]);
 
-  if (loading) {
-    return (
-      <div className="h-screen flex items-center justify-center text-sm" style={{ color: 'var(--text-muted)' }}>
-        正在加载学习工作台...
-      </div>
-    );
-  }
+  useEffect(()=>{
+    if (!success) return;
+    const id = setTimeout(()=>setSuccess(null), 2600);
+    return ()=>clearTimeout(id);
+  },[success]);
+  const [focusMode, setFocusMode] = useState(false);
+  useEffect(() => {
+    function dismiss(event: KeyboardEvent | PointerEvent) {
+      if (document.querySelector('dialog[open], [role="dialog"]') || contextMenu) return;
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== 'Escape' || document.fullscreenElement) return;
+        if (selectedLookup) closeLookup();
+        else if (readingOptions || drillOptions) {
+          setReadingOptions(false);
+          setDrillOptions(false);
+        } else setFocusMode(false);
+      } else if (event.target instanceof Element) {
+        if (!event.target.closest('.study-tools')) setReadingOptions(false);
+        if (selectedLookup && matchMedia('(max-width:850px), (max-height:680px)').matches &&
+            event.target.closest('.study-transcript') &&
+            !event.target.closest('button, input, textarea, .word-token, .word-drill-bar')) closeLookup();
+      }
+    }
+    document.addEventListener('keydown',dismiss);
+    document.addEventListener('pointerdown',dismiss);
+    return () => {
+      document.removeEventListener('keydown',dismiss);
+      document.removeEventListener('pointerdown',dismiss);
+    };
+  }, [selectedLookup, contextMenu, readingOptions, drillOptions, pauseOnLookup]);
+
+  if (loading) return <Skeleton study/>;
+  const scrubMax = Math.max(1000, durationMs || sentences.at(-1)?.end_ms || 0, currentTimeMs);
 
   if (error || !video) {
     return (
@@ -1443,7 +2266,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   }
 
   return (
-    <div className="study h-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-page)' }}>
+    <div data-focus={focusMode} className="study h-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-page)' }}>
+      {playerState === 'ended' ? <Toast key="ended" message="本次播放已完成"/> :
+        success && <Toast message={success.text}/>}
       {/* Slim Top Bar */}
       <header
         className="h-11 px-4 border-b flex items-center justify-between shrink-0 gap-3"
@@ -1451,7 +2276,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <button
-            onClick={async () => { await flush(); onBack(); }}
+            aria-label="返回资料库" onClick={async () => { await flush(); onBack(); }}
             className="px-2 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer hover:opacity-85 shrink-0"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
@@ -1474,8 +2299,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <ModeButtons focus={focusMode} toggle={()=>setFocusMode(v=>!v)}/>
           <button
-            aria-label="深度分析" title="深度分析" onClick={() => setShowInsights(true)}
+            aria-label="深度分析" data-tip="深度分析" onClick={() => setShowInsights(true)}
             className="px-2.5 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer"
             style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }}
           >
@@ -1483,7 +2309,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             深度分析
           </button>
           <button
-            aria-label="语料库" title="语料库" onClick={onOpenCorpus}
+            aria-label="语料库" data-tip="语料库" onClick={onOpenCorpus}
             className="px-2.5 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
@@ -1491,7 +2317,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             语料库
           </button>
           <button
-            aria-label="设置" title="设置" onClick={onOpenSettings}
+            aria-label="设置" data-tip="设置" onClick={onOpenSettings}
             className="px-2.5 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
@@ -1499,7 +2325,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             设置
           </button>
           <button
-            aria-label="切换主题" title="切换主题" onClick={onToggleDark}
+            aria-label="切换主题" data-tip="切换主题" onClick={onToggleDark}
             className="p-1.5 rounded border cursor-pointer"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
@@ -1552,7 +2378,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               type="range"
               aria-label="视频播放进度"
               min={0}
-              max={Math.max(1000, durationMs || sentences.at(-1)?.end_ms || 0, currentTimeMs)}
+              max={scrubMax}
+              aria-valuetext={formatMs(currentTimeMs)}
+              style={{'--played': (currentTimeMs / scrubMax * 100) + '%'} as React.CSSProperties}
               value={currentTimeMs}
               onChange={(e) => seekToMs(Number(e.target.value))}
               className="w-full h-1.5 accent-[var(--accent)] cursor-pointer"
@@ -1567,7 +2395,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   onClick={togglePlay}
                   className="px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1 cursor-pointer"
                   style={{ backgroundColor: 'var(--accent)' }}
-                  title="播放/暂停 (Space)"
+                  aria-label="播放/暂停" data-tip="播放/暂停 (Space)"
                 >
                   {playerState === 'playing' ? <Pause size={14} /> : <Play size={14} />}
                   {playerState === 'playing' ? '暂停' : '播放'}
@@ -1576,15 +2404,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   onClick={playPrev}
                   className="p-1.5 rounded border cursor-pointer"
                   style={{ borderColor: 'var(--border-subtle)' }}
-                  title="上一句 (A / ←)"
+                  aria-label="上一句" data-tip="上一句 (A / ←)"
                 >
-                  <ChevronLeft size={15} />
+                  <SkipBack size={15} />
                 </button>
                 <button
                   onClick={replayCurrent}
                   className="p-1.5 rounded border cursor-pointer"
                   style={{ borderColor: 'var(--border-subtle)' }}
-                  title="重播当前句 (R)"
+                  aria-label="重播当前句" data-tip="重播当前句 (R)"
                 >
                   <RotateCcw size={14} />
                 </button>
@@ -1592,12 +2420,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   onClick={playNext}
                   className="p-1.5 rounded border cursor-pointer"
                   style={{ borderColor: 'var(--border-subtle)' }}
-                  title="下一句 (D / →)"
+                  aria-label="下一句" data-tip="下一句 (D / →)"
                 >
-                  <ChevronRight size={15} />
+                  <SkipForward size={15} />
                 </button>
-                <button title="快退 5 秒" onClick={() => seekToMs(currentTimeMs - 5000)}><RotateCcw size={13}/>5</button>
-                <button title="快进 5 秒" onClick={() => seekToMs(currentTimeMs + 5000)}>5<RotateCw size={13}/></button>
+                <button aria-label="快退 5 秒" data-tip="快退 5 秒" onClick={() => seekToMs(liveTimeMsRef.current - 5000)}><RotateCcw size={13}/>5</button>
+                <button aria-label="快进 5 秒" data-tip="快进 5 秒" onClick={() => seekToMs(liveTimeMsRef.current + 5000)}>5<RotateCw size={13}/></button>
                 <span className="text-xs font-mono ml-1" style={{ color: 'var(--text-secondary)' }}>
                   {formatMs(currentTimeMs)} / {formatMs(durationMs)}
                 </span>
@@ -1639,14 +2467,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
                 <select
                   value={playbackRate}
-                  onChange={(e) => {
-                    const r = Number(e.target.value);
-                    setPlaybackRate(r);
-                    adapterRef.current?.setPlaybackRate(r);
-                  }}
+                  onChange={(e) => handleChangePlaybackRate(Number(e.target.value))}
                   className="text-xs px-2 py-1 rounded border"
                   style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                  title="播放倍速"
+                  aria-label="播放倍速" title="播放倍速"
                 >
                   {rates.map((r) => (
                     <option key={r} value={r}>{r}x</option>
@@ -1676,36 +2500,37 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             {/* Listening Drill Controls */}
             <div className="flex items-center gap-1.5 flex-wrap text-xs">
               <button
-                onClick={() => setSingleLoop((v) => !v)}
+                aria-pressed={singleLoop} onClick={() => setSingleLoop((v) => !v)}
                 className="px-2 py-1 rounded border flex items-center gap-1 cursor-pointer"
                 style={{
                   borderColor: singleLoop ? 'var(--accent)' : 'var(--border-subtle)',
                   backgroundColor: singleLoop ? 'var(--accent-soft)' : 'transparent',
                   color: singleLoop ? 'var(--accent)' : 'var(--text-secondary)',
                 }}
-                title="单句循环 (L)"
+                aria-label="单句循环" data-tip="单句循环 (L)"
               >
                 <Repeat size={12} />
-                单句循环
+                {singleLoop ? `复读 ×${repeatTarget || '∞'}` : '单句循环'}
               </button>
 
               <button
-                onClick={() => setAutoPause((v) => !v)}
+                aria-pressed={autoPause} onClick={() => setAutoPause((v) => !v)}
                 className="px-2 py-1 rounded border cursor-pointer"
                 style={{
                   borderColor: autoPause ? 'var(--accent)' : 'var(--border-subtle)',
                   backgroundColor: autoPause ? 'var(--accent-soft)' : 'transparent',
                   color: autoPause ? 'var(--accent)' : 'var(--text-secondary)',
                 }}
-                title="每句结束自动暂停 (P)"
+                aria-label="每句结束自动暂停" data-tip="每句结束自动暂停 (P)"
               >
                 句末暂停
               </button>
 
               <button
-                onClick={() => {
-                  if (abStartMs === null) setAbStartMs(currentTimeMs);
-                  else if (abEndMs === null) setAbEndMs(Math.max(currentTimeMs, abStartMs + 500));
+                aria-pressed={abStartMs !== null} onClick={() => {
+                  const nowMs = liveTimeMsRef.current;
+                  if (abStartMs === null) setAbStartMs(nowMs);
+                  else if (abEndMs === null) setAbEndMs(Math.max(nowMs, abStartMs + 500));
                   else {
                     setAbStartMs(null);
                     setAbEndMs(null);
@@ -1725,11 +2550,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                     : `A-B ${formatMs(abStartMs)}-${formatMs(abEndMs)} ✕`}
               </button>
 
-              <button className="study-options" onClick={() => setDrillOptions(v => !v)} aria-expanded={drillOptions}><SlidersHorizontal size={14}/>练习设置</button>
-              <button className="study-local" title={localFile?.name || "临时播放本地音视频，仅在本机读取"} onClick={() => {
+              <button className="study-options" aria-label="练习设置及音量" data-tip="练习设置及音量" onClick={() => setDrillOptions(v => !v)} aria-expanded={drillOptions}><SlidersHorizontal size={14}/>练习设置</button>
+              <button className="study-local" aria-label={localFile ? "切回 YouTube" : "本地播放"} title={localFile?.name || "临时播放本地音视频，仅在本机读取"} onClick={() => {
                 if (localFile) setLocalFile(null);
                 else document.getElementById('study-file')?.click();
-              }}><MonitorPlay size={14}/>{localFile ? "切回 YouTube" : "本地播放"}</button>
+              }}><MonitorPlay size={14}/><span>{localFile ? "切回 YouTube" : "本地播放"}</span></button>
               <input id="study-file" type="file" hidden accept="audio/*,video/*" onChange={e => {
                 if (e.target.files?.[0]) setLocalFile(e.target.files[0]); e.target.value='';
               }}/>
@@ -1822,8 +2647,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               />
             ) : (
               <div className="study-hints">
-                <strong><BookOpenText size={17}/> 单词精听 & 随文查词</strong>
-                <p>单击任意单词立即定位原声重听（悬停看释义，拖动划选译词组，右键或下方精听条可单听/循环/调速）。</p>
+                <strong><BookOpenText size={17}/> {singleLoop ? '单句复读' : autoPause ? '逐句精听' : '连续播放'}</strong>
+                <section className="practice-speeds" aria-label="常用语速">
+                  {[0.75, 1, 1.25, 1.5].filter(rate => rates.includes(rate)).map(rate =>
+                    <button key={rate} aria-pressed={playbackRate === rate} onClick={() => handleChangePlaybackRate(rate)}>{rate}×</button>)}
+                </section>
+                <p>点词从该词起播并查义。{pauseOnLookup ? '划选短语时暂停播放。' : '划选可查短语。'}点击时间戳可从句首重听。</p>
                 <div><kbd>Space</kbd>播放 / 暂停 <kbd>←</kbd><kbd>→</kbd>切换句子 <kbd>R</kbd>重听 <kbd>L</kbd>循环</div>
               </div>
             )}
@@ -1840,7 +2669,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         />
 
         {/* RIGHT PANE: Transcript Toolbar + Independent Scrolling Sentences */}
-        <section className="flex-1 h-full flex flex-col min-w-0 relative" style={{ backgroundColor: 'var(--bg-page)' }}>
+        <section aria-label="字幕阅读区" className="reader flex-1 h-full flex flex-col min-w-0 min-h-0 relative" style={{ backgroundColor: 'var(--bg-page)' }}>
+          {sentences.length>0 && <div className="reading-position" aria-label="字幕位置">
+            <span>{videoLangMeta.readingHeading}</span>
+            <span className="reader-lang-badge" data-lang={videoLang} title={`当前语种：${videoLangMeta.zhName}`}>
+              {videoLang.toUpperCase()}
+            </span>
+            <progress aria-label="当前句位置" max={sentences.length} value={activeIndex+1}/>
+            <span>{activeIndex<0?'–':activeIndex+1} / {sentences.length}</span>
+          </div>}
           {/* Transcript Toolbar */}
           <div
             className="study-tools px-4 py-2 border-b flex flex-wrap items-center gap-2 text-xs shrink-0"
@@ -1857,57 +2694,93 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               />
             </div>
 
-            {/* 5 Trilingual Display Modes + quick toggles */}
-            <select
-              aria-label="字幕显示模式"
-              value={displayMode}
-              onChange={(e) => setDisplayMode(e.target.value as DisplayMode)}
-              className="px-2 py-1 rounded border text-xs"
-              style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-              title="切换字幕显示模式（自动记忆）"
-            >
-              <option value="all">{videoLang === 'es' ? '西' : '俄'} + 中 + 英</option>
-              <option value="source_zh">原文 + 中文</option>
-              <option value="source_en">原文 + 英文</option>
-              <option value="source_only">仅原文</option>
-              <option value="blind">盲听隐藏</option>
-            </select>
+            {/* Display Modes + quick toggles */}
+            {isEnglish ? (
+              <>
+                <select
+                  aria-label="字幕显示模式"
+                  value={displayMode === 'all' ? 'source_zh' : displayMode === 'source_en' ? 'source_only' : displayMode}
+                  onChange={(e) => setDisplayMode(e.target.value as DisplayMode)}
+                  className="px-2 py-1 rounded border text-xs"
+                  style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                  title="切换双语字幕显示模式（自动记忆）"
+                >
+                  <option value="source_zh">英 + 中（双语）</option>
+                  <option value="source_only">仅英文</option>
+                  <option value="blind">盲听隐藏</option>
+                </select>
+                <button
+                  title="中文翻译"
+                  aria-pressed={displayMode === 'all' || displayMode === 'source_zh'}
+                  onClick={() =>
+                    setDisplayMode((m) =>
+                      m === 'all' || m === 'source_zh' ? 'source_only' : 'source_zh',
+                    )
+                  }
+                  className="px-2 py-1 rounded border cursor-pointer font-medium"
+                  style={{
+                    borderColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--border-subtle)',
+                    backgroundColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent-soft)' : 'transparent',
+                    color: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--text-muted)',
+                  }}
+                >
+                  中
+                </button>
+              </>
+            ) : (
+              <>
+                <select
+                  aria-label="字幕显示模式"
+                  value={displayMode}
+                  onChange={(e) => setDisplayMode(e.target.value as DisplayMode)}
+                  className="px-2 py-1 rounded border text-xs"
+                  style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                  title="切换字幕显示模式（自动记忆）"
+                >
+                  <option value="all">{videoLangMeta.short} + 中 + 英</option>
+                  <option value="source_zh">原文 + 中文</option>
+                  <option value="source_en">原文 + 英文</option>
+                  <option value="source_only">仅原文</option>
+                  <option value="blind">盲听隐藏</option>
+                </select>
 
-            <button
-              aria-pressed={displayMode === 'all' || displayMode === 'source_zh'}
-              onClick={() =>
-                setDisplayMode((m) =>
-                  m === 'all' ? 'source_en' : m === 'source_zh' ? 'source_only' : m === 'source_en' ? 'all' : 'source_zh',
-                )
-              }
-              className="px-2 py-1 rounded border cursor-pointer font-medium"
-              style={{
-                borderColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--border-subtle)',
-                backgroundColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent-soft)' : 'transparent',
-                color: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--text-muted)',
-              }}
-            >
-              中
-            </button>
-            <button
-              aria-pressed={displayMode === 'all' || displayMode === 'source_en'}
-              onClick={() =>
-                setDisplayMode((m) =>
-                  m === 'all' ? 'source_zh' : m === 'source_en' ? 'source_only' : m === 'source_zh' ? 'all' : 'source_en',
-                )
-              }
-              className="px-2 py-1 rounded border cursor-pointer font-medium"
-              style={{
-                borderColor: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent)' : 'var(--border-subtle)',
-                backgroundColor: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent-soft)' : 'transparent',
-                color: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent)' : 'var(--text-muted)',
-              }}
-            >
-              EN
-            </button>
+                <button
+                  title="中文翻译" aria-pressed={displayMode === 'all' || displayMode === 'source_zh'}
+                  onClick={() =>
+                    setDisplayMode((m) =>
+                      m === 'all' ? 'source_en' : m === 'source_zh' ? 'source_only' : m === 'source_en' ? 'all' : 'source_zh',
+                    )
+                  }
+                  className="px-2 py-1 rounded border cursor-pointer font-medium"
+                  style={{
+                    borderColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--border-subtle)',
+                    backgroundColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent-soft)' : 'transparent',
+                    color: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--text-muted)',
+                  }}
+                >
+                  中
+                </button>
+                <button
+                  title="英文翻译" aria-pressed={displayMode === 'all' || displayMode === 'source_en'}
+                  onClick={() =>
+                    setDisplayMode((m) =>
+                      m === 'all' ? 'source_zh' : m === 'source_en' ? 'source_only' : m === 'source_zh' ? 'all' : 'source_en',
+                    )
+                  }
+                  className="px-2 py-1 rounded border cursor-pointer font-medium"
+                  style={{
+                    borderColor: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent)' : 'var(--border-subtle)',
+                    backgroundColor: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent-soft)' : 'transparent',
+                    color: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent)' : 'var(--text-muted)',
+                  }}
+                >
+                  EN
+                </button>
+              </>
+            )}
             <button
               aria-pressed={displayMode === 'blind'}
-              onClick={() => setDisplayMode((m) => (m === 'blind' ? 'all' : 'blind'))}
+              onClick={() => setDisplayMode((m) => (m === 'blind' ? previousMode.current : 'blind'))}
               className="px-2 py-1 rounded border cursor-pointer flex items-center gap-1"
               style={{
                 borderColor: displayMode === 'blind' ? 'var(--accent)' : 'var(--border-subtle)',
@@ -1917,12 +2790,74 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               title="盲听模式：隐藏字幕文本"
             >
               <EyeOff size={12} />
-              盲听
+              {displayMode === 'blind' ? '看原文' : '盲听'}
             </button>
 
+            <button className="study-options follow-toggle" aria-pressed={autoFollow && !userScrolledAway}
+              aria-label="自动跟随当前句" onClick={() => {
+                setAutoFollow(!autoFollow || userScrolledAway);
+                setUserScrolledAway(false);
+              }}><Target size={14}/><span>{userScrolledAway ? '恢复跟随' : '跟随'}</span></button>
             <button className="study-options" onClick={() => setReadingOptions(v=>!v)} aria-expanded={readingOptions}><SlidersHorizontal size={14}/>阅读</button>
-            <button title="只看笔记" aria-pressed={notesOnly} className="study-options" onClick={() => setNotesOnly(v=>!v)}><StickyNote size={14}/></button>
+            <button aria-label="只看笔记" data-tip="只看笔记" aria-pressed={notesOnly} className="study-options" onClick={() => setNotesOnly(v=>!v)}><StickyNote size={14}/></button>
+            {/* Permanent compact subtitle sync offset fine-tuning */}
+            <div
+              role="group"
+              aria-label="字幕偏移微调"
+              title="字幕时间偏移微调（点击中间归零；负值提前，正值延后）"
+              className="inline-flex items-center border rounded-md overflow-hidden shrink-0 whitespace-nowrap"
+              style={{
+                borderColor: subtitleOffsetMs !== 0 ? 'var(--accent)' : 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-page)',
+              }}
+            >
+              <button
+                type="button"
+                aria-label="字幕提前 0.2 秒"
+                onClick={() => adjustSubtitleOffset(subtitleOffsetMs - 200)}
+                className="px-1.5 py-0.5 text-[11px] font-mono cursor-pointer hover:bg-[var(--bg-subtle)]"
+                style={{ color: 'var(--text-secondary)', borderRadius: 0 }}
+              >
+                -0.2s
+              </button>
+              <button
+                type="button"
+                aria-label="重置字幕偏移为 0"
+                title={subtitleOffsetMs === 0 ? '字幕时间偏移 0.0s（点击归零）' : `当前字幕偏移 ${formatOffsetSec(subtitleOffsetMs)}（点击归零）`}
+                onClick={() => adjustSubtitleOffset(0)}
+                className="px-1.5 py-0.5 text-[11px] font-mono border-x cursor-pointer hover:bg-[var(--bg-subtle)] min-w-[46px] text-center"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  color: subtitleOffsetMs !== 0 ? 'var(--accent)' : 'var(--text-muted)',
+                  backgroundColor: subtitleOffsetMs !== 0 ? 'var(--accent-soft)' : 'transparent',
+                  borderRadius: 0,
+                }}
+              >
+                {formatOffsetSec(subtitleOffsetMs)}
+              </button>
+              <button
+                type="button"
+                aria-label="字幕延后 0.2 秒"
+                onClick={() => adjustSubtitleOffset(subtitleOffsetMs + 200)}
+                className="px-1.5 py-0.5 text-[11px] font-mono cursor-pointer hover:bg-[var(--bg-subtle)]"
+                style={{ color: 'var(--text-secondary)', borderRadius: 0 }}
+              >
+                +0.2s
+              </button>
+            </div>
             {readingOptions && <div className="study-menu">
+            {videoLang === 'ru' && (
+              <button type="button" className="study-options" aria-pressed={rawLines} disabled={pollingActive}
+                onClick={() => {
+                  rawLinesRef.current = !rawLines;
+                  setRawLines(!rawLines);
+                  setEditingSentenceId(null);
+                  setReadingOptions(false);
+                  void loadData(true);
+                }}>
+                {rawLines ? '按俄语原句显示' : '查看原始分行'}
+              </button>
+            )}
             {supportsStress && (
               <>
                 <select
@@ -1978,20 +2913,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               词色
             </button>
 
-            <button
-              onClick={() => {
-                setAutoFollow((v) => !v);
-                setUserScrolledAway(false);
-              }}
-              className="px-2 py-1 rounded border cursor-pointer"
-              style={{
-                borderColor: autoFollow ? 'var(--accent)' : 'var(--border-subtle)',
-                color: autoFollow ? 'var(--accent)' : 'var(--text-muted)',
-              }}
-            >
-              跟随
-            </button>
-
             {/* Font size */}
             <div className="flex items-center border rounded overflow-hidden" style={{ borderColor: 'var(--border-subtle)' }}>
               <button onClick={() => setRuFontSize((s) => Math.max(18, s - 1))} className="px-1.5 py-1 cursor-pointer hover:bg-[var(--bg-subtle)]">A-</button>
@@ -2003,35 +2924,35 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               {[1.35,1.6,1.9,2.2].map(v => <option key={v} value={v}>行距 {v}</option>)}
             </select>
 
-            {/* Subtitle offset calibration */}
-            <div className="flex items-center border rounded overflow-hidden" style={{ borderColor: 'var(--border-subtle)' }} title="全局字幕时间偏移校准">
-              <button onClick={() => setSubtitleOffsetMs((o) => o - 100)} className="px-1.5 py-1 cursor-pointer hover:bg-[var(--bg-subtle)]">-0.1s</button>
-              <button onClick={() => setSubtitleOffsetMs(0)} className="px-1.5 py-1 cursor-pointer font-mono" style={{ color: subtitleOffsetMs !== 0 ? 'var(--accent)' : 'var(--text-muted)' }}>
+            {/* Subtitle offset fine calibration (±0.1s) */}
+            <div className="flex items-center border rounded overflow-hidden" style={{ borderColor: 'var(--border-subtle)' }} title="全局字幕时间偏移细调（±0.1s，点击中间归零）">
+              <button type="button" onClick={() => adjustSubtitleOffset(subtitleOffsetMs - 100)} className="px-1.5 py-1 cursor-pointer hover:bg-[var(--bg-subtle)]">-0.1s</button>
+              <button type="button" onClick={() => adjustSubtitleOffset(0)} className="px-1.5 py-1 cursor-pointer font-mono" style={{ color: subtitleOffsetMs !== 0 ? 'var(--accent)' : 'var(--text-muted)' }}>
                 {subtitleOffsetMs >= 0 ? `+${subtitleOffsetMs}` : subtitleOffsetMs}ms
               </button>
-              <button onClick={() => setSubtitleOffsetMs((o) => o + 100)} className="px-1.5 py-1 cursor-pointer hover:bg-[var(--bg-subtle)]">+0.1s</button>
+              <button type="button" onClick={() => adjustSubtitleOffset(subtitleOffsetMs + 100)} className="px-1.5 py-1 cursor-pointer hover:bg-[var(--bg-subtle)]">+0.1s</button>
             </div>
 
             </div>}
-            <button
-              onClick={() => setShowImport(true)} title="导入字幕" aria-label="导入字幕"
+            {sentences.length > 0 && <div className="caption-actions" role="group" aria-label="字幕管理">
+            {readingOptions && <button
+              onClick={() => openImportModal('youtube_transcript')} data-tip="手动添加字幕" aria-label="导入字幕"
               className="px-2.5 py-1 rounded border flex items-center gap-1 cursor-pointer"
-              style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }}
+              style={{ borderColor: 'var(--border-subtle)' }}
             >
-              <FileUp size={13} />
-              导入字幕
-            </button>
-
+              <FileUp size={13} />导入字幕
+            </button>}
             <button
-              onClick={handleBatchTranslate} title="批量翻译" aria-label="批量翻译"
-              disabled={batchBusy || sentences.length === 0}
+              onClick={handleBatchTranslate} data-tip="批量翻译" aria-label="批量翻译"
+              aria-busy={batchBusy || isTranslating} disabled={batchBusy || starting || pollingActive || sentences.length === 0}
               className="px-2.5 py-1 rounded border flex items-center gap-1 cursor-pointer disabled:opacity-50"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               <Languages size={13} />
-              {batchBusy ? '翻译中...' : '批量翻译'}
+              {batchBusy || isTranslating ? '翻译中...' : '批量翻译'}
             </button>
 
+            </div>}
             {batchStatus && (
               <span className="text-[11px]" style={{ color: 'var(--accent)' }}>
                 {batchStatus}
@@ -2048,7 +2969,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                     智能断句预览
                   </button>
                   {supportsStress && (
-                    <button type="button" disabled={stressReverifying} className="underline cursor-pointer" onClick={() => void handleReverifyStress()}>
+                    <button type="button" aria-busy={stressReverifying} disabled={stressReverifying} className="underline cursor-pointer" onClick={() => void handleReverifyStress()}>
                       {stressReverifying ? '核验中…' : '核验重音'}
                     </button>
                   )}
@@ -2056,23 +2977,85 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               )}
             </div>
           )}
-          {video.channel !== 'Слушай Built-in Fixture' && (
+          {video.channel !== 'Слушай Built-in Fixture' && (() => {
+            const hasMissingTranslation =
+              !working && !enhancing && !transitionWatching && translationStats.total > 0 && translationStats.missingAny > 0;
+            const translationPct =
+              translationStats.total > 0
+                ? isEnglish
+                  ? Math.round((translationStats.zh / translationStats.total) * 100)
+                  : Math.round(((translationStats.zh + translationStats.en) / (translationStats.total * 2)) * 100)
+                : 0;
+            const pipelineBarPct = isTranslating && translationStats.total > 0
+              ? Math.max(8, Math.min(100, translationPct))
+              : transitionWatching
+                ? Math.max(8, Math.min(100, translationPct || 12))
+                : Math.max(8, video.pipeline_progress || 12);
+            const progressPair = isEnglish
+              ? `中译 ${translationStats.zh}/${translationStats.total}`
+              : `中 ${translationStats.zh}/${translationStats.total} · 英 ${translationStats.en}/${translationStats.total}`;
+            const statusText = working
+              ? pollError
+                ? '服务连接中断，正在重连…'
+                : `${video.caption_message || stageLabelMap[stage] || '正在自动处理课程…'}${elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ''}`
+              : enhancing
+                ? pollError
+                  ? '服务连接中断，正在重连…'
+                  : isTranslating && translationStats.total > 0
+                    ? `后台翻译中 · ${progressPair}${elapsedSec > 0 ? ` · ${elapsedSec}s` : ''}`
+                    : `${video.caption_message || stageLabelMap[stage] || '字幕已就绪 · 正在后台生成翻译…'}${elapsedSec > 0 ? ` · ${elapsedSec}s` : ''}`
+                : transitionWatching
+                  ? pollError
+                    ? '服务连接中断，正在重连…'
+                    : translationStats.total > 0
+                      ? `${graceMode === 'handoff' ? '正在启动后台翻译' : '正在同步翻译进度'} · ${progressPair}`
+                      : '正在准备后台处理…'
+                  : (status === 'failed' || status === 'cancelled') && sentences.length === 0
+                    ? (video.caption_message || ({
+                        NO_CAPTIONS: '该视频未提供可用字幕轨道',
+                        LANGUAGE_NOT_FOUND: '未找到对应语言字幕轨道',
+                        RATE_LIMITED: 'YouTube 接口暂时限流 · 请稍后重试',
+                        REQUEST_BLOCKED: 'YouTube 访问受限 · 可重试或粘贴文字记录',
+                        NETWORK_TIMEOUT: '字幕抓取超时 · 可点击重试',
+                        TASK_INTERRUPTED: '字幕获取已取消',
+                      }[video.caption_error_code || ''] || '自动获取未完成 · 可点击重试'))
+                    : hasMissingTranslation
+                      ? `${status === 'failed' || status === 'cancelled'
+                          ? '已保留原字幕'
+                          : (isEnglish ? translationStats.zh > 0 : translationStats.zh > 0 || translationStats.en > 0)
+                            ? '部分翻译未完成'
+                            : '原文已就绪 · 待补全翻译'} · ${progressPair}`
+                      : status === 'failed' || status === 'cancelled'
+                        ? '已保留原字幕'
+                        : sentences.length
+                          ? [
+                              progressPair,
+                              video.caption_diagnostics?.final_source?.startsWith('caption_cache')
+                                ? '本地字幕缓存'
+                                : video.caption_diagnostics?.final_source?.startsWith('youtube_panel')
+                                  ? '公开文字记录'
+                                  : '原文已就绪',
+                              video.word_timing_coverage ? `词级对齐 ${Math.round(video.word_timing_coverage * 100)}%` :
+                                video.word_timing_source === 'unaligned' ? '无精确时间同步' :
+                                video.caption_diagnostics?.final_source?.startsWith('youtube_panel')
+                                  ? ((video.caption_message || '').includes('毫秒级') ? '毫秒级段首锚点 · 词轴估算' : '整秒起点 · 结束时间估算')
+                                  : '句级时间轴',
+                            ].join(' · ')
+                          : '尚未获取原文';
+            const statusTitle = [
+              video.caption_message || '',
+              translationStats.total > 0 && (isTranslating || transitionWatching || hasMissingTranslation)
+                ? isEnglish
+                  ? `中文 ${translationStats.zh}/${translationStats.total}`
+                  : `中文 ${translationStats.zh}/${translationStats.total}，英文 ${translationStats.en}/${translationStats.total}`
+                : '',
+            ].filter(Boolean).join(' · ');
+
+            return (
             <>
               <div role="status" className="study-fixture flex items-center gap-2 justify-between relative">
-                <span className="truncate">
-                  {working
-                    ? pollError
-                      ? '服务连接中断，正在重连…'
-                      : `${video.caption_message || '正在自动处理课程…'}${elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ''}`
-                    : status === 'failed' || status === 'cancelled'
-                      ? `${video.caption_message || '字幕获取未完成'}${video.caption_error_code ? ` [${video.caption_error_code}]` : ''}${sentences.length ? ' · 已保留原字幕' : ''}`
-                      : sentences.length
-                        ? `${video.caption_message || '字幕已就绪'}${
-                            video.word_timing_coverage
-                              ? ` · 词轴 ${Math.round(video.word_timing_coverage * 100)}%`
-                              : ' · 句内估算词位'
-                          }`
-                        : '尚未获取原文'}
+                <span className="truncate" title={statusTitle}>
+                  {statusText}
                 </span>
                 {working ? (
                   <button
@@ -2088,22 +3071,27 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   <div className="relative shrink-0 flex items-center gap-3">
                     {(status === 'failed' || status === 'cancelled') && sentences.length === 0 ? (
                       <>
+                        {detectedMismatchLang && (
+                          <button
+                            type="button"
+                            disabled={starting || pollingActive}
+                            className="underline flex items-center gap-1 cursor-pointer font-medium"
+                            style={{ color: 'var(--accent)' }}
+                            onClick={() => void handleSwitchLanguageAndRefetch(detectedMismatchLang)}
+                          >
+                            <Languages size={12} />
+                            {starting ? '正在切换…' : `切换为${LANG_META[detectedMismatchLang].zhName}并获取`}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          disabled={starting}
+                          disabled={starting || pollingActive}
                           className="underline flex items-center gap-1 cursor-pointer font-medium"
-                          style={{ color: 'var(--accent)' }}
+                          style={{ color: detectedMismatchLang ? 'var(--text-secondary)' : 'var(--accent)' }}
                           onClick={() => void runRepair('refetch_captions', true)}
                         >
                           <RotateCw size={12} />
                           {starting ? '正在重试…' : '重试获取字幕'}
-                        </button>
-                        <button
-                          type="button"
-                          className="underline cursor-pointer"
-                          onClick={() => setShowImport(true)}
-                        >
-                          手动导入字幕
                         </button>
                         {video.caption_diagnostics?.events && video.caption_diagnostics.events.length > 0 && (
                           <button
@@ -2118,16 +3106,39 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       </>
                     ) : (
                       <>
+                        {hasMissingTranslation && (
+                          <button
+                            type="button"
+                            disabled={starting || batchBusy || pollingActive}
+                            className="underline flex items-center gap-1 cursor-pointer font-medium disabled:opacity-50"
+                            style={{ color: 'var(--accent)' }}
+                            title={isEnglish ? '仅补全缺失的中文翻译，保留已有译文' : '仅补全缺失的中文或英文翻译，保留已有译文'}
+                            onClick={() => void runRepair('retranslate', false)}
+                          >
+                            <Languages size={12} />
+                            {starting ? '启动中…' : '补全缺失翻译'}
+                          </button>
+                        )}
+                        {video.caption_diagnostics?.events && video.caption_diagnostics.events.length > 0 && (
+                          <button
+                            type="button"
+                            className="underline cursor-pointer"
+                            style={{ color: 'var(--text-muted)' }}
+                            onClick={() => setShowDiag((v) => !v)}
+                          >
+                            {showDiag ? '收起诊断' : '诊断详情'}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          disabled={starting}
-                          className="underline flex items-center gap-1 cursor-pointer"
+                          disabled={starting || pollingActive}
+                          className="underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           onClick={() => setShowRepairMenu((v) => !v)}
                         >
                           <Wrench size={12} />
                           {status === 'failed' ? '重试/修复' : '课程修复'}
                         </button>
-                        {showRepairMenu && (
+                        {showRepairMenu && !pollingActive && (
                           <div className="word-context-menu" style={{ position: 'absolute', right: 0, top: '100%', marginTop: 4 }}>
                             <button type="button" onClick={() => void openUpgradePreview()}>
                               智能断句{supportsStress ? '与重音' : ''}升级预览
@@ -2146,11 +3157,25 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                             <button type="button" onClick={() => void runRepair('align_words', true)}>
                               补全精确单词时间戳
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowRepairMenu(false);
+                                localAlignInputRef.current?.click();
+                              }}
+                            >
+                              用本地音频对齐当前字幕（离线 95%+，保留笔记）
+                            </button>
                             <button type="button" onClick={() => void runRepair('verify_audio', true)}>
                               音频抽样三级复验
                             </button>
+                            {translationStats.missingAny > 0 && (
+                              <button type="button" onClick={() => void runRepair('retranslate', false)}>
+                                {isEnglish ? '补全缺失中文翻译（保留已有）' : '补全缺失中英翻译（保留已有）'}
+                              </button>
+                            )}
                             <button type="button" onClick={() => void runRepair('retranslate', true)}>
-                              重新生成中英翻译
+                              {isEnglish ? '重新生成中文翻译' : '重新生成中英翻译'}
                             </button>
                             <button type="button" onClick={() => void runRepair('refetch_captions', true)}>
                               重新获取原文字幕
@@ -2159,35 +3184,50 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                         )}
                       </>
                     )}
+                    <input
+                      ref={localAlignInputRef}
+                      type="file"
+                      accept=".mp3,.m4a,.wav,.ogg,.flac,.aac,.opus,.mp4,.webm,.mkv,.mov,audio/*,video/*"
+                      hidden
+                      onChange={(e) => void handleAlignLocalAudioFile(e)}
+                    />
                   </div>
                 )}
               </div>
               {showDiag && video.caption_diagnostics?.events && video.caption_diagnostics.events.length > 0 && (
                 <div
-                  className="px-4 py-2 border-b text-[11px] font-mono space-y-1 max-h-36 overflow-y-auto"
+                  className="px-4 py-2 border-b text-[11px] font-mono space-y-1 max-h-48 overflow-y-auto"
                   style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
                 >
                   <div>
-                    任务 {video.caption_diagnostics.task_id?.slice(0, 8)} · 耗时 {video.caption_diagnostics.elapsed_ms ?? 0}ms · 来源 {video.caption_diagnostics.provider || '—'}
+                    任务 {video.caption_diagnostics.task_id?.slice(0, 8)} · 耗时 {video.caption_diagnostics.elapsed_ms ?? 0}ms · 最终来源 {video.caption_diagnostics.final_source || video.caption_diagnostics.provider || '—'}
+                    {video.caption_diagnostics.fallback_reason ? ` · fallback: ${video.caption_diagnostics.fallback_reason}` : ''}
                   </div>
                   {video.caption_diagnostics.events.map((ev, i) => (
                     <div key={i}>
                       [{ev.elapsed_ms ?? 0}ms] {ev.stage} ({ev.provider || '-'}) → {ev.status}
+                      {ev.language_code ? ` lang=${ev.language_code}` : ''}
+                      {ev.is_generated != null ? (ev.is_generated ? ' [auto]' : ' [manual]') : ''}
+                      {ev.http_status != null ? ` http=${ev.http_status}` : ''}
                       {ev.error_code ? ` [${ev.error_code}]` : ''}
+                      {ev.exception_type ? ` (${ev.exception_type})` : ''}
                       {ev.tracks_count != null ? ` tracks=${ev.tracks_count}` : ''}
                       {ev.cues_count != null ? ` cues=${ev.cues_count}` : ''}
+                      {ev.valid_text_length != null ? ` chars=${ev.valid_text_length}` : ''}
+                      {ev.selection_reason ? ` · ${ev.selection_reason}` : ''}
                       {ev.detail ? ` · ${ev.detail}` : ''}
                     </div>
                   ))}
                 </div>
               )}
-              {working && (
+              {(working || enhancing || transitionWatching) && (
                 <div className="study-pipeline-bar" aria-hidden="true">
-                  <div style={{ width: `${Math.max(8, video.pipeline_progress || 15)}%` }} />
+                  <div style={{ width: `${pipelineBarPct}%` }} />
                 </div>
               )}
             </>
-          )}
+            );
+          })()}
           {/* Subtitle List (Editorial typography-first, independent scroll) */}
           <div
             ref={subtitleListRef}
@@ -2214,7 +3254,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               style={{ backgroundColor: 'var(--accent)' }}
             >
               <Target size={13} />
-              回到当前播放位置
+              回到第 {activeIndex + 1} 句
             </button>
           )}
         </section>
@@ -2240,7 +3280,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         >
           <div className="flex items-baseline justify-between gap-2">
             <div className="flex items-baseline gap-1.5">
-              <span className="ru-text font-semibold text-sm">{hoverTip.word}</span>
+              <span className="ru-text font-semibold text-sm" lang={videoLang}>{hoverTip.word}</span>
               {hoverTip.lemma && hoverTip.lemma !== hoverTip.word.toLowerCase() && (
                 <span style={{ color: 'var(--accent)' }}>→ {hoverTip.lemma}</span>
               )}
@@ -2263,7 +3303,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button type="button" onClick={() => { seekToWordAt(contextMenu.token, contextMenu.sentence, 'continuous'); void openLookup('word', contextMenu.token.surface, contextMenu.sentence, true); }}>
+          <button type="button" onClick={() => handleClickWord(contextMenu.token, contextMenu.sentence)}>
             <span>▶ 从此词起播</span>
           </button>
           <button type="button" onClick={() => seekToWordAt(contextMenu.token, contextMenu.sentence, 'once')}>
@@ -2282,7 +3322,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <span>收藏到个人语料库</span>
           </button>
           <button type="button" onClick={() => { void openLookup('word', contextMenu.token.surface, contextMenu.sentence, true); setContextMenu(null); }}>
-            <span>查看完整词形/语法</span>
+            <span>{isEnglish ? '查看释义与词典' : '查看完整词形/语法'}</span>
           </button>
         </div>
       )}
@@ -2292,8 +3332,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           videoId={video.id}
           hasContent={sentences.length > 0}
           languageCode={videoLang}
+          initialTab={importTab}
           onClose={() => setShowImport(false)}
-          onImported={() => loadData(true)}
+          onImported={handleImported}
         />
       )}
 

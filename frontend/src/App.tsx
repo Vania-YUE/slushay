@@ -1,3 +1,4 @@
+import { Skeleton, Tooltips } from './components/Studio';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from './api/client';
 import { CorpusDrawer } from './components/CorpusDrawer';
@@ -11,22 +12,30 @@ function routeVideo() {
   return match ? Number(match[1]) : null;
 }
 
+function parseLearningLanguage(value: string | null): LearningLanguage {
+  return value === 'en' || value === 'es' || value === 'ru' ? value : 'ru';
+}
+
+function parseLibraryFilter(value: string | null, fallback: LearningLanguage | 'all'): LearningLanguage | 'all' {
+  if (value === 'all' || value === 'ru' || value === 'en' || value === 'es') return value;
+  return fallback;
+}
+
 export const App: React.FC = () => {
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [languages, setLanguages] = useState<LanguageConfig[]>([]);
-  const [activeLanguage, setActiveLanguage] = useState<LearningLanguage>(() => {
-    const saved = localStorage.getItem('slushay_lang');
-    return saved === 'es' ? 'es' : 'ru';
-  });
-  const [libraryFilter, setLibraryFilter] = useState<LearningLanguage | 'all'>(() => {
-    const saved = localStorage.getItem('slushay_lang');
-    return saved === 'es' ? 'es' : 'ru';
-  });
+  const [activeLanguage, setActiveLanguage] = useState<LearningLanguage>(() =>
+    parseLearningLanguage(localStorage.getItem('slushay_lang')),
+  );
+  const [libraryFilter, setLibraryFilter] = useState<LearningLanguage | 'all'>(() =>
+    parseLibraryFilter(localStorage.getItem('slushay_library_filter'), 'all'),
+  );
 
   const [activeVideoId, setActiveVideoId] = useState<number | null>(routeVideo);
   const [initialSeekMs, setInitialSeekMs] = useState<number | undefined>(undefined);
   const [navigation, setNavigation] = useState(0);
   const [networkError,setNetworkError] = useState(false);
+  const [booting,setBooting] = useState(true);
   const pending = React.useRef(0);
   const [showSettings, setShowSettings] = useState(false);
   const [showCorpus, setShowCorpus] = useState(false);
@@ -49,6 +58,10 @@ export const App: React.FC = () => {
     localStorage.setItem('slushay_lang', activeLanguage);
   }, [activeLanguage]);
 
+  useEffect(() => {
+    localStorage.setItem('slushay_library_filter', libraryFilter);
+  }, [libraryFilter]);
+
   const refreshLanguages = useCallback(async () => {
     try {
       const list = await api.listLanguages();
@@ -68,6 +81,8 @@ export const App: React.FC = () => {
       }
     } catch {
       if(id === pending.current) setNetworkError(true);
+    } finally {
+      if(id === pending.current) setBooting(false);
     }
   }, []);
 
@@ -97,6 +112,10 @@ export const App: React.FC = () => {
   }, [refreshVideos]);
 
   const handleOpenVideo = (id: number, seekMs?: number) => {
+    const target = videos.find((v) => v.id === id);
+    if (target?.language_code) {
+      setActiveLanguage(target.language_code);
+    }
     if (routeVideo() !== id) history.pushState(null, '', '#study/' + id);
     setNavigation(n => n + 1);
     setInitialSeekMs(seekMs);
@@ -108,7 +127,8 @@ export const App: React.FC = () => {
   return (
     <>
       {networkError && <button className="server-warning" onClick={() => {refreshLanguages(); refreshVideos();}}>本地服务连接失败，点击重试</button>}
-      {activeVideoId === null ? (
+      <Tooltips/>
+      {activeVideoId === null && booting ? <Skeleton/> : activeVideoId === null ? (
         <LibraryView
           videos={videos}
           activeLanguage={activeLanguage}

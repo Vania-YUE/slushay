@@ -3,6 +3,7 @@ from __future__ import annotations
 import difflib
 import html
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 import unicodedata
 
@@ -16,7 +17,18 @@ CUE_ARROW_RE = re.compile(
 BRACKET_LINE_RE = re.compile(
     r"^\[?(?P<ts>(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?)\]?\s+(?P<text>.+)$"
 )
+STANDALONE_TS_RE = re.compile(
+    r"^\[?(?P<ts>(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?)\]?$"
+)
+INLINE_TS_RE = re.compile(
+    r"^\[?(?P<ts>(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?)\]?[\s\-–—]+(?P<text>.+)$"
+)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
+VTT_INLINE_TS_RE = re.compile(r"<(?P<ts>(?:\d{1,2}:)?\d{2}:\d{2}\.\d{3})>")
+_VOWEL_RE = re.compile(r"[аеёиоуыэюяaeiouyáéíóúü]", re.I)
+_DIGIT_RE = re.compile(r"\d")
+_ALPHA_RE = re.compile(r"[а-яёa-záéíóúüñ]", re.I)
+_WORD_EXTRACT_RE = re.compile(r"[\w\u0301]+", re.UNICODE)
 
 
 @dataclass
@@ -25,6 +37,7 @@ class ParsedCue:
     start_ms: int
     end_ms: int
     text: str
+    inferred_end: bool = False
 
 
 @dataclass
@@ -81,6 +94,20 @@ def _clean_cue_text(lines: list[str]) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _looks_like_youtube_transcript(lines: list[str]) -> bool:
+    standalone_ts = 0
+    inline_ts = 0
+    for ln in lines[:40]:
+        s = ln.strip()
+        if not s:
+            continue
+        if STANDALONE_TS_RE.match(s):
+            standalone_ts += 1
+        elif INLINE_TS_RE.match(s):
+            inline_ts += 1
+    return standalone_ts >= 1 or inline_ts >= 2
+
+
 def detect_format(content: str) -> str:
     stripped = content.lstrip("\ufeff").strip()
     if not stripped:
@@ -89,10 +116,204 @@ def detect_format(content: str) -> str:
         return "vtt"
     if "-->" in stripped:
         return "srt"
-    for line in stripped.splitlines()[:5]:
-        if BRACKET_LINE_RE.match(line.strip()):
+    raw_lines = stripped.splitlines()
+    non_empty = [ln.strip() for ln in raw_lines if ln.strip()]
+    # Separate-line timestamps (YouTube "Show transcript" format: 0:00\nВсем привет!)
+    if any(STANDALONE_TS_RE.match(ln) for ln in non_empty[:20]):
+        return "youtube_transcript"
+    for line in non_empty[:5]:
+        if BRACKET_LINE_RE.match(line):
             return "timestamped"
-    raise CaptionParseError("未识别到有效的 SRT、WebVTT 或带时间戳字幕格式。如需导入无时间戳纯文本，请将格式显式切换为「纯文本」。")
+    raise CaptionParseError("未识别到有效的 SRT、WebVTT、YouTube 文字记录或带时间戳字幕格式。如需导入无时间戳纯文本，请将格式显式切换为「纯文本」。")
+
+
+def parse_vtt_with_words(content: str) -> tuple[list[ParsedCue], list[TimedWord]]:
+    """Parse WebVTT cues while preserving YouTube inline word timestamps (<00:00:01.240><c> word</c>)."""
+    normalized = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = re.split(r"\n{2,}", normalized.strip())
+    raw_cues: list[ParsedCue] = []
+    words: list[TimedWord] = []
+    has_inline_words = False
+
+    for block in blocks:
+        lines = [ln.strip() for ln in block.split("\n") if ln.strip()]
+        if not lines:
+            continue
+        head = lines[0].upper()
+        if head.startswith("WEBVTT") or head.startswith("NOTE") or head.startswith("STYLE"):
+            continue
+        arrow_idx = -1
+        for i, ln in enumerate(lines[:3]):
+            if CUE_ARROW_RE.match(ln):
+                arrow_idx = i
+                break
+        if arrow_idx == -1:
+            continue
+        match = CUE_ARROW_RE.match(lines[arrow_idx])
+        assert match is not None
+        start_ms = parse_timestamp_ms(match.group("start"))
+        end_ms = parse_timestamp_ms(match.group("end"))
+        if end_ms <= start_ms:
+            end_ms = start_ms + 500
+        body_lines = lines[arrow_idx + 1 :]
+        if not body_lines:
+            continue
+
+        tagged_lines = [ln for ln in body_lines if VTT_INLINE_TS_RE.search(ln)]
+        if tagged_lines:
+            has_inline_words = True
+            # In YouTube rolling VTT, untagged top line repeats the previous cue; tagged line carries the new words.
+            active_lines = tagged_lines
+            cue_text = _clean_cue_text(active_lines)
+            if not cue_text:
+                continue
+            raw_cues.append(ParsedCue(cue_index=len(raw_cues), start_ms=start_ms, end_ms=end_ms, text=cue_text))
+
+            # Collect (segment_start_ms, cleaned_text, has_explicit_ts) chunks across tagged lines
+            chunks: list[tuple[int, str, bool]] = []
+            for ln in active_lines:
+                pos = 0
+                cur_ts = start_ms
+                explicit = True
+                for m in VTT_INLINE_TS_RE.finditer(ln):
+                    seg_txt = clean_caption_text(ln[pos : m.start()])
+                    if seg_txt:
+                        chunks.append((cur_ts, seg_txt, explicit))
+                    cur_ts = max(start_ms, parse_timestamp_ms(m.group("ts")))
+                    explicit = True
+                    pos = m.end()
+                tail_txt = clean_caption_text(ln[pos:])
+                if tail_txt:
+                    chunks.append((cur_ts, tail_txt, explicit))
+
+            for ci, (c_ts, c_txt, explicit) in enumerate(chunks):
+                parts = c_txt.split()
+                if not parts:
+                    continue
+                next_ts = chunks[ci + 1][0] if ci + 1 < len(chunks) else end_ms
+                sub_end = max(c_ts + 80, min(end_ms, next_ts if next_ts > c_ts else end_ms))
+                if len(parts) == 1:
+                    if not STAGE_NOISE_RE.match(parts[0]):
+                        words.append(TimedWord(parts[0], c_ts, sub_end, "caption" if explicit else "estimated", 0.92))
+                else:
+                    fake_toks = [{"surface": p} for p in parts]
+                    sub_words = _interpolate_tokens_in_bounds(
+                        fake_toks, c_ts, sub_end, timing_source="estimated",
+                        pause_after=[_pause_weight_for_word_tail(p) for p in parts],
+                    )
+                    for sw in sub_words:
+                        if not STAGE_NOISE_RE.match(sw.text):
+                            sw.confidence = 0.7
+                            words.append(sw)
+        else:
+            cue_text = _clean_cue_text(body_lines)
+            if cue_text:
+                raw_cues.append(ParsedCue(cue_index=len(raw_cues), start_ms=start_ms, end_ms=end_ms, text=cue_text))
+
+    if not raw_cues:
+        raise CaptionParseError("未在 SRT/VTT 中解析到有效字幕条目，请检查时间戳格式 (HH:MM:SS,mmm --> HH:MM:SS,mmm)")
+
+    if not has_inline_words:
+        return sanitize_cues(raw_cues), []
+
+    for i, w in enumerate(words):
+        est = max(220, min(950, int(round(_token_speech_weight(w.text) * 115))))
+        if i + 1 < len(words):
+            nxt = words[i + 1].start_ms
+            if nxt > w.start_ms:
+                w.end_ms = min(w.end_ms, nxt, w.start_ms + est)
+            else:
+                w.end_ms = max(w.start_ms + 80, min(w.end_ms, w.start_ms + est))
+        else:
+            w.end_ms = max(w.start_ms + 80, min(w.end_ms, w.start_ms + est))
+
+    return sanitize_cues(raw_cues), words
+
+
+def parse_srv3_payload(xml_text: str) -> tuple[list[ParsedCue], list[TimedWord]]:
+    """Parse YouTube fmt=srv3 XML (<p t=... d=...><s t=...>word</s></p>) into cues and exact TimedWords."""
+    try:
+        root = ET.fromstring((xml_text or "").strip())
+    except ET.ParseError:
+        return [], []
+
+    raw_cues: list[ParsedCue] = []
+    words: list[TimedWord] = []
+    has_word_offsets = False
+
+    for p in root.iter("p"):
+        t_attr = p.attrib.get("t")
+        if t_attr is None:
+            continue
+        try:
+            t_start = max(0, int(t_attr))
+            d_dur = max(120, int(p.attrib.get("d") or 1200))
+        except ValueError:
+            continue
+        ev_end = t_start + d_dur
+        s_nodes = list(p.findall("s"))
+        seg_texts: list[str] = []
+        ev_tokens: list[tuple[str, int, int, float, str]] = []
+
+        if s_nodes:
+            parsed_segs: list[tuple[str, int, bool, float]] = []
+            for idx_s, s_el in enumerate(s_nodes):
+                raw_txt = "".join(s_el.itertext())
+                cleaned = clean_caption_text(raw_txt)
+                if not cleaned:
+                    continue
+                has_t = "t" in s_el.attrib
+                offset = max(0, int(s_el.attrib.get("t") or 0)) if has_t else 0
+                if has_t:
+                    has_word_offsets = True
+                ac_raw = s_el.attrib.get("ac")
+                conf = round(max(0.1, min(1.0, float(ac_raw) / 255.0)), 3) if ac_raw and ac_raw.isdigit() and int(ac_raw) > 0 else 0.92
+                parsed_segs.append((cleaned, offset, has_t or idx_s == 0, conf))
+                seg_texts.append(cleaned)
+
+            for si, (cleaned, offset, is_real, conf) in enumerate(parsed_segs):
+                seg_start = t_start + offset
+                next_off = next((parsed_segs[k][1] for k in range(si + 1, len(parsed_segs)) if parsed_segs[k][1] > offset), None)
+                seg_end = min(ev_end, t_start + next_off) if next_off is not None else ev_end
+                parts = cleaned.split()
+                if len(parts) == 1:
+                    ev_tokens.append((parts[0], seg_start, max(seg_start + 80, seg_end), conf, "caption" if is_real else "estimated"))
+                elif len(parts) > 1 and is_real:
+                    bounded_end = max(seg_start + 120, min(seg_end, seg_start + max(420, len(parts) * 420)))
+                    sub_w = _interpolate_tokens_in_bounds(
+                        [{"surface": pt} for pt in parts], seg_start, bounded_end, "estimated",
+                        pause_after=[_pause_weight_for_word_tail(pt) for pt in parts],
+                    )
+                    for sw in sub_w:
+                        ev_tokens.append((sw.text, sw.start_ms, sw.end_ms, round(conf * 0.75, 3), "estimated"))
+        else:
+            cleaned = clean_caption_text("".join(p.itertext()))
+            if cleaned:
+                seg_texts.append(cleaned)
+
+        full_text = re.sub(r"\s+", " ", " ".join(seg_texts)).strip()
+        if not full_text:
+            continue
+        raw_cues.append(ParsedCue(cue_index=len(raw_cues), start_ms=t_start, end_ms=ev_end, text=full_text))
+        for w_text, w_start, w_end, conf, source in ev_tokens:
+            if STAGE_NOISE_RE.match(w_text):
+                continue
+            if words and w_start < words[-1].start_ms and source == "estimated":
+                w_start = words[-1].start_ms + 30
+            words.append(TimedWord(text=w_text, start_ms=w_start, end_ms=max(w_start + 80, w_end), timing_source=source, confidence=conf))
+
+    if not has_word_offsets:
+        words = []
+    else:
+        for i, w in enumerate(words):
+            est = max(220, min(950, int(round(_token_speech_weight(w.text) * 115))))
+            if i + 1 < len(words):
+                nxt = words[i + 1].start_ms
+                w.end_ms = min(nxt, w.start_ms + est) if nxt > w.start_ms else max(w.start_ms + 80, min(w.end_ms, w.start_ms + est))
+            else:
+                w.end_ms = max(w.start_ms + 80, min(w.end_ms, w.start_ms + est))
+
+    return sanitize_cues(raw_cues), words
 
 
 def parse_srt_or_vtt(content: str) -> list[ParsedCue]:
@@ -127,26 +348,100 @@ def parse_srt_or_vtt(content: str) -> list[ParsedCue]:
     return cues
 
 
-def parse_timestamped_text(content: str) -> list[ParsedCue]:
-    lines = [ln.strip() for ln in content.lstrip("\ufeff").splitlines() if ln.strip()]
-    raw_items: list[tuple[int, str]] = []
+def parse_youtube_transcript(content: str) -> tuple[list[ParsedCue], dict[str, int]]:
+    """Parse pasted YouTube 'Show transcript' text (supports separate-line and inline timestamps,
+    multi-line cues, blank lines, HH:MM:SS / MM:SS / M:SS, Cyrillic & Spanish).
+    Infers missing end times from the next cue's start_ms and marks inferred_end=True.
+    """
+    normalized = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [ln.strip() for ln in normalized.split("\n")]
+
+    entries: list[tuple[int, list[str]]] = []
+    current_ts: int | None = None
+    current_lines: list[str] = []
+    orphan_lines = 0
+
     for ln in lines:
-        m = BRACKET_LINE_RE.match(ln)
-        if not m:
+        if not ln:
             continue
-        ts = parse_timestamp_ms(m.group("ts"))
-        text = m.group("text").strip()
-        if text:
-            raw_items.append((ts, text))
-    if not raw_items:
-        raise CaptionParseError("未解析到带时间戳文本，请使用如 [00:12] 句子内容 的格式")
+        m_only = STANDALONE_TS_RE.match(ln)
+        if m_only:
+            if current_ts is not None and current_lines:
+                entries.append((current_ts, current_lines))
+            current_ts = parse_timestamp_ms(m_only.group("ts"))
+            current_lines = []
+            continue
+        m_inline = INLINE_TS_RE.match(ln)
+        if m_inline:
+            if current_ts is not None and current_lines:
+                entries.append((current_ts, current_lines))
+            current_ts = parse_timestamp_ms(m_inline.group("ts"))
+            txt = clean_caption_text(m_inline.group("text"))
+            current_lines = [txt] if txt else []
+            continue
+        if current_ts is None:
+            orphan_lines += 1
+            continue
+        txt = clean_caption_text(ln)
+        if txt:
+            current_lines.append(txt)
+
+    if current_ts is not None and current_lines:
+        entries.append((current_ts, current_lines))
+
+    if not entries:
+        raise CaptionParseError(
+            "未解析到 YouTube 文字记录中的时间戳与正文。请确认包含如 0:00 / 01:25 / 1:02:35 的时间标记。"
+        )
+
+    out_of_order_count = 0
+    duplicate_count = 0
+    prev_start = -1
+    prev_text_low = ""
     cues: list[ParsedCue] = []
-    for i, (start_ms, text) in enumerate(raw_items):
-        if i + 1 < len(raw_items):
-            end_ms = max(start_ms + 500, raw_items[i + 1][0])
+
+    for i, (start_ms, text_parts) in enumerate(entries):
+        text = re.sub(r"\s+", " ", " ".join(text_parts)).strip()
+        if not text:
+            continue
+        if prev_start >= 0 and start_ms < prev_start:
+            out_of_order_count += 1
+        if prev_text_low and text.lower() == prev_text_low:
+            duplicate_count += 1
+        prev_start = start_ms
+        prev_text_low = text.lower()
+        cues.append(ParsedCue(cue_index=len(cues), start_ms=start_ms, end_ms=start_ms + 3000, text=text, inferred_end=True))
+
+    if not cues:
+        raise CaptionParseError("时间戳后缺少有效字幕正文")
+
+    # Sort only if needed while reporting out-of-order count; infer end_ms from next cue start_ms
+    ordered = sorted(cues, key=lambda c: (c.start_ms, c.cue_index))
+    for i, cue in enumerate(ordered):
+        cue.cue_index = i
+        if i + 1 < len(ordered):
+            nxt_start = ordered[i + 1].start_ms
+            if nxt_start > cue.start_ms:
+                # Cap overly long silence gaps so a single cue does not stay highlighted for minutes
+                cue.end_ms = min(nxt_start, cue.start_ms + 15000)
+            else:
+                cue.end_ms = cue.start_ms + 1200
         else:
-            end_ms = start_ms + 4000
-        cues.append(ParsedCue(cue_index=i, start_ms=start_ms, end_ms=end_ms, text=text))
+            est_dur = max(2500, min(8000, len(cue.text) * 85))
+            cue.end_ms = cue.start_ms + est_dur
+        cue.inferred_end = True
+
+    stats = {
+        "out_of_order_count": out_of_order_count,
+        "duplicate_count": duplicate_count,
+        "orphan_lines": orphan_lines,
+        "inferred_end_count": len(ordered),
+    }
+    return ordered, stats
+
+
+def parse_timestamped_text(content: str) -> list[ParsedCue]:
+    cues, _ = parse_youtube_transcript(content)
     return cues
 
 
@@ -154,11 +449,11 @@ def parse_plain_text(content: str) -> list[ParsedCue]:
     lines = [ln.strip() for ln in content.lstrip("\ufeff").splitlines() if ln.strip()]
     if not lines:
         raise CaptionParseError("文本内容为空")
-    # Synthetic spacing (0..0 when no real timestamps, or 3s placeholders marked non-exact)
+    # Synthetic spacing marked explicitly with inferred_end=True (no exact sync!)
     cues: list[ParsedCue] = []
     cursor = 0
     for i, ln in enumerate(lines):
-        cues.append(ParsedCue(cue_index=i, start_ms=cursor, end_ms=cursor + 4000, text=ln))
+        cues.append(ParsedCue(cue_index=i, start_ms=cursor, end_ms=cursor + 4000, text=ln, inferred_end=True))
         cursor += 4000
     return cues
 
@@ -167,11 +462,91 @@ def parse_captions(content: str, fmt: str = "auto") -> tuple[str, list[ParsedCue
     resolved = detect_format(content) if fmt == "auto" else fmt
     if resolved in ("srt", "vtt"):
         return resolved, parse_srt_or_vtt(content)
+    if resolved == "youtube_transcript":
+        cues, _ = parse_youtube_transcript(content)
+        return resolved, cues
     if resolved == "timestamped":
         return resolved, parse_timestamped_text(content)
     if resolved == "plain":
         return resolved, parse_plain_text(content)
     raise CaptionParseError(f"不支持的字幕格式: {resolved}")
+
+
+def preview_pasted_captions(content: str, fmt: str = "auto", language_code: str = "ru") -> dict:
+    """Validate and preview SRT, VTT, YouTube transcript, timestamped, or plain text before saving."""
+    from app.services.segmenter import SemanticSentenceSegmenter
+
+    raw = (content or "").lstrip("\ufeff").strip()
+    if not raw:
+        raise CaptionParseError("字幕或文字记录内容为空")
+
+    warnings: list[str] = []
+    stats = {"out_of_order_count": 0, "duplicate_count": 0, "orphan_lines": 0, "inferred_end_count": 0}
+
+    resolved = fmt
+    if fmt == "auto":
+        try:
+            resolved = detect_format(raw)
+        except CaptionParseError:
+            resolved = "plain"
+
+    has_timestamps = resolved != "plain"
+    if resolved == "youtube_transcript":
+        cues, stats = parse_youtube_transcript(raw)
+    elif resolved == "timestamped":
+        cues, stats = parse_youtube_transcript(raw)
+    elif resolved in ("srt", "vtt"):
+        cues = parse_srt_or_vtt(raw)
+        prev_s = -1
+        prev_t = ""
+        for c in cues:
+            if prev_s >= 0 and c.start_ms < prev_s:
+                stats["out_of_order_count"] += 1
+            if prev_t and c.text.lower() == prev_t:
+                stats["duplicate_count"] += 1
+            prev_s = c.start_ms
+            prev_t = c.text.lower()
+    elif resolved == "plain":
+        cues = parse_plain_text(raw)
+        has_timestamps = False
+        stats["inferred_end_count"] = len(cues)
+        warnings.append("未检测到时间戳：导入后可阅读查词与翻译，但无法精确同步视频播放进度（不会编造精确时间轴）。")
+    else:
+        raise CaptionParseError(f"不支持的字幕格式: {resolved}")
+
+    if stats["inferred_end_count"] > 0 and has_timestamps:
+        warnings.append(f"已根据下一条起始时间合理推算 {stats['inferred_end_count']} 条结束时间（已保留推算标记）。")
+    if stats["out_of_order_count"] > 0:
+        warnings.append(f"检测到 {stats['out_of_order_count']} 处时间戳顺序异常，导入时已自动按起始时间排序。")
+    if stats["duplicate_count"] > 0:
+        warnings.append(f"检测到 {stats['duplicate_count']} 条连续重复内容，将在语义断句阶段自动去重。")
+    if stats["orphan_lines"] > 0:
+        warnings.append(f"忽略了开头 {stats['orphan_lines']} 行无时间戳说明文字。")
+
+    cleaned_cues = deduplicate_rolling_cues(sanitize_cues(cues)) if resolved in ("youtube_transcript", "timestamped") else sanitize_cues(cues)
+    sentences = SemanticSentenceSegmenter(language_code).segment(cleaned_cues, strict_words=False) if has_timestamps else [
+        PreparedSentence(start_ms=c.start_ms, end_ms=c.end_ms, text=c.text, raw_cue_indices=[c.cue_index], timing_source="unaligned")
+        for c in cleaned_cues
+    ]
+
+    return {
+        "detected_format": resolved,
+        "has_timestamps": has_timestamps,
+        "inferred_end_times": stats["inferred_end_count"] > 0,
+        "cue_count": len(cues),
+        "sentence_count": len(sentences),
+        "out_of_order_count": stats["out_of_order_count"],
+        "duplicate_count": stats["duplicate_count"],
+        "warnings": warnings,
+        "sample_cues": [
+            {"cue_index": c.cue_index, "start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text, "inferred_end": c.inferred_end}
+            for c in cues[:8]
+        ],
+        "sample_sentences": [
+            {"seq_index": i, "start_ms": s.start_ms, "end_ms": s.end_ms, "text": s.text}
+            for i, s in enumerate(sentences[:8])
+        ],
+    }
 
 
 def align_translation_by_interval(
@@ -280,10 +655,19 @@ CLAUSE_PUNCT_RE = re.compile(r"[,;:—–]\s*$")
 STAGE_NOISE_RE = re.compile(r"^\[[^\]]{1,24}\]$|^♪.*♪$")
 
 
+_INVISIBLE_TEXT_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff\xad]")
+
+
 def clean_caption_text(raw: str) -> str:
-    text = html.unescape(raw or "")
+    text = raw or ""
+    # Unescape HTML entities up to 2 passes to fix double-escaped captions (e.g. &amp;#39; -> ')
+    for _ in range(2):
+        unescaped = html.unescape(text)
+        if unescaped == text:
+            break
+        text = unescaped
     text = HTML_TAG_RE.sub("", text)
-    text = text.replace("\u200b", "").replace("\ufeff", "")
+    text = _INVISIBLE_TEXT_RE.sub("", text).replace("\xa0", " ")
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
@@ -291,13 +675,22 @@ def clean_caption_text(raw: str) -> str:
 def sanitize_cues(cues: list[ParsedCue]) -> list[ParsedCue]:
     """Filter empty/invalid cues cleanly instead of crashing the whole track."""
     cleaned: list[ParsedCue] = []
-    for cue in sorted(cues, key=lambda c: (max(0, c.start_ms), c.cue_index)):
+    for cue in sorted(cues, key=lambda c: (max(0, int(c.start_ms or 0)), c.cue_index)):
         text = clean_caption_text(cue.text)
         if not text:
             continue
-        start_ms = max(0, int(cue.start_ms))
-        end_ms = max(start_ms + 120, int(cue.end_ms))
-        cleaned.append(ParsedCue(cue_index=len(cleaned), start_ms=start_ms, end_ms=end_ms, text=text))
+        start_ms = max(0, int(cue.start_ms or 0))
+        raw_end = int(cue.end_ms or 0)
+        end_ms = max(start_ms + 120, raw_end)
+        cleaned.append(
+            ParsedCue(
+                cue_index=len(cleaned),
+                start_ms=start_ms,
+                end_ms=end_ms,
+                text=text,
+                inferred_end=bool(getattr(cue, "inferred_end", False)),
+            )
+        )
     return cleaned
 
 
@@ -358,7 +751,7 @@ def parse_json3_payload(data: dict) -> tuple[list[ParsedCue], list[TimedWord]]:
 
         seg_texts: list[str] = []
         ev_tokens: list[tuple[str, int, float, str]] = []
-        for sg in segs:
+        for sg_idx, sg in enumerate(segs):
             if not isinstance(sg, dict):
                 continue
             raw_u8 = str(sg.get("utf8") or "")
@@ -377,11 +770,27 @@ def parse_json3_payload(data: dict) -> tuple[list[ParsedCue], list[TimedWord]]:
                 if len(parts) == 1:
                     ev_tokens.append((parts[0], t_start + offset, conf, "caption" if "tOffsetMs" in sg or len(seg_texts)==1 else "estimated"))
                 elif len(parts) > 1 and "tOffsetMs" in sg:
-                    # Multiword offsets cannot establish individual word boundaries.
-                    span = max(250, min(1800, len(parts) * 260))
-                    step = span / len(parts)
-                    for pi, p in enumerate(parts):
-                        ev_tokens.append((p, t_start + offset + int(pi * step), conf * 0.75, "estimated"))
+                    # Multiword offsets cannot establish individual word boundaries;
+                    # bound strictly by the next segment's tOffsetMs / event end and weight by syllables & punctuation.
+                    next_off = None
+                    for later in segs[sg_idx + 1 :]:
+                        if isinstance(later, dict) and "tOffsetMs" in later:
+                            lo_off = max(0, int(later.get("tOffsetMs") or 0))
+                            if lo_off > offset:
+                                next_off = lo_off
+                                break
+                    seg_start = t_start + offset
+                    seg_limit = (t_start + next_off) if next_off is not None else ev_end
+                    seg_end = max(seg_start + 120, min(seg_limit, seg_start + max(420, len(parts) * 420)))
+                    sub_w = _interpolate_tokens_in_bounds(
+                        [{"surface": p} for p in parts],
+                        seg_start,
+                        seg_end,
+                        timing_source="estimated",
+                        pause_after=[_pause_weight_for_word_tail(p) for p in parts],
+                    )
+                    for sw in sub_w:
+                        ev_tokens.append((sw.text, sw.start_ms, round(conf * 0.75, 3), "estimated"))
 
         full_text = re.sub(r"\s+", " ", " ".join(seg_texts)).strip()
         if not full_text:
@@ -407,7 +816,10 @@ def parse_json3_payload(data: dict) -> tuple[list[ParsedCue], list[TimedWord]]:
             if i + 1 < len(words):
                 nxt = words[i + 1].start_ms
                 est = max(240, min(950, len(w.text) * 85))
-                w.end_ms = max(w.start_ms + 80, min(nxt, w.start_ms + est))
+                if nxt > w.start_ms:
+                    w.end_ms = min(nxt, w.start_ms + est)
+                else:
+                    w.end_ms = w.start_ms + max(80, est)
             else:
                 w.end_ms = w.start_ms + max(260, min(950, len(w.text) * 85))
 
@@ -572,6 +984,11 @@ def align_words_to_sentences(
         anchored_words += len(matched)
         # Fill unmatched slots between nearest anchored neighbors inside sentence window
         out_words: list[TimedWord | None] = [matched.get(i) for i in range(len(tokens))]
+        first_real_ms = min((w.start_ms for w in matched.values()), default=sent.start_ms)
+        last_real_ms = max((w.end_ms for w in matched.values()), default=sent.end_ms)
+        eff_sent_start = min(sent.start_ms, first_real_ms)
+        eff_sent_end = max(sent.end_ms, last_real_ms)
+
         i = 0
         while i < len(out_words):
             if out_words[i] is not None:
@@ -580,34 +997,134 @@ def align_words_to_sentences(
             j = i
             while j < len(out_words) and out_words[j] is None:
                 j += 1
-            left_ms = out_words[i - 1].end_ms if i > 0 and out_words[i - 1] is not None else sent.start_ms
-            right_ms = out_words[j].start_ms if j < len(out_words) and out_words[j] is not None else sent.end_ms
-            right_ms = max(left_ms + (j - i) * 120, right_ms)
+            left_ms = out_words[i - 1].end_ms if i > 0 and out_words[i - 1] is not None else eff_sent_start
+            has_right_anchor = j < len(out_words) and out_words[j] is not None
+            if has_right_anchor:
+                anchor_start = out_words[j].start_ms  # type: ignore[union-attr]
+                if anchor_start <= left_ms:
+                    left_ms = max(0, anchor_start - max(1, j - i))
+                right_ms = max(left_ms + 1, anchor_start)
+            else:
+                right_ms = max(left_ms + (j - i) * 120, eff_sent_end)
             est = _interpolate_tokens_in_bounds(tokens[i:j], left_ms, right_ms, "estimated")
             for k, tw in enumerate(est):
                 out_words[i + k] = tw
             i = j
 
         final_words = [w for w in out_words if w is not None]
-        # Guarantee monotonic timestamps within the sentence
+        # Guarantee monotonic non-overlapping timestamps without mutating real caption anchors
         for k in range(1, len(final_words)):
-            if final_words[k].timing_source != "estimated":
-                continue
-            if final_words[k].start_ms < final_words[k - 1].start_ms:
-                final_words[k].start_ms = final_words[k - 1].start_ms + 40
-            if final_words[k].end_ms <= final_words[k].start_ms:
-                final_words[k].end_ms = final_words[k].start_ms + 120
+            prev_w = final_words[k - 1]
+            cur_w = final_words[k]
+            if cur_w.timing_source == "estimated":
+                next_real_start = next(
+                    (fw.start_ms for fw in final_words[k + 1 :] if fw.timing_source != "estimated"),
+                    None,
+                )
+                if cur_w.start_ms < prev_w.end_ms:
+                    cur_w.start_ms = min(prev_w.end_ms, next_real_start) if next_real_start is not None else prev_w.end_ms
+                if cur_w.end_ms <= cur_w.start_ms:
+                    cur_w.end_ms = cur_w.start_ms + 40
+                if next_real_start is not None and cur_w.end_ms > next_real_start:
+                    cur_w.end_ms = max(cur_w.start_ms, next_real_start)
+            elif prev_w.timing_source == "estimated" and prev_w.end_ms > cur_w.start_ms:
+                prev_w.end_ms = cur_w.start_ms
+                if prev_w.start_ms > cur_w.start_ms:
+                    prev_w.start_ms = cur_w.start_ms
 
         sent.words = final_words
         real_cnt = len(matched)
-        if real_cnt == len(tokens):
+        if real_cnt > 0:
             sent.timing_source = source_tag
-        elif real_cnt > 0:
-            sent.timing_source = source_tag
+            # Refine coarse/estimated sentence bounds to match the real aligned word span
+            w_start = final_words[0].start_ms
+            w_end = final_words[-1].end_ms
+            if out_words[0] is not None and out_words[0].timing_source == source_tag:
+                sent.start_ms = w_start
+            else:
+                sent.start_ms = min(sent.start_ms, w_start)
+            if out_words[-1] is not None and out_words[-1].timing_source == source_tag:
+                sent.end_ms = max(sent.start_ms + 100, w_end)
+            else:
+                sent.end_ms = max(sent.start_ms + 100, sent.end_ms, w_end)
         else:
             sent.timing_source = "estimated"
 
+    # Reconcile cross-sentence monotonicity after real-word boundary refinement
+    for idx in range(1, len(sentences)):
+        prev_s = sentences[idx - 1]
+        cur_s = sentences[idx]
+        if cur_s.start_ms < prev_s.start_ms:
+            cur_s.start_ms = prev_s.start_ms
+        if prev_s.end_ms > cur_s.start_ms:
+            prev_last_real = max(
+                (w.end_ms for w in prev_s.words if w.timing_source == source_tag),
+                default=prev_s.start_ms + 100,
+            )
+            if prev_last_real <= cur_s.start_ms and cur_s.start_ms >= prev_s.start_ms + 100:
+                prev_s.end_ms = cur_s.start_ms
+                prev_tok_end = prev_s.start_ms
+                for w in prev_s.words:
+                    if w.timing_source == "estimated":
+                        w.start_ms = max(prev_tok_end, min(w.start_ms, prev_s.end_ms))
+                        w.end_ms = max(w.start_ms, min(w.end_ms, prev_s.end_ms))
+                    prev_tok_end = max(prev_tok_end, w.end_ms)
+            elif prev_s.end_ms > cur_s.start_ms + 200:
+                cur_s.start_ms = max(prev_s.start_ms, prev_s.end_ms - 150)
+        if cur_s.end_ms < prev_s.end_ms:
+            cur_s.end_ms = max(prev_s.end_ms, cur_s.start_ms + 100)
+        if cur_s.end_ms - cur_s.start_ms > 24900:
+            cur_s.end_ms = cur_s.start_ms + 24900
+        # Keep estimated words inside refined sentence bounds without moving real anchors
+        prev_end = cur_s.start_ms
+        for w in cur_s.words:
+            if w.timing_source == "estimated":
+                w.start_ms = max(prev_end, cur_s.start_ms, min(w.start_ms, cur_s.end_ms))
+                w.end_ms = max(w.start_ms, min(w.end_ms, cur_s.end_ms))
+            prev_end = max(prev_end, w.end_ms)
+
     return (anchored_words / total_words) if total_words else 0.0
+
+
+def _token_speech_weight(surface: str) -> float:
+    """Acoustic duration weight using vowel/syllable count, consonant clusters, digits, and stage tags."""
+    s = (surface or "").strip()
+    if not s:
+        return 1.0
+    # Non-speech stage tags (e.g. [music], [applause], [laughter], [музыка]) span real interludes (~1.5–2.5s),
+    # not a 300ms short word. Giving them realistic weight prevents surrounding speech from rushing across breaks.
+    if STAGE_NOISE_RE.match(s) or (len(s) >= 3 and ((s[0] == "[" and s[-1] == "]") or (s[0] == "【" and s[-1] == "】"))):
+        return 11.0
+    digits = len(_DIGIT_RE.findall(s))
+    letters = len(_ALPHA_RE.findall(s))
+    if digits > 0 and letters == 0:
+        return 1.2 + 1.5 * digits
+    vowels = len(_VOWEL_RE.findall(s))
+    consonants = max(0, letters - vowels)
+    syllables = max(1, vowels)
+    return 1.0 + 1.25 * syllables + 0.22 * consonants + 0.9 * digits
+
+
+def _pause_weight_for_word_tail(surface: str) -> float:
+    s = (surface or "").rstrip(" \"'»”)]")
+    if not s:
+        return 0.0
+    if s[-1] in ".!?…":
+        return 2.4
+    if s[-1] in ",;:—–":
+        return 1.15
+    return 0.0
+
+
+def _pause_weight_after(punct_surfaces: list[str]) -> float:
+    if not punct_surfaces:
+        return 0.0
+    joined = "".join(punct_surfaces)
+    if any(ch in joined for ch in ".!?…"):
+        return 2.4
+    if any(ch in joined for ch in ",;:—–"):
+        return 1.15
+    return 0.0
 
 
 def _interpolate_tokens_in_bounds(
@@ -615,43 +1132,193 @@ def _interpolate_tokens_in_bounds(
     start_ms: int,
     end_ms: int,
     timing_source: str = "estimated",
+    pause_after: list[float] | None = None,
 ) -> list[TimedWord]:
+    """Syllable- and pause-weighted interpolation strictly clamped inside [start_ms, end_ms]."""
     if not tokens:
         return []
-    span = max(120 * len(tokens), end_ms - start_ms)
-    weights = [max(2, len(t.get("surface", ""))) for t in tokens]
-    total_w = max(1, sum(weights))
-    cursor = float(start_ms)
+    lo = max(0, int(start_ms))
+    hi = max(lo + 1, int(end_ms))
+    span = hi - lo
+
+    weights = [_token_speech_weight(str(t.get("surface", ""))) for t in tokens]
+    pauses = [
+        (max(0.0, float(pause_after[i])) if pause_after and i < len(pause_after) and i < len(tokens) - 1 else 0.0)
+        for i in range(len(tokens))
+    ]
+    total_w = max(1e-6, sum(w + p for w, p in zip(weights, pauses)))
+
+    cursor = float(lo)
+    prev_end = lo
     out: list[TimedWord] = []
-    for t, w in zip(tokens, weights):
-        dur = (span * w) / total_w
-        s_ms = int(round(cursor))
-        e_ms = max(s_ms + 80, int(round(cursor + dur)))
-        out.append(TimedWord(text=t["surface"], start_ms=s_ms, end_ms=e_ms, timing_source=timing_source, confidence=0.0))
-        cursor += dur
-    if out:
-        out[-1].end_ms = max(out[-1].start_ms + 80, end_ms)
+    last_idx = len(tokens) - 1
+    for i, (t, w, p) in enumerate(zip(tokens, weights, pauses)):
+        w_dur = (span * w) / total_w
+        p_dur = (span * p) / total_w
+        remaining_after = last_idx - i
+        max_start = max(prev_end, hi - remaining_after - 1)
+        s_ms = min(max_start, max(prev_end, int(round(cursor))))
+        if i == last_idx:
+            e_ms = max(s_ms + 1, hi) if s_ms < hi else hi
+        else:
+            max_end = max(s_ms + 1, hi - remaining_after)
+            raw_end = int(round(cursor + w_dur))
+            e_ms = min(max_end, max(s_ms + 1, raw_end))
+        out.append(
+            TimedWord(
+                text=str(t.get("surface", "")),
+                start_ms=s_ms,
+                end_ms=e_ms,
+                timing_source=timing_source,
+                confidence=0.0,
+            )
+        )
+        prev_end = e_ms
+        cursor += w_dur + p_dur
     return out
 
 
-def fill_estimated_token_timings(sent_start_ms: int, sent_end_ms: int, tokens: list[dict]) -> list[dict]:
-    """For read-time historical sentences whose DB tokens lack word timestamps, fill bounded estimated timings."""
-    non_punct = [t for t in tokens if not t.get("is_punctuation")]
-    if not non_punct:
+def _partition_tokens_by_sub_cues(
+    non_punct: list[dict],
+    sub_cues: list[dict],
+) -> list[tuple[int, int, int, int]]:
+    """Monotonically align non-punctuation tokens onto their originating raw sub-cues."""
+    tok_norms = [norm_match_token(str(t.get("surface", ""))) for t in non_punct]
+    cue_spans: list[tuple[int, int, int, int]] = []
+    tok_cursor = 0
+    n_toks = len(non_punct)
+
+    for sc in sub_cues:
+        c_text = str(sc.get("raw_text") or sc.get("text") or "")
+        c_words = [norm_match_token(m) for m in _WORD_EXTRACT_RE.findall(c_text) if norm_match_token(m)]
+        if not c_words or tok_cursor >= n_toks:
+            continue
+        first_hit = None
+        last_hit = None
+        scan = tok_cursor
+        for cw in c_words:
+            # Bounded lookahead inside the sentence to avoid jumping across repeated words in later cues
+            limit = min(n_toks, scan + 4)
+            matched_at = -1
+            for k in range(scan, limit):
+                if tok_norms[k] == cw:
+                    matched_at = k
+                    break
+            if matched_at >= 0:
+                if first_hit is None:
+                    first_hit = matched_at
+                last_hit = matched_at
+                scan = matched_at + 1
+        if first_hit is not None and last_hit is not None:
+            cue_spans.append((first_hit, last_hit + 1, int(sc["start_ms"]), int(sc["end_ms"])))
+            tok_cursor = last_hit + 1
+
+    return cue_spans
+
+
+def fill_estimated_token_timings(
+    sent_start_ms: int,
+    sent_end_ms: int,
+    tokens: list[dict],
+    sub_cues: list[dict] | None = None,
+) -> list[dict]:
+    """Fill missing word timings strictly within [sent_start_ms, sent_end_ms].
+    - Preserves all existing real/anchored word timings and interpolates only missing gaps.
+    - When a merged sentence has >=2 originating raw_cues and no real word anchors, anchors
+      each sub-cue's words to its own raw cue time window to prevent mid-sentence rushing.
+    - Applies syllable weights and intra-sentence punctuation pause weights.
+    """
+    non_punct_indices = [idx for idx, t in enumerate(tokens) if not t.get("is_punctuation")]
+    if not non_punct_indices:
         return tokens
+    non_punct = [tokens[idx] for idx in non_punct_indices]
     if all(t.get("start_ms") is not None and t.get("end_ms") is not None for t in non_punct):
         return tokens
 
-    # Check if partial anchors exist; fill missing spans only
-    est_words = _interpolate_tokens_in_bounds(non_punct, sent_start_ms, sent_end_ms, "estimated")
-    idx = 0
-    for t in tokens:
-        if t.get("is_punctuation"):
-            continue
-        ew = est_words[idx]
-        idx += 1
-        if t.get("start_ms") is None or t.get("end_ms") is None:
+    # Compute pause weight after each non-punctuation token from intervening punctuation tokens
+    pauses: list[float] = []
+    for k, tok_idx in enumerate(non_punct_indices):
+        if k + 1 < len(non_punct_indices):
+            next_idx = non_punct_indices[k + 1]
+            inter_punct = [
+                str(tokens[p].get("surface", ""))
+                for p in range(tok_idx + 1, next_idx)
+                if tokens[p].get("is_punctuation")
+            ]
+            pauses.append(_pause_weight_after(inter_punct))
+        else:
+            pauses.append(0.0)
+
+    def _apply_slice(lo_k: int, hi_k: int, win_start: int, win_end: int) -> None:
+        if lo_k >= hi_k:
+            return
+        est_words = _interpolate_tokens_in_bounds(
+            non_punct[lo_k:hi_k],
+            win_start,
+            win_end,
+            "estimated",
+            pause_after=pauses[lo_k:hi_k],
+        )
+        for offset, ew in enumerate(est_words):
+            t = non_punct[lo_k + offset]
             t["start_ms"] = ew.start_ms
             t["end_ms"] = ew.end_ms
             t["timing_source"] = "estimated"
+
+    lo_bound = max(0, int(sent_start_ms))
+    hi_bound = max(lo_bound + 1, int(sent_end_ms))
+
+    # 1) Partial anchors exist: preserve anchored tokens and fill only missing gaps strictly between neighbors
+    has_any_anchor = any(t.get("start_ms") is not None and t.get("end_ms") is not None for t in non_punct)
+    if has_any_anchor:
+        k = 0
+        n = len(non_punct)
+        while k < n:
+            if non_punct[k].get("start_ms") is not None and non_punct[k].get("end_ms") is not None:
+                k += 1
+                continue
+            j = k
+            while j < n and (non_punct[j].get("start_ms") is None or non_punct[j].get("end_ms") is None):
+                j += 1
+            left_ms = int(non_punct[k - 1]["end_ms"]) if k > 0 else lo_bound
+            right_ms = int(non_punct[j]["start_ms"]) if j < n else hi_bound
+            left_ms = max(lo_bound, min(hi_bound, left_ms))
+            right_ms = max(left_ms, min(hi_bound, right_ms))
+            if right_ms <= left_ms:
+                for idx_m in range(k, j):
+                    non_punct[idx_m]["start_ms"] = left_ms
+                    non_punct[idx_m]["end_ms"] = left_ms
+                    non_punct[idx_m]["timing_source"] = "estimated"
+            else:
+                _apply_slice(k, j, left_ms, right_ms)
+            k = j
+        return tokens
+
+    # 2) Multi-cue merged sentence with no real word anchors: anchor each interior sub-cue boundary
+    if sub_cues and len(sub_cues) >= 2:
+        ordered_cues = sorted(sub_cues, key=lambda c: (int(c.get("start_ms", 0)), int(c.get("end_ms", 0))))
+        spans = _partition_tokens_by_sub_cues(non_punct, ordered_cues)
+        # Keep only strictly interior cue start boundaries with realistic speaking time per word
+        anchors: list[tuple[int, int]] = [(0, lo_bound)]
+        for t_lo, _, c_start, _ in spans:
+            if t_lo <= anchors[-1][0] or t_lo >= len(non_punct):
+                continue
+            if not (lo_bound + 80 <= c_start <= hi_bound - 80):
+                continue
+            prev_tok, prev_t = anchors[-1]
+            if c_start - prev_t < max(80, 45 * (t_lo - prev_tok)):
+                continue
+            if hi_bound - c_start < max(80, 45 * (len(non_punct) - t_lo)):
+                continue
+            anchors.append((t_lo, c_start))
+        if len(anchors) >= 2:
+            anchors.append((len(non_punct), hi_bound))
+            for idx_a in range(len(anchors) - 1):
+                t_lo, win_start = anchors[idx_a]
+                t_hi, win_end = anchors[idx_a + 1]
+                _apply_slice(t_lo, t_hi, win_start, win_end)
+            return tokens
+
+    # 3) Single-cue fallback: syllable + punctuation-pause weighted interpolation inside [sent_start_ms, sent_end_ms]
+    _apply_slice(0, len(non_punct), lo_bound, hi_bound)
     return tokens

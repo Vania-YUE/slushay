@@ -6,16 +6,24 @@ from functools import lru_cache
 
 from razdel import sentenize
 
-from .captions import PreparedSentence, norm_match_token
+from .captions import (
+    PreparedSentence,
+    _pause_weight_for_word_tail,
+    _token_speech_weight,
+    norm_match_token,
+)
 from .russian_nlp import get_analyzer
 
 REAL = {"caption", "aligned", "asr"}
-ABBR = re.compile(r"(?:^|\s)(?:т|т\.\s*[едп]|г|ул|им|sr|sra|dr|etc)\.$", re.I)
+ABBR = re.compile(
+    r"(?:^|\s)(?:т|т\.\s*[едп]|г|ул|им|sr|sra|dr|mr|mrs|ms|prof|st|vs|etc|e\.g|i\.e|u\.s|u\.k)\.$",
+    re.I,
+)
 JOIN = set(
-    "и но или что чтобы потому если когда хотя который которая которые как так ведь пока где а в на к из от с по за без до для о об не ни то бы ли же вот этот эта это эти этой этого мой моя моё мои наш наша наше наши ваш ваша свой своя добро буду будет нужно можно que porque aunque si como cuando pero y o de en a para por con el la los las un una no ni muy más menos me te se nos os lo le les mi mis tu tus su sus este esta estos estas ese esa voy va".split()
+    "и но или что чтобы потому если когда хотя который которая которые как так ведь пока где а в на к из от с по за без до для о об не ни то бы ли же вот этот эта это эти этой этого мой моя моё мои наш наша наше наши ваш ваша свой своя добро буду будет нужно можно que porque aunque si como cuando pero y o de en a para por con el la los las un una no ni muy más menos me te se nos os lo le les mi mis tu tus su sus este esta estos estas ese esa voy va and but or that because if when while although which who where to of in on at for with from by about into the a an my your our their his her this these those not don't doesn't didn't can't won't couldn't wouldn't shouldn't i'm you're we're they're it's that's".split()
 )
 SUB = set(
-    "что чтобы потому если когда хотя который которая которые где que porque aunque cuando".split()
+    "что чтобы потому если когда хотя который которая которые где que porque aunque cuando that because although when while which where unless".split()
 )
 
 
@@ -39,26 +47,67 @@ def match_words(parts, words):
     return mapping
 
 
-def match_words_grouped(parts, words):
-    """Lossless monotone alignment supporting punctuation-split sub-tokens (e.g. '3,5,' -> '3')."""
-    direct = match_words(parts, words)
-    if len(direct) == len(words):
-        return {i: [w] for i, w in direct.items()}
-    expanded = [
-        (i, norm_match_token(m))
-        for i, p in enumerate(parts)
-        for m in (re.findall(r"[\w\u0301]+(?:-[\w\u0301]+)*", p) or [p])
-        if norm_match_token(m)
+def _match_gap(parts, p_lo, p_hi, words, w_lo, w_hi, grouped):
+    part_atoms = [
+        [
+            (norm_match_token(m.group()), m.start(), m.end())
+            for m in re.finditer(r"[\w\u0301]+", parts[pi])
+            if norm_match_token(m.group())
+        ]
+        for pi in range(p_lo, p_hi)
     ]
-    exp_keys = [k for _, k in expanded]
-    source = [norm_match_token(w.text) for w in words]
+    cur_p = cur_c = 0
+    for wi in range(w_lo, w_hi):
+        w = words[wi]
+        wn = norm_match_token(w.text)
+        raw = (w.text or "").strip()
+        found = None
+        for rel_p in range(cur_p, p_hi - p_lo):
+            pi = p_lo + rel_p
+            start_c = cur_c if rel_p == cur_p else 0
+            if not wn:
+                pos = parts[pi].find(raw, start_c) if raw else -1
+                if pos >= 0:
+                    found = (rel_p, pos + len(raw))
+                    break
+                continue
+            atoms = part_atoms[rel_p]
+            for a, (_, a_start, _) in enumerate(atoms):
+                if a_start < start_c:
+                    continue
+                acc = ""
+                for b in range(a, len(atoms)):
+                    acc += atoms[b][0]
+                    if acc == wn:
+                        found = (rel_p, atoms[b][2])
+                        break
+                    if len(acc) >= len(wn):
+                        break
+                if found is not None:
+                    break
+            if found is not None:
+                break
+        if found is not None:
+            cur_p, cur_c = found
+            grouped.setdefault(p_lo + cur_p, []).append(w)
+
+
+def match_words_grouped(parts, words):
+    """Lossless monotone alignment supporting compound tokens and adjacent punctuation without spaces."""
+    if not words or not parts:
+        return {}
+    keys = [norm_match_token(p) or p.strip() for p in parts]
+    source = [norm_match_token(w.text) or (w.text or "").strip() for w in words]
+    if keys == source:
+        return {i: [w] for i, w in enumerate(words)}
     grouped = {}
-    for i, j, n in SequenceMatcher(
-        None, exp_keys, source, autojunk=False
-    ).get_matching_blocks():
+    p_prev = w_prev = 0
+    for i, j, n in SequenceMatcher(None, keys, source, autojunk=False).get_matching_blocks():
+        if i > p_prev and j > w_prev:
+            _match_gap(parts, p_prev, i, words, w_prev, j, grouped)
         for k in range(n):
-            piece_idx = expanded[i + k][0]
-            grouped.setdefault(piece_idx, []).append(words[j + k])
+            grouped.setdefault(i + k, []).append(words[j + k])
+        p_prev, w_prev = i + n, j + n
     return grouped
 
 
@@ -93,14 +142,24 @@ class SemanticSentenceSegmenter:
         cursor = 0
         for cue in cues:
             pieces = cue.text.split()
+            duration = max(1, cue.end_ms - cue.start_ms)
+            p_weights = [_token_speech_weight(p) for p in pieces]
+            p_pauses = [
+                (_pause_weight_for_word_tail(p) if j < len(pieces) - 1 else 0.0)
+                for j, p in enumerate(pieces)
+            ]
+            total_w = max(1e-6, sum(w + pw for w, pw in zip(p_weights, p_pauses)))
+            w_cursor = float(cue.start_ms)
             for j, piece in enumerate(pieces):
                 ws = aligned.get(cursor, [])
-                duration = cue.end_ms - cue.start_ms
-                start = ws[0].start_ms if ws else cue.start_ms + duration * j // len(pieces)
-                end = (
-                    ws[-1].end_ms if ws else cue.start_ms + duration * (j + 1) // len(pieces)
-                )
+                w_dur = duration * p_weights[j] / total_w
+                p_dur = duration * p_pauses[j] / total_w
+                est_start = int(round(w_cursor))
+                est_end = cue.end_ms if j == len(pieces) - 1 else max(est_start + 1, int(round(w_cursor + w_dur)))
+                start = ws[0].start_ms if ws else est_start
+                end = ws[-1].end_ms if ws else est_end
                 units.append((start, end, cue.cue_index, ws))
+                w_cursor += w_dur + p_dur
                 cursor += 1
         boundaries = set()
         if self.lang == "ru":
@@ -206,6 +265,21 @@ class SemanticSentenceSegmenter:
                 ("tener", "que"),
                 ("darse", "cuenta"),
                 ("lo", "mejor"),
+                ("kind", "of"),
+                ("sort", "of"),
+                ("a", "lot"),
+                ("lot", "of"),
+                ("you", "know"),
+                ("in", "terms"),
+                ("terms", "of"),
+                ("going", "to"),
+                ("want", "to"),
+                ("used", "to"),
+                ("have", "to"),
+                ("able", "to"),
+                ("figure", "out"),
+                ("turn", "out"),
+                ("end", "up"),
             }:
                 protected = True
             if not protected:

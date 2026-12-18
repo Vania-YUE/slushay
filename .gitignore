@@ -17,3 +17,25 @@ data/lexicon_raw/
 _refs/
 .DS_Store
 Thumbs.db
+
+.projectmem/events.jsonl
+.projectmem/watch.pid
+.projectmem/watch.log
+.projectmem/structure.json
+
+# TS incremental cache & local QA/scratch outputs
+*.tsbuildinfo
+output/
+preview/
+frontend/.studio-backups/
+
+# Root Studio upgrade patch bundle (real frontend code lives in frontend/src/)
+/src/
+/Apply.cmd
+/apply.cjs
+/README.txt
+/manifest.json
+/studio.patch
+
+# Personal proxy routing override
+youtube-split-merge.yaml

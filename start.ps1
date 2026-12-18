@@ -1,10 +1,21 @@
 param(
     [switch]$Rebuild,
     [switch]$Open,
+    [switch]$Restart,
     [int]$Port = 8765
 )
 $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
+if ($Restart) {
+    $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    foreach ($l in $listeners) {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $($l.OwningProcess)" -ErrorAction SilentlyContinue
+        if ($proc -and $proc.CommandLine -match 'uvicorn\s+app\.main:app|uvicorn\.run\(.app\.main:app') {
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Sleep -Milliseconds 600
+}
 if (!$env:SLUSHAY_DB_PATH -and (Test-Path "$Root\data\desktop-copy.db")) {
     $env:SLUSHAY_DB_PATH = "$Root\data\desktop-copy.db"
 }

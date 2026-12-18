@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import difflib
 import os
+import shutil
 import statistics
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,6 +21,65 @@ class AudioDownloadError(RuntimeError):
     pass
 
 
+class TranscriptionUnavailableError(RuntimeError):
+    pass
+
+
+def _detect_asr_device() -> tuple[str, str]:
+    forced = (os.environ.get("SLUSHAY_WHISPER_DEVICE") or "").strip().lower()
+    if forced == "cpu":
+        return "cpu", "int8"
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() > 0:
+            return "cuda", "float16"
+    except Exception:
+        pass
+    return "cpu", "int8"
+
+
+def _is_model_cached(model_size: str) -> bool:
+    """Check whether faster-whisper CTranslate2 model is already cached locally without downloading."""
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        repo = f"Systran/faster-whisper-{model_size}"
+        hit = try_to_load_from_cache(repo, "model.bin")
+        return isinstance(hit, str) and Path(hit).exists()
+    except Exception:
+        return False
+
+
+def get_asr_capabilities() -> dict[str, Any]:
+    size = (os.environ.get("SLUSHAY_WHISPER_MODEL", "base")).strip() or "base"
+    fw_installed = False
+    av_installed = False
+    try:
+        import faster_whisper  # noqa: F401
+        fw_installed = True
+    except Exception:
+        pass
+    try:
+        import av  # noqa: F401
+        av_installed = True
+    except Exception:
+        pass
+    device, compute_type = _detect_asr_device()
+    cached = _is_model_cached(size) if fw_installed else False
+    return {
+        "installed": fw_installed and av_installed,
+        "faster_whisper": fw_installed,
+        "pyav": av_installed,
+        "ffmpeg": shutil.which("ffmpeg") is not None,
+        "device": device,
+        "compute_type": compute_type,
+        "model_size": size,
+        "model_cached": cached,
+        "cpu_count": os.cpu_count() or 2,
+    }
+
+
 def get_tmp_audio_dir() -> Path:
     d = ROOT_DIR / "data" / "tmp_audio"
     d.mkdir(parents=True, exist_ok=True)
@@ -30,18 +91,27 @@ def get_whisper_model(model_size: str | None = None):
     with _MODEL_LOCK:
         if size in _MODELS:
             return _MODELS[size]
-        from faster_whisper import WhisperModel
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError as exc:
+            raise TranscriptionUnavailableError("本地语音转写模块 (faster-whisper) 未安装") from exc
 
+        device, compute_type = _detect_asr_device()
         threads = min(8, max(2, os.cpu_count() or 4))
         try:
-            model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
+            model = WhisperModel(size, device=device, compute_type=compute_type, cpu_threads=threads)
         except Exception as exc:
-            # Retry once with HuggingFace mirror when primary hub times out on Windows networks
-            if not os.environ.get("HF_ENDPOINT"):
-                os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
-                model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
-            else:
-                raise RuntimeError(f"无法加载本地语音识别模型 ({size}): {exc}") from exc
+            # Retry once with CPU int8 or HuggingFace mirror when GPU or primary hub fails
+            try:
+                if device != "cpu":
+                    model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
+                elif not os.environ.get("HF_ENDPOINT"):
+                    os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+                    model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
+                else:
+                    raise
+            except Exception as exc2:
+                raise TranscriptionUnavailableError(f"无法加载本地语音识别模型 ({size}): {exc2}") from exc2
         _MODELS[size] = model
         return model
 
@@ -85,9 +155,27 @@ def classify_ytdlp_error(raw: str) -> str:
     return f"无法读取该视频信息（{(raw or '').strip()[:120]}）"
 
 
-def download_youtube_audio(yt_id: str, job_id: str) -> tuple[Path, dict[str, Any]]:
+def cleanup_stale_tmp_audio(max_age_sec: int = 7200) -> int:
+    """Remove orphaned temporary audio downloads older than max_age_sec."""
+    tmp_dir = get_tmp_audio_dir()
+    cutoff = time.time() - max(60, max_age_sec)
+    removed = 0
+    for item in tmp_dir.iterdir():
+        if not item.is_file():
+            continue
+        try:
+            if item.stat().st_mtime < cutoff:
+                item.unlink()
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def download_youtube_audio(yt_id: str, job_id: str, proxy: str = "") -> tuple[Path, dict[str, Any]]:
     import yt_dlp
 
+    cleanup_stale_tmp_audio()
     tmp_dir = get_tmp_audio_dir()
     outtmpl = str(tmp_dir / f"{yt_id}_{job_id}.%(ext)s")
     ydl_opts = {
@@ -100,6 +188,8 @@ def download_youtube_audio(yt_id: str, job_id: str) -> tuple[Path, dict[str, Any
         "socket_timeout": 20,
         "noplaylist": True,
     }
+    if proxy:
+        ydl_opts["proxy"] = proxy
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=True)
@@ -167,17 +257,29 @@ def transcribe_audio_with_whisper(
     lang: str,
     duration_ms: int = 0,
     progress_cb: Callable[[int, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[list[ParsedCue], list[TimedWord], int, float]:
-    """Run CPU INT8 faster-whisper transcription with word timestamps."""
+    """Run CPU INT8 / GPU faster-whisper transcription with word timestamps and cooperative cancellation."""
+    if cancel_check and cancel_check():
+        raise InterruptedError("cancelled")
     model = get_whisper_model()
     # Decode via PyAV directly (av==19.1.0 lacks av.open(..., metadata_errors=...) expected by faster-whisper 1.2.1)
     pcm = _decode_audio_window(audio_path, 0, None)
     if len(pcm) < 1600:
         raise AudioDownloadError("音轨解码后为空，无法执行本地语音识别")
+    if cancel_check and cancel_check():
+        raise InterruptedError("cancelled")
     pcm_dur_ms = int(round((len(pcm) / 16000.0) * 1000))
+    device, _ = _detect_asr_device()
+    env_beam = (os.environ.get("SLUSHAY_WHISPER_BEAM_SIZE") or "").strip()
+    if env_beam.isdigit() and int(env_beam) >= 1:
+        beam_size = int(env_beam)
+    else:
+        beam_size = 1 if device == "cpu" else 5
     segments_iter, info = model.transcribe(
         pcm,
         language=lang,
+        beam_size=beam_size,
         word_timestamps=True,
         vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 450},
@@ -189,8 +291,11 @@ def transcribe_audio_with_whisper(
     words: list[TimedWord] = []
     probs: list[float] = []
     last_reported = -1
+    last_report_ts = time.monotonic()
 
     for seg in segments_iter:
+        if cancel_check and cancel_check():
+            raise InterruptedError("cancelled")
         text = (seg.text or "").strip()
         if not text:
             continue
@@ -223,8 +328,10 @@ def transcribe_audio_with_whisper(
 
         if progress_cb and est_dur_ms > 0:
             pct = min(98, max(5, int((e_ms / est_dur_ms) * 100)))
-            if pct - last_reported >= 4:
-                last_reported = pct
+            now_ts = time.monotonic()
+            if pct > last_reported or (now_ts - last_report_ts) >= 4.0:
+                last_reported = max(last_reported, pct)
+                last_report_ts = now_ts
                 progress_cb(pct, f"本地语音识别中（{pct}%）…")
 
     avg_conf = round(sum(probs) / len(probs), 3) if probs else 0.0
