@@ -3,6 +3,7 @@ import { BookOpen, Check, PencilLine, Play, Search, Trash2, X } from 'lucide-rea
 import { api } from '../api/client';
 import type { CorpusItem, LearningLanguage, MasteryStatus, VocabStats } from '../types';
 import { formatMs } from '../utils/time';
+import { StudioTabs } from './Studio';
 import './corpus.css';
 
 interface CorpusDrawerProps {
@@ -56,28 +57,21 @@ export const CorpusDrawer: React.FC<CorpusDrawerProps> = (props) => {
       <div className="corpus-panel">
         <header>
           <h2><BookOpen size={19}/> 个人语料库</h2>
-          <div className="language" role="group" aria-label="语料库语种筛选">
-            {CORPUS_LANGS.map(({ code, label }) => (
-              <button
-                key={code}
-                aria-pressed={lang === code}
-                onClick={() => {
-                  if (code === lang || !canLeave()) return;
-                  setLang(code);
-                  if (code !== 'all' && !currentVideoId) props.onChangeLanguage(code);
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <select aria-label="语料库语种筛选" value={lang} onChange={e=>{
+            const code = e.target.value as CorpusLangFilter;
+            if (code === lang || !canLeave()) return;
+            setLang(code);
+            if (code !== 'all' && !currentVideoId) props.onChangeLanguage(code);
+          }}>
+            {CORPUS_LANGS.map(({code,label})=><option key={code} value={code}>{code==='all'?'全部语言':label}</option>)}
+          </select>
           <button aria-label="关闭语料库" onClick={()=>canLeave() && onClose()}><X size={18}/></button>
         </header>
-        <nav aria-label="语料库栏目" style={{'--selected':Object.keys(tabs).indexOf(tab),'--count':Object.keys(tabs).length} as React.CSSProperties}>
+        <StudioTabs label="语料库栏目" index={Object.keys(tabs).indexOf(tab)}>
           {Object.entries(tabs).map(([key,label])=>
             <button key={key} aria-pressed={tab===key}
               onClick={()=>{if(key!==tab && canLeave())setTab(key as Tab);}}>{label}</button>)}
-        </nav>
+        </StudioTabs>
         <Panel key={lang+tab} {...props} tab={tab} lang={lang} setDirty={setDirty} canLeave={canLeave}/>
       </div>
     </dialog>
@@ -190,7 +184,7 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
     </form>}
     {loading ? <p role="status">正在读取…</p> : <>
       {tab==='items' && <>
-        {!items.length && !error && <p className="empty">{kind||filter?'没有符合筛选条件的收藏。':'点击字幕中的单词、划选短语或收藏整句，即可在这里回顾。'}</p>}
+        {!items.length && !error && <p className="empty">{kind||filter?'没有匹配的收藏':'暂无收藏'}</p>}
         {items.map(it=>{
           const itemLang: LearningLanguage = it.language_code || (lang === 'all' ? activeLanguage : lang);
           const showMeaningEn =
@@ -198,7 +192,7 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
             (itemLang !== 'en' || it.meaning_en.trim().toLowerCase() !== it.text_ru.trim().toLowerCase());
           return <article key={it.id}>
           <div className="line">
-            <span className="corpus-lang-badge" data-lang={itemLang}>{itemLang.toUpperCase()}</span>
+            {lang === 'all' && <span className="corpus-lang-badge" data-lang={itemLang}>{itemLang.toUpperCase()}</span>}
             <small>{kinds[it.item_type]}</small>
             {it.lemma_text && it.text_ru!==it.lemma_text && <small>原形 · {it.lemma_text}</small>}
             <select className="status" aria-label="掌握程度" disabled={pending} value={it.mastery_status} onChange={e=>{
@@ -220,7 +214,8 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
             }}><Trash2 size={14}/></button>
           </div>
           <h3 lang={itemLang}>{it.text_ru}</h3>
-          <p>{[it.meaning_zh, showMeaningEn ? it.meaning_en : ''].filter(Boolean).join(' · ')}</p>
+          {it.meaning_zh && <p lang="zh-CN">{it.meaning_zh}</p>}
+          {showMeaningEn && <p lang="en">{it.meaning_en}</p>}
           {it.sentence_text && it.sentence_text!==it.text_ru && <p lang={itemLang}>{it.sentence_text}</p>}
           {replay(it.video_id,it.timestamp_ms,it.video_title)}
           {editor(it.id,it.note,it)}
@@ -228,27 +223,30 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
         {items.length>=300 && <small>显示最近 300 项，请搜索更早的收藏。</small>}
       </>}
       {tab==='notes' && <>
-        {!notes.length && !error && <p className="empty">在字幕旁写下笔记后，可在这里查看和回放原句。</p>}
+        {!notes.length && !error && <p className="empty">暂无句子笔记</p>}
         {notes.map(n=>{
           const noteLang: LearningLanguage = n.language_code || (lang === 'all' ? activeLanguage : lang);
           return <article key={n.id}>
-          {n.language_code && <div className="line"><span className="corpus-lang-badge" data-lang={noteLang}>{noteLang.toUpperCase()}</span></div>}
+          {lang === 'all' && n.language_code && <div className="line"><span className="corpus-lang-badge" data-lang={noteLang}>{noteLang.toUpperCase()}</span></div>}
           <h3 lang={noteLang}>{n.text_ru}</h3>
           {replay(n.video_id,n.start_ms,n.video_title)}
           {editor(n.id,n.note)}
         </article>;})}
       </>}
       {tab==='review' && !error && (card? (() => {
-        const cardLang: LearningLanguage = card.language_code || (lang === 'all' ? activeLanguage : lang);
+        const cardLang = card.language_code;
+        if (!Object.hasOwn(LANG_NAME_MAP, cardLang)) {
+          return <p role="alert">无法确定这条收藏的语言，未提交评分。</p>;
+        }
         const showCardEn =
           card.meaning_en &&
           (cardLang !== 'en' || card.meaning_en.trim().toLowerCase() !== card.text_ru.trim().toLowerCase());
         return <article key={card.id} className="review">
           <div className="line">
-            <span className="corpus-lang-badge" data-lang={cardLang}>{cardLang.toUpperCase()}</span>
+            {lang === 'all' && <span className="corpus-lang-badge" data-lang={cardLang}>{cardLang.toUpperCase()}</span>}
             <small aria-live="polite">本轮复习　{index+1} / {items.length}</small>
           </div>
-          <progress max={items.length} value={index+1}/>
+          <progress aria-label="复习进度" max={items.length} value={index+1}/>
           <h3 lang={cardLang}>{card.text_ru}</h3>
           <p lang={cardLang}>{card.sentence_text}</p>
           {replay(card.video_id,card.timestamp_ms,card.video_title)}
@@ -269,7 +267,6 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
         </article>;
       })() : <div className="empty">
           <h3>{index?'本轮复习完成':'暂无到期的词汇'}</h3>
-          <p>{index?'已按你的选择安排下次复习。':'收藏单词和短语后即可练习。已掌握、已忽略的条目不参与复习。'}</p>
           <button onClick={()=>reload(revision+1)}>检查待复习词汇</button>
         </div>)}
       {tab==='search' && <>
@@ -292,9 +289,9 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
         {result && <p>关联词元 {result.resolved_lemmas.join(', ')} · {result.matches.length} 处原声例句</p>}
         {result?.matches.map(m=>{
           const mLang: LearningLanguage = m.language_code || (lang === 'all' ? activeLanguage : lang);
-          return <article key={m.sentence_id+m.matched_form}>
+          return <article key={`${mLang}:${m.sentence_id}:${m.matched_form}`}>
           <div className="line">
-            <span className="corpus-lang-badge" data-lang={mLang}>{mLang.toUpperCase()}</span>
+            {lang === 'all' && <span className="corpus-lang-badge" data-lang={mLang}>{mLang.toUpperCase()}</span>}
             <small>{m.matched_form} · {m.matched_lemma}</small>
           </div>
           <h3 lang={mLang}>{m.text_ru}</h3>
@@ -303,7 +300,7 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
         </article>;})}
       </>}
       {tab==='stats' && stats && <>
-        <p>{scopedVideo ? '当前视频' : lang === 'all' ? '全部语言视频' : `${LANG_NAME_MAP[lang]}全部视频`} · 词汇统计</p>
+        <p>{scopedVideo ? '当前视频' : lang === 'all' ? '全部语言视频' : `${LANG_NAME_MAP[lang]}全部视频`}</p>
         <dl>{[
           ['词元覆盖率', (stats.lemma_coverage*100).toFixed(1)+'%'],
           ['词次覆盖率', (stats.token_coverage*100).toFixed(1)+'%'],

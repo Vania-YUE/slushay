@@ -122,7 +122,15 @@ def test_isolation_restore_and_background(multi):
     assert c.patch(f"/api/sentences/{sid}", headers=a, json={"note": "private"}).is_success
     item = {"text_ru": "привет", "item_type": "word", "video_id": v, "sentence_id": sid, "note": "private"}
     iid = c.post("/api/corpus/items", headers=a, json=item).json()["id"]
-    assert c.post(f"/api/corpus/review/{iid}?language_code=ru&rating=2", headers=a).is_success
+    for path in ("notes", "review"):
+        url = f"/api/corpus/{path}?language_code=all"
+        own = c.get(url, headers=a)
+        other = c.get(url, headers=b)
+        assert own.is_success and own.json()[0]["note"] == "private"
+        assert other.is_success and other.json() == []
+    rate = f"/api/corpus/review/{iid}?language_code=ru&rating=2"
+    assert c.post(rate, headers=b).status_code == 404
+    assert c.post(rate, headers=a).is_success
     for method, path, payload in [
         ("GET", f"videos/{v}", None), ("PATCH", f"videos/{v}", {"title": "hijack"}),
         ("DELETE", f"videos/{v}", None), ("PATCH", f"sentences/{sid}", {"note": "edit"}),
@@ -131,7 +139,6 @@ def test_isolation_restore_and_background(multi):
         ("POST", "translate/batch", {"video_id": v}), ("POST", f"videos/{v}/captions/cancel", {}),
     ]:
         assert c.request(method, "/api/" + path, headers=b, json=payload).status_code == 404, path
-    assert "private" not in c.get("/api/corpus/notes", headers=b).text
     assert not c.get("/api/corpus/items", headers=b).json()
     aid = c.get("/api/auth/me", headers=a).json()["id"]
     with as_user(aid), get_conn() as db:

@@ -109,21 +109,54 @@ def check(base, profile, db, stop, start):
         paths = p.evaluate("""async () => (await Promise.all((await caches.keys()).map(async k =>
             (await (await caches.open(k)).keys()).map(r=>new URL(r.url).pathname)))).flat()""")
         assert "/" in paths and not any(path.startswith("/api") for path in paths), paths
-        # Take the isolated server completely offline, including all static files.
-        stop()
-        p.reload()
         reconnect = p.get_by_role("button", name="重新连接")
-        reconnect.wait_for()
-        assert not p.locator(".shelf,.account").count()
+
+        # Chromium can report navigator.onLine=true after a service worker reload
+        # even while Playwright is blocking requests. Drive both states explicitly.
+        def network_state(offline):
+            cdp.send("Network.overrideNetworkState", {
+                "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1,
+            })
+            p.wait_for_function("offline => navigator.onLine !== offline", arg=offline)
+
+        def open_offline():
+            stop()
+            ctx.set_offline(True)
+            with p.expect_event("requestfailed", predicate=lambda r: r.url == base + "api/auth/me", timeout=15000):
+                response = p.reload()
+            assert response and response.from_service_worker, "Navigation must use the cached app shell"
+            network_state(True)
+            reconnect.wait_for(timeout=15000)
+            assert not p.locator(".shelf,.account").count()
+
+        # Online event with a healthy backend must restore the session without a click.
+        open_offline()
         start()
-        reconnect.click()
+        with p.expect_response("**/api/auth/me") as online:
+            ctx.set_offline(False)
+            network_state(False)
+        assert online.value.ok
+        reconnect.wait_for(state="hidden")
+        p.locator(".shelf").wait_for()
+
+        # If the network returns before the backend, wait for the failed automatic
+        # request before exercising the manual retry. An old button can still be visible.
+        open_offline()
+        with p.expect_event("requestfailed", predicate=lambda r: r.url == base + "api/auth/me", timeout=15000):
+            ctx.set_offline(False)
+            network_state(False)
+        reconnect.wait_for(timeout=15000)
+        start()
+        with p.expect_response("**/api/auth/me") as retry:
+            reconnect.click()
+        assert retry.value.ok
         p.locator(".shelf").wait_for()
         p.evaluate("sessionStorage.setItem('slushay.access','expired')")
         p.reload()
         p.locator(".access-box").wait_for()
         assert p.evaluate("sessionStorage.getItem('slushay.access')") is None
         assert not errors, errors
-        print("Auth, account isolation, installation checks, offline/reconnect, cache scope and 401 OK")
+        print("Auth, account isolation, installation checks, automatic and manual reconnect, cache scope and 401 OK")
         ctx.close()
 
 

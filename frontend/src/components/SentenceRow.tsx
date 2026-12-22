@@ -200,6 +200,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
     <div
       ref={(el) => setElRef(s.id, el)}
       className="study-cue group py-3 px-4 rounded-md border-l-2 transition-colors"
+      role="group" aria-label={`字幕 ${formatMsPrecise(s.start_ms)}`}
       data-sentence-id={s.id}
       aria-current={isActive ? 'true' : undefined}
       style={{
@@ -218,12 +219,11 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
               backgroundColor: isActive ? 'var(--accent)' : 'var(--bg-subtle)',
               color: isActive ? 'var(--study-on-accent)' : 'var(--text-secondary)',
             }}
-            title="点击从句首播放"
+            aria-label={`从句首播放 ${formatMsPrecise(s.start_ms)}`} data-tip="从句首播放"
           >
             <Play size={10} />
             {formatMsPrecise(s.start_ms).replace(/\.000$/, '')}
           </button>
-          {isActive && <span className="cue-now">当前句</span>}
           {s.is_edited ? (
             <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>已编辑</span>
           ) : null}
@@ -232,6 +232,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
         <div className="flex items-center gap-1 opacity-65 group-hover:opacity-100 transition-opacity">
           <button
             type="button"
+            aria-expanded={displayMode === 'blind' || displayMode === 'source_only' ? isRevealed : !isTranslationCollapsed}
             onClick={() => onToggleSentenceTranslation(s.id)}
             className="p-1 rounded cursor-pointer hover:bg-[var(--bg-subtle)]"
             style={{
@@ -261,14 +262,14 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
             onClick={() => onToggleBookmark(s)}
             className="p-1 rounded cursor-pointer hover:bg-[var(--bg-subtle)]"
             style={{ color: s.bookmarked ? 'var(--accent)' : 'var(--text-muted)' }}
-            title="收藏句子到语料库"
+            aria-label="收藏句子到语料库" title="收藏句子到语料库"
           >
             <Bookmark size={14} fill={s.bookmarked ? 'currentColor' : 'none'} />
           </button>
 
           <button
             type="button"
-            title="句子笔记"
+            aria-label="句子笔记" title="句子笔记"
             aria-expanded={isNoteOpen}
             className="p-1 rounded cursor-pointer"
             style={{ color: s.note ? 'var(--accent)' : 'var(--text-muted)' }}
@@ -299,7 +300,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
             onClick={() => onStartEdit(s)}
             className="p-1 rounded cursor-pointer hover:bg-[var(--bg-subtle)]"
             style={{ color: 'var(--text-muted)' }}
-            title="编辑文本、修正时间、合并/恢复原文"
+            aria-label="编辑字幕" title="编辑字幕和时间"
           >
             <Edit3 size={14} />
           </button>
@@ -310,7 +311,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
       {isEditing ? (
         <div className="space-y-2 mt-2 text-xs">
           <textarea
-            value={editDraft.text_ru}
+            aria-label="字幕原文" lang={videoLang} value={editDraft.text_ru}
             onChange={(e) => onChangeEditDraft((d) => ({ ...d, text_ru: e.target.value }))}
             rows={2}
             className="w-full p-2 rounded border ru-text text-sm"
@@ -319,7 +320,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
           <input
             value={editDraft.text_zh}
             onChange={(e) => onChangeEditDraft((d) => ({ ...d, text_zh: e.target.value }))}
-            placeholder="中文翻译"
+            aria-label="中文翻译" placeholder="中文翻译"
             className="w-full px-2 py-1 rounded border"
             style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
           />
@@ -327,7 +328,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
             <input
               value={editDraft.text_en}
               onChange={(e) => onChangeEditDraft((d) => ({ ...d, text_en: e.target.value }))}
-              placeholder="英文翻译"
+              aria-label="英文翻译" placeholder="英文翻译"
               className="w-full px-2 py-1 rounded border"
               style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
             />
@@ -441,6 +442,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
                     <React.Fragment key={tok.id}>
                       {needSpace ? ' ' : ''}
                       <span
+                        aria-pressed={isFocused}
                         data-token-id={tok.id}
                         role="button"
                         tabIndex={isActive ? 0 : -1}
@@ -477,10 +479,10 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
                         style={bg ? { backgroundColor: bg } : undefined}
                         title={
                           hintStress
-                            ? `存在多规范或语境歧义重音（未强行标注，点词卡查看） · ${tok.start_ms != null ? `${formatMsPrecise(tok.start_ms)} · ${timingBadgeText(tok)}` : '点击查看'}`
+                            ? `重音有歧义 · ${tok.start_ms != null ? `${formatMsPrecise(tok.start_ms)} · ${timingBadgeText(tok)}` : '点击查看'}`
                             : tok.start_ms != null
-                              ? `点击精听单词 (${formatMsPrecise(tok.start_ms)} · ${timingBadgeText(tok)}) · 右键更多操作`
-                              : '点击精听并查看解析'
+                              ? `精听 (${formatMsPrecise(tok.start_ms)} · ${timingBadgeText(tok)}) · 右键更多操作`
+                              : '精听并查词'
                         }
                       >
                         {tokenDisplayText(tok)}
@@ -495,7 +497,8 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
           ) : (
             <button
               type="button"
-              onClick={() => onToggleSentenceTranslation(s.id)}
+              aria-expanded={displayMode === 'blind' || displayMode === 'source_only' ? isRevealed : !isTranslationCollapsed}
+            onClick={() => onToggleSentenceTranslation(s.id)}
               className="study-blind-mask"
             >
               <Eye size={14} />
@@ -523,7 +526,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
 
           {/* Lightweight Word Intensive-Listening Drill Strip */}
           {focusedToken && (
-            <div className="word-drill-bar" onClick={(e) => e.stopPropagation()}>
+            <div role="group" aria-label="单词精听" className="word-drill-bar" onClick={(e) => e.stopPropagation()}>
               <span className="word-drill-chip">
                 <strong>{focusedToken.surface}</strong>
                 <small>{timingBadgeText(focusedToken)}</small>
@@ -538,7 +541,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
               </button>
               <button
                 type="button"
-                className={wordLoopActive ? 'is-on' : ''}
+                aria-pressed={wordLoopActive} className={wordLoopActive ? 'is-on' : ''}
                 onClick={() => onToggleWordLoop(focusedToken, s)}
                 title="循环精听当前单词"
               >
@@ -550,7 +553,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
               </button>
               <button
                 type="button"
-                className={singleLoopActive ? 'is-on' : ''}
+                aria-pressed={singleLoopActive} className={singleLoopActive ? 'is-on' : ''}
                 onClick={onToggleSentenceLoop}
                 title="单句循环"
               >
@@ -561,6 +564,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
                   <button
                     key={r}
                     type="button"
+                    aria-pressed={Math.abs(playbackRate - r) < 0.02}
                     className={Math.abs(playbackRate - r) < 0.02 ? 'is-on' : ''}
                     onClick={() => onChangeDrillRate(r)}
                   >

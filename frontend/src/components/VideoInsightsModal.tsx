@@ -105,7 +105,7 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
         <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: 'var(--border-subtle)' }}>
           <h3 className="font-medium text-base flex items-center gap-2">
             <Sparkles size={16} style={{ color: 'var(--accent)' }} />
-            视频分析与字幕维护
+            课程分析
           </h3>
           <button aria-label="关闭" onClick={onClose} className="p-1 cursor-pointer" style={{ color: 'var(--text-muted)' }}>
             <X size={18} />
@@ -115,9 +115,9 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
         <StudioTabs label="分析栏目" index={['difficulty', 'expressions', 'maintenance'].indexOf(tab)}>
 
           {[
-            ['difficulty', '视频难度分析', BarChart3],
-            ['expressions', '口语与地道表达', MessageSquareQuote],
-            ['maintenance', languageCode === 'ru' ? '智能断句与重音刷新' : '智能断句与字幕维护', Scissors],
+            ['difficulty', '难度', BarChart3],
+            ['expressions', '口语表达', MessageSquareQuote],
+            ['maintenance', '字幕维护', Scissors],
           ].map(([k, label, Icon]) => {
             const IconComp = Icon as React.ComponentType<{ size?: number }>;
             return (
@@ -140,34 +140,27 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>正在分析视频语速、句长与生词分布...</p>
             ) : (
               <>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <dl className="metrics">
                   {[
-                    ['预估难度等级', difficulty.estimated_level || '—'],
-                    ['语速估算 (WPM)', `${difficulty.speech_rate_wpm ?? '—'} 词/分`],
+                    ['预估难度', difficulty.estimated_level || '—'],
+                    ['语速估算', `${difficulty.speech_rate_wpm ?? '—'} 词/分`],
                     ['平均句长', `${difficulty.avg_words_per_sentence ?? '—'} 词/句`],
                     ['总词次 / 不重复词元', `${difficulty.total_tokens ?? '—'} / ${difficulty.unique_lemmas ?? '—'}`],
                     ['词汇丰富度 (TTR)', Number.isFinite(difficulty.lexical_diversity) ? `${(difficulty.lexical_diversity * 100).toFixed(1)}%` : '—'],
-                    ['新词占比 (New)', Number.isFinite(difficulty.new_ratio) ? `${(difficulty.new_ratio * 100).toFixed(1)}%` : '—'],
+                    ['新词占比', Number.isFinite(difficulty.new_ratio) ? `${(difficulty.new_ratio * 100).toFixed(1)}%` : '—'],
                   ].map(([k, v]) => (
-                    <div
-                      key={String(k)}
-                      className="p-3 rounded border"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}
-                    >
-                      <div className="text-xs" style={{ color: 'var(--text-muted)' }}>{k}</div>
-                      <div className="font-semibold mt-1 text-base">{v}</div>
-                    </div>
+                    <div key={String(k)}><dt>{k}</dt><dd>{v}</dd></div>
                   ))}
-                </div>
+                </dl>
 
                 <div>
                   <div className="text-xs font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>
-                    高频未掌握词元 Top {difficulty.top_unknown_lemmas.length}
+                    高频生词
                   </div>
                   {difficulty.top_unknown_lemmas.length === 0 ? (
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>当前视频所有词元均已学习或掌握。</p>
                   ) : (
-                    <div className="divide-y rounded border" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="space-y-1">
                       {difficulty.top_unknown_lemmas.map((u) => (
                         <div key={u.lemma_id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                           <div className="min-w-0">
@@ -270,12 +263,9 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
 
           {tab === 'maintenance' && (
             <div className="space-y-3">
-              <div className="p-3.5 rounded border flex items-center justify-between gap-4" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}>
+              <div className="py-2 flex items-center justify-between gap-4">
                 <div>
-                  <div className="font-medium">刷新词形与标注</div>
-                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    基于当前语言适配器重新计算所有句子的词形还原与标注信息，不修改原始文本。
-                  </div>
+                  <div className="font-medium">词形与标注</div>
                 </div>
                 <button
                   onClick={async () => {
@@ -295,14 +285,9 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
                 </button>
               </div>
 
-              <div className="p-3.5 rounded border flex items-center justify-between gap-4" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}>
+              <div className="py-2 flex items-center justify-between gap-4">
                 <div>
-                  <div className="font-medium">智能断句与碎句合并（保留 RawCue 映射）</div>
-                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    {isEnglish
-                      ? '按句末标点与停顿阈值合并零碎短行，同时保留 raw_cue_ids 映射并自动重对齐中文辅助字幕。'
-                      : '按句末标点与停顿阈值合并零碎短行，同时保留 raw_cue_ids 映射并自动重对齐中文/英文辅助字幕。'}
-                  </div>
+                  <div className="font-medium">合并碎句并对齐译文</div>
                 </div>
                 <button
                   onClick={async () => {
@@ -318,18 +303,18 @@ export const VideoInsightsModal: React.FC<VideoInsightsModalProps> = ({
                 </button>
               </div>
 
-              <div className="p-3.5 rounded border flex items-center justify-between gap-4" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}>
+              <div className="py-2 flex items-center justify-between gap-4">
                 <div>
-                  <div className="font-medium">从 RawCue 一键恢复原始切分</div>
+                  <div className="font-medium">原始分段</div>
                   <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    放弃自定义合并或编辑，严格按照最初导入的原始字幕条目重建学习句子。
+                    将放弃自定义合并和编辑。
                   </div>
                 </div>
                 <button
                   onClick={async () => {
                     const res = await api.restoreRawCues(videoId);
                     await onDataUpdated();
-                    setActionMsg(`已从 RawCue 恢复 ${res.restored_sentences} 条原始字幕句子。`);
+                    setActionMsg(`已恢复 ${res.restored_sentences} 条原始字幕句子。`);
                   }}
                   className="px-3 py-1.5 rounded border text-xs cursor-pointer shrink-0"
                   style={{ borderColor: 'var(--border-subtle)' }}

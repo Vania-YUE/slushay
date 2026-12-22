@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Sparkles, X } from 'lucide-react';
 import type { LearningLanguage, SemanticResegmentResponse, UpgradePreviewResponse } from '../types';
 import { formatMsPrecise } from '../utils/time';
@@ -26,18 +26,11 @@ export const UpgradePreviewModal: React.FC<UpgradePreviewModalProps> = ({
 }) => {
   const [retranslate, setRetranslate] = useState(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !applying) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [applying, onClose]);
-
   return (
-    <div
+    <dialog
+      ref={node=>{if (node && !node.open) node.showModal()}}
+      onCancel={e=>{e.preventDefault(); if (!applying) onClose();}}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      role="dialog"
       aria-modal="true"
       aria-label="智能语义断句与重音升级预览"
       onClick={() => { if (!applying) onClose(); }}
@@ -53,7 +46,7 @@ export const UpgradePreviewModal: React.FC<UpgradePreviewModalProps> = ({
         >
           <div className="flex items-center gap-2 font-medium text-sm">
             <Sparkles size={15} style={{ color: 'var(--accent)' }} />
-            <span>老课程语义断句{languageCode === 'ru' ? '与重音' : ''}升级预览（非破坏性）</span>
+            <span>断句{languageCode === 'ru' ? '与重音' : ''}升级预览</span>
           </div>
           <button
             type="button"
@@ -77,50 +70,20 @@ export const UpgradePreviewModal: React.FC<UpgradePreviewModalProps> = ({
             </div>
           ) : preview ? (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                  <div style={{ color: 'var(--text-muted)' }}>原始字幕片段</div>
-                  <div className="text-base font-semibold mt-0.5">{preview.raw_cues}</div>
-                </div>
-                <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                  <div style={{ color: 'var(--text-muted)' }}>当前学习句数</div>
-                  <div className="text-base font-semibold mt-0.5">{preview.current_sentences}</div>
-                </div>
-                <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                  <div style={{ color: 'var(--text-muted)' }}>升级后语义句数</div>
-                  <div className="text-base font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
-                    {preview.new_sentences}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                  <div style={{ color: 'var(--text-muted)' }}>合并 / 拆分</div>
-                  <div className="text-base font-semibold mt-0.5">
-                    {preview.merged_count} / {preview.split_count}
-                  </div>
-                </div>
-              </div>
-
+              <dl className="metrics">
+                <div><dt>当前 → 升级后</dt><dd>{preview.current_sentences} → {preview.new_sentences} 句</dd></div>
+                <div><dt>原始字幕</dt><dd>{preview.raw_cues} 条</dd></div>
+                <div><dt>合并 / 拆分</dt><dd>{preview.merged_count} / {preview.split_count}</dd></div>
+              </dl>
               {languageCode === 'ru' && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>已词典核实重音</div>
-                    <div className="text-sm font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
-                      {preview.verified_stress_count}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>多规范变体</div>
-                    <div className="text-sm font-semibold mt-0.5">{preview.multiple_accepted_count}</div>
-                  </div>
-                  <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>语境歧义（不强标）</div>
-                    <div className="text-sm font-semibold mt-0.5">{preview.ambiguous_stress_count}</div>
-                  </div>
-                  <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                    <div style={{ color: 'var(--text-muted)' }}>词典未收录</div>
-                    <div className="text-sm font-semibold mt-0.5">{preview.unknown_stress_count}</div>
-                  </div>
-                </div>
+                <details>
+                  <summary>重音核验 · 已核实 {preview.verified_stress_count}</summary>
+                  <dl className="metrics">
+                    <div><dt>多规范变体</dt><dd>{preview.multiple_accepted_count}</dd></div>
+                    <div><dt>语境歧义</dt><dd>{preview.ambiguous_stress_count}</dd></div>
+                    <div><dt>词典未收录</dt><dd>{preview.unknown_stress_count}</dd></div>
+                  </dl>
+                </details>
               )}
 
               <div
@@ -138,8 +101,8 @@ export const UpgradePreviewModal: React.FC<UpgradePreviewModalProps> = ({
                 <div className="space-y-1">
                   <div className="font-medium">
                     {preview.integrity_ok
-                      ? '完整性预检通过：原词序列 100% 保留，已有词级时间戳完整继承，手动编辑与笔记受保护。'
-                      : '完整性预检未通过，已禁止覆盖原课程：'}
+                      ? '原词、词轴、手动编辑与笔记均保留。'
+                      : '完整性检查未通过，无法覆盖原课程。'}
                   </div>
                   {preview.integrity_issues?.length > 0 && (
                     <ul className="list-disc pl-4 space-y-0.5" style={{ color: 'var(--text-secondary)' }}>
@@ -154,7 +117,7 @@ export const UpgradePreviewModal: React.FC<UpgradePreviewModalProps> = ({
               {preview.sample_diffs.length > 0 ? (
                 <div className="space-y-2">
                   <div className="font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    合并 / 拆分前后对比示例（展示前 {preview.sample_diffs.length} 处变化）
+                    分段对比 · 前 {preview.sample_diffs.length} 处
                   </div>
                   <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
                     {preview.sample_diffs.map((d, idx) => (
@@ -181,8 +144,8 @@ export const UpgradePreviewModal: React.FC<UpgradePreviewModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="p-3 rounded-lg" style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                  当前课程分段已接近自然语义句，无需大幅合并或拆分。
+                <div style={{ color: 'var(--text-secondary)' }}>
+                  暂无分段变化示例
                 </div>
               )}
 
@@ -192,7 +155,7 @@ export const UpgradePreviewModal: React.FC<UpgradePreviewModalProps> = ({
                   checked={retranslate}
                   onChange={(e) => setRetranslate(e.target.checked)}
                 />
-                <span>对合并后变化的新句子重新对齐/生成中英文翻译（默认仅复用已有翻译与手动编辑，不主动发起付费批量翻译）</span>
+                <span>重新对齐并翻译变化的句子（可能产生费用）</span>
               </label>
 
               {applyResult && (
@@ -230,11 +193,11 @@ export const UpgradePreviewModal: React.FC<UpgradePreviewModalProps> = ({
               className="px-3.5 py-1.5 rounded text-white cursor-pointer disabled:opacity-50"
               style={{ backgroundColor: 'var(--accent)' }}
             >
-              {applying ? '正在事务应用…' : '确认事务应用升级'}
+              {applying ? '正在升级…' : '确认升级'}
             </button>
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

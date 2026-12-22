@@ -266,7 +266,7 @@ export const api = {
   searchCorpusAcrossVideos: (q: string, languageCode: LearningLanguage | 'all' = 'ru') =>
     request<{
       query: string;
-      language_code: LearningLanguage;
+      language_code: LearningLanguage | 'all';
       resolved_lemmas: string[];
       matches: Array<{
         sentence_id: number;

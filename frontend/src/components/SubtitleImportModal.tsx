@@ -242,26 +242,26 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
               style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
             >
               <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                本地离线语音转写状态（faster-whisper）
+                离线转写 · faster-whisper
               </div>
               {asrCaps ? (
                 <div className="flex flex-wrap gap-3">
                   <span>模块: {asrCaps.installed ? '已安装' : '未安装'}</span>
-                  <span>设备: {asrCaps.device.toUpperCase()} ({asrCaps.compute_type})</span>
+                  <details>
+                    <summary>设备</summary>
+                    {asrCaps.device.toUpperCase()} · {asrCaps.compute_type} · {asrCaps.cpu_count} 核
+                  </details>
                   <span>模型: {asrCaps.model_size} ({asrCaps.model_cached ? '已缓存' : '首次使用时按需下载'})</span>
-                  <span>CPU 核心: {asrCaps.cpu_count}</span>
                 </div>
               ) : (
                 <div>正在检测本地转写模块状态…</div>
               )}
-              <p style={{ color: 'var(--text-muted)' }}>
-                当在线视频无法自动拉取字幕时，可上传您拥有合法使用权的本地音频或视频文件（支持 MP3/M4A/WAV/MP4/WEBM/MKV），系统将在后台非阻塞转写为{langName}句子与词级时间戳，并支持随时取消。
-              </p>
+              <p>仅上传有权使用的音视频。文件将在服务器上转写。</p>
             </div>
 
             <div className="flex items-center gap-3">
               <label
-                className="px-3.5 py-2 rounded border text-xs flex items-center gap-1.5 cursor-pointer hover:opacity-85"
+                className="px-3.5 py-2 rounded border text-xs flex items-center gap-1.5 cursor-pointer hover:opacity-85 focus-within:outline"
                 style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
               >
                 <FileAudio size={14} />
@@ -269,7 +269,7 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
                 <input
                   type="file"
                   accept=".mp3,.m4a,.wav,.ogg,.flac,.aac,.opus,.mp4,.webm,.mkv,.mov"
-                  className="hidden"
+                  className="sr-only"
                   onChange={(e) => setAsrFile(e.target.files?.[0] || null)}
                 />
               </label>
@@ -278,7 +278,7 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
               </span>
             </div>
 
-            {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+            {error && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</p>}
 
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -302,18 +302,7 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
         ) : (
           <form onSubmit={handleSubmit} className="p-5 space-y-4">
             {activeTab === 'youtube_transcript' ? (
-              <div
-                className="p-3 rounded border text-xs space-y-1.5"
-                style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-              >
-                <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                  从 YouTube 直接复制粘贴文字记录（推荐离线兜底方案）
-                </div>
-                <ol className="list-decimal list-inside space-y-0.5">
-                  <li>在 YouTube 视频简介区点击「显示文字记录」（Show transcript），确认已开启时间戳。</li>
-                  <li>全选并复制文字记录内容（支持 <code>0:00</code>、<code>01:25</code>、<code>1:02:35</code> 分行或同行格式）。</li>
-                  <li>粘贴到下方文本框，可先点击「解析预览」核对断句与时间顺序，再保存导入{languageCode === 'ru' ? '并自动接续翻译与重音' : '并自动接续翻译'}。</li>
-                </ol>
+              <div className="text-sm">
                 <div className="pt-1 flex items-center justify-between flex-wrap gap-2">
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input
@@ -324,20 +313,20 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
                         setPreview(null);
                       }}
                     />
-                    <span>导入时自动执行语义断句（保留原始 RawCue 可随时恢复）</span>
+                    <span>自动断句</span>
                   </label>
                   <button
                     type="button"
                     className="underline cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
-                    onClick={() => setShowHelpers((v) => !v)}
+                    aria-expanded={showHelpers} onClick={() => setShowHelpers((v) => !v)}
                   >
-                    {showHelpers ? '收起外部手动工具说明' : '外部手动下载辅助（可选）'}
+                    {showHelpers ? '收起帮助' : '获取文字记录'}
                   </button>
                 </div>
                 {showHelpers && (
                   <div className="pt-1.5 border-t flex flex-wrap items-center gap-3" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                    <span>仅作手动参考，本平台不会自动将视频链接发送给第三方服务：</span>
+                    <span>在 YouTube 简介中打开「显示文字记录」，复制带时间戳的内容。以下工具会打开第三方网站。</span>
                     <a href="https://downsub.com/" target="_blank" rel="noreferrer" className="underline inline-flex items-center gap-1">
                       DownSub <ExternalLink size={11} />
                     </a>
@@ -358,14 +347,10 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
                     style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
                   >
                     <option value={languageCode}>
-                      {languageCode === 'es'
-                        ? '西班牙语原文字幕 (ES · 生成句子与词形索引)'
-                        : languageCode === 'en'
-                          ? '英语原文字幕 (EN · 生成句子与词形索引)'
-                          : '俄语原文字幕 (RU · 生成句子与词形索引)'}
+                      {langName}原文
                     </option>
-                    <option value="zh">中文辅助字幕 (ZH · 按时间区间对齐)</option>
-                    {!isEnglish && <option value="en">英文辅助字幕 (EN · 按时间区间对齐)</option>}
+                    <option value="zh">中文译文</option>
+                    {!isEnglish && <option value="en">英文译文</option>}
                   </select>
                 </label>
 
@@ -390,36 +375,24 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
                 </label>
 
                 <label
-                  className="px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer hover:opacity-85"
+                  className="px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer hover:opacity-85 focus-within:outline"
                   style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
                 >
                   <Upload size={13} />
                   选择本地文件
-                  <input type="file" accept=".srt,.vtt,.txt" className="hidden" onChange={handleFile} />
+                  <input type="file" accept=".srt,.vtt,.txt" className="sr-only" onChange={handleFile} />
                 </label>
               </div>
             )}
 
             <textarea
-              value={content}
+              aria-label="字幕内容" value={content}
               onChange={(e) => {
                 setContent(e.target.value);
                 setPreview(null);
               }}
               rows={9}
-              placeholder={
-                activeTab === 'youtube_transcript'
-                  ? languageCode === 'es'
-                    ? `0:00\n¡Hola a todos!\n\n0:03\nHoy vamos a hablar sobre la tecnología moderna.`
-                    : languageCode === 'en'
-                      ? `0:00\nHey everyone, welcome back to the podcast!\n\n0:04\nToday we're talking about music and storytelling.`
-                      : `0:00\nВсем привет!\n\n0:03\nСегодня мы поговорим о том,\n\n0:06\nчто происходит в современном мире.`
-                  : languageCode === 'en'
-                    ? `粘贴 SRT / VTT 字幕内容，或带时间戳文本：\n1\n00:00:01,000 --> 00:00:04,500\nWelcome back to the podcast.`
-                    : languageCode === 'es'
-                      ? `粘贴 SRT / VTT 字幕内容，或带时间戳文本：\n1\n00:00:01,000 --> 00:00:04,500\nHola a todos, bienvenidos al episodio de hoy.`
-                      : `粘贴 SRT / VTT 字幕内容，或带时间戳文本：\n1\n00:00:01,000 --> 00:00:04,500\nЯ познакомился с интересным человеком.`
-              }
+              placeholder={activeTab === 'youtube_transcript' ? '0:00  …\n0:04  …' : 'SRT、WebVTT 或文本'}
               className="w-full p-3 rounded border text-sm font-mono outline-none resize-y"
               style={{
                 backgroundColor: 'var(--bg-page)',
@@ -439,9 +412,9 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
                   <span>识别格式：{FORMAT_LABELS[preview.detected_format] || preview.detected_format}</span>
                   <span>· 原始条目 {preview.cue_count} 条</span>
                   <span>· 断句后 {preview.sentence_count} 句</span>
-                  {preview.inferred_end_times && preview.has_timestamps && (
-                    <span className="px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                      结束时间已推算标注
+                  {preview.inferred_end_times && preview.has_timestamps && !preview.warnings.length && (
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                      结束时间为估算值
                     </span>
                   )}
                 </div>
@@ -470,13 +443,7 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
               </div>
             )}
 
-            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              {isEnglish
-                ? '注：原始字幕将独立保留在 RawCue 中；导入中文辅助轨道时会按毫秒时间区间重叠度自动对齐，不假设行数相同。'
-                : '注：原始字幕将独立保留在 RawCue 中；导入中文/英文轨道时会按毫秒时间区间重叠度自动对齐，不假设各语种行数相同。'}
-            </p>
-
-            {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+            {error && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</p>}
 
             <div className="flex justify-between items-center gap-2 pt-2">
               <button

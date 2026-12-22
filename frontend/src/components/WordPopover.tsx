@@ -300,7 +300,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       <div className="study-gloss" aria-live="polite" aria-busy={loading}>
         {loading ? <span className="study-loading">正在查词…</span> : (
           <>
-            {zh && <div className="study-zh">{zh}</div>}
+            {zh && <div lang="zh-CN" className="study-zh">{zh}</div>}
             {en && <div lang="en">{en}</div>}
             {senses.length > 0 && (
               <div className="study-senses" aria-label="多义项释义">
@@ -320,11 +320,11 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
               </div>
             )}
             {(zh || en) ? (
-              <small>{sourceLabel}{valid?.cache_hit && ' · 缓存'}</small>
+              <small title={valid?.cache_hit ? '已缓存' : undefined}>{sourceLabel}</small>
             ) : !translation && !analysis ? (
               <span role="alert">查词服务暂时不可用，请检查连接，再选一次。</span>
             ) : (
-              <span>本地未收录该{mode === 'phrase' ? '短语' : '词条'}。可在设置中配置翻译服务，或通过词典查询。</span>
+              <span>本地未收录该{mode === 'phrase' ? '短语' : '词条'}。</span>
             )}
           </>
         )}
@@ -346,14 +346,14 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       </div>}
       {analysis?.is_ambiguous && (
         <div className="study-alert">
-          <AlertTriangle size={15} /> <span>存在多种读法或词形。{analysis.disambiguation_note}</span>
+          <AlertTriangle size={15} /> <span>{analysis.disambiguation_note || '存在多种读法或词形。'}</span>
         </div>
       )}
       {!analysis?.is_ambiguous && analysis?.disambiguation_note && <p>{analysis.disambiguation_note}</p>}
 
       {paradigmTable.length > 0 && (
-        <div className="study-paradigm-box" aria-label={lang === 'es' ? '常用变位' : isEnglish ? '词形变化' : '简明变格变位'}>
-          <div className="study-paradigm-title">{lang === 'es' ? '常用变位' : isEnglish ? '常见词形变化' : hasNounCols ? '六格变格速查' : '变位 / 词形速查'}</div>
+        <details className="study-paradigm-box" aria-label={lang === 'es' ? '常用变位' : isEnglish ? '词形变化' : '简明变格变位'}>
+          <summary>{lang === 'es' ? '常用变位' : isEnglish ? '常见词形变化' : hasNounCols ? '六格变格速查' : '变位 / 词形速查'}</summary>
           {hasNounCols ? (
             <table className="study-paradigm-table">
               <thead>
@@ -383,7 +383,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
               ))}
             </div>
           )}
-        </div>
+        </details>
       )}
 
       {lang === 'ru' && mode === 'word' && analysis && (
@@ -394,28 +394,10 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
           <summary>
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck size={12} />
-              重音核验：{stressBadgeLabel}（{stressDetail?.source === 'manual' ? '人工纠正' : stressDetail?.source || '未匹配'}）
+              重音 · {stressBadgeLabel}
             </span>
           </summary>
-        <div className="study-stress-card mt-1.5" aria-label="俄语专业重音核验">
-          <div className="study-stress-head">
-            <span
-              className={
-                'study-stress-badge ' +
-                (stressConf === 'VERIFIED' || stressConf === 'HIGH'
-                  ? 'is-verified'
-                  : stressConf === 'AMBIGUOUS' || stressConf === 'MULTIPLE_ACCEPTED'
-                    ? 'is-ambiguous'
-                    : '')
-              }
-            >
-              <ShieldCheck size={12} />
-              {stressBadgeLabel}
-            </span>
-            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              原形词形：{analysis.surface}
-            </span>
-          </div>
+        <div className="study-stress-card mt-1.5" aria-label="俄语重音核验">
           <div className="study-stress-meta">
             <span>
               来源：
@@ -539,7 +521,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
           <Sparkles size={14} /> {deepLoading ? '解析中…' : isEnglish ? 'AI 语境与用法解析' : 'AI 深度语法解析'}
         </button>
         <button type="button" disabled={compareLoading || loading} onClick={() => run(onRequestCompare, apiError)}>
-          <Columns2 size={14} /> {compareLoading ? '对比中…' : '多引擎/模式对比'}
+          <Columns2 size={14} /> {compareLoading ? '对比中…' : '对比译文'}
         </button>
       </div>
       {deepExplain && <div className="study-gloss" role="status">
@@ -561,7 +543,7 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       ))}
       {analysis && analysis.dictionaries.length > 0 && (
         <details open={isEnglish}>
-          <summary>{isEnglish ? '权威英语词典' : '外部词典链接'} · {analysis.dictionaries.length}</summary>
+          <summary>{isEnglish ? '英语词典' : '外部词典'} · {analysis.dictionaries.length}</summary>
           <nav className="study-word-actions mt-1.5" aria-label="外部词典">
             {analysis.dictionaries.filter(d => /^https?:\/\//i.test(d.url)).map(d => (
               <a key={d.id} href={d.url} target="_blank" rel="noreferrer">{d.name}<ExternalLink size={12} /></a>

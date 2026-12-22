@@ -32,7 +32,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const admin = user.role === 'admin';
   const tabs = [
     ['account', '账号与额度', '账号'],
-    ['ai', 'AI 翻译接口', '翻译'],
+    ['ai', 'AI 翻译接口', 'AI 翻译'],
     ['dict', '专业词典配置', '词典'],
     ['sync', '字幕代理与逐词', '字幕'],
     ['prefs', '精听与查词偏好', '偏好'],
@@ -95,8 +95,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setAutoHealEnabled(saved.auto_heal_enabled);
       setYtNotice(
         saved.youtube_proxy
-          ? '已保存 Slushay 独立字幕代理并即时生效（不影响系统与 Agent 节点）'
-          : '已保存设置（当前跟随系统代理）',
+          ? '字幕代理已生效'
+          : '已跟随系统代理',
       );
     } finally {
       setYtSaving(false);
@@ -123,7 +123,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setYtSettings((prev) => (prev ? { ...prev, healer: res.healer } : prev));
     setYtNotice(
       res.queued > 0
-        ? `已唤醒后台逐词升级队列，共 ${res.queued} 门待补全课程将在后台顺序无损升级`
+        ? `已加入升级队列 · ${res.queued} 门`
         : '所有课程都已达到高精度逐词同步，无需补全',
     );
   };
@@ -174,7 +174,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
       >
         <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: 'var(--border-subtle)' }}>
-          <h3 className="font-medium text-base">系统设置</h3>
+          <h3 className="font-medium text-base">设置</h3>
           <button aria-label="关闭" onClick={onClose} className="p-1 cursor-pointer" style={{ color: 'var(--text-muted)' }}>
             <X size={18} />
           </button>
@@ -183,7 +183,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <StudioTabs label="设置栏目" index={tabs.findIndex(([key]) => key === tab)}>
           {tabs.map(([key, label, short]) => (
             <button key={key} aria-label={label} aria-pressed={tab === key} onClick={() => setTab(key)}>
-              <span className="hidden sm:inline">{label}</span><span className="sm:hidden">{short}</span>
+              {short}
             </button>
           ))}
         </StudioTabs>
@@ -193,18 +193,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === 'account' && <AccountPanel user={user}/>}
           {tab === 'ai' && (
             <>
-              <div className="space-y-2">
-                {providers.length === 0 ? (
-                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    尚未添加个人翻译接口
-                  </p>
-                ) : (
-                  providers.map((p) => (
+              {providers.length > 0 && <div className="space-y-2">
+                {providers.map((p) => (
                     <div
                       key={p.id}
-                      className="p-3 rounded border flex items-center justify-between text-sm"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}
-                    >
+                      className="flex items-center justify-between gap-2 py-2 text-sm flex-wrap break-all">
                       <div>
                         <div className="font-medium flex items-center gap-2">
                           {p.name}
@@ -215,7 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           ) : null}
                         </div>
                         <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                          {p.base_url} · {p.model} · Key: {p.has_api_key ? p.api_key_masked : '未填（本地免 Key）'}
+                          {p.base_url} · {p.model} · Key: {p.has_api_key ? p.api_key_masked : '未配置'}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -228,7 +221,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           测试连接
                         </button>
                         <button
-                          onClick={async () => {
+                          aria-label={`删除翻译接口 ${p.name}`} onClick={async () => {
                             if(confirm("删除此翻译服务及本地密钥？")) await api.deleteProvider(p.id).then(load).catch(report);
                           }}
                           className="p-1 text-red-500 cursor-pointer"
@@ -237,22 +230,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </button>
                       </div>
                     </div>
-                  ))
-                )}
+                  ))}
                 {testMsg && (
                   <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
                     <CheckCircle2 size={14} />
                     {testMsg}
                   </div>
                 )}
-              </div>
+              </div>}
 
-              <form onSubmit={e=>{setError("");handleAddProvider(e).catch(report)}} className="border-t pt-4 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+              <form onSubmit={e=>{setError("");handleAddProvider(e).catch(report)}} className="space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="text-sm font-medium">添加自定义 OpenAI-compatible 接口</div>
+                  <div className="text-sm font-medium">添加翻译接口</div>
                   <div className="flex items-center gap-1.5 text-xs flex-wrap">
                     {[
-                      { label: 'DeepSeek (推荐)', base: 'https://api.deepseek.com/v1', m: 'deepseek-chat' },
+                      { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', m: 'deepseek-chat' },
                       { label: '通义千问 Qwen', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', m: 'qwen-plus' },
                       { label: '智谱 GLM-4-Flash', base: 'https://open.bigmodel.cn/api/paas/v4', m: 'glm-4-flash' },
                       { label: 'Google Gemini', base: 'https://generativelanguage.googleapis.com/v1beta/openai', m: 'gemini-3-flash-preview' },
@@ -276,45 +268,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-sm">
-                  <input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="名称（如 DeepSeek / Ollama）"
-                    className="px-3 py-1.5 rounded border"
-                    style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                  />
-                  <input
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder="Model（如 gpt-4o-mini / qwen2.5:7b）"
-                    className="px-3 py-1.5 rounded border"
-                    style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                  />
-                  <input
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="Base URL（如 https://api.openai.com/v1）"
-                    className="px-3 py-1.5 rounded border col-span-2"
-                    style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                  />
-                  <input
-                    type="password"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="API Key（仅存本地 SQLite，不进日志/前端构建）"
-                    className="px-3 py-1.5 rounded border"
-                    style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                  />
-                  <input
-                    type="number" title="模型温度（数值越低，输出越稳定）"
-                    aria-label="模型温度" step="0.1"
-                    min="0"
-                    max="1.5"
-                    value={temperature}
-                    onChange={(e) => setTemperature(Number(e.target.value))}
-                    className="px-3 py-1.5 rounded border"
-                    style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                  />
+                  <label className="grid gap-1">接口名称
+                    <input
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="DeepSeek"
+                      className="w-full px-3 py-1.5 rounded border"
+                      style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                    />
+                  </label>
+                  <label className="grid gap-1">模型
+                    <input
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder="deepseek-chat"
+                      className="w-full px-3 py-1.5 rounded border"
+                      style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                    />
+                  </label>
+                  <label className="grid gap-1 col-span-2">接口地址
+                    <input
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder="https://api.openai.com/v1"
+                      className="w-full px-3 py-1.5 rounded border"
+                      style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                    />
+                  </label>
+                  <label className="grid gap-1">API Key
+                    <input
+                      type="password"
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                      placeholder="保存到服务器数据库"
+                      className="w-full px-3 py-1.5 rounded border"
+                      style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                    />
+                  </label>
+                  <label className="grid gap-1">模型温度
+                    <input
+                      type="number" title="模型温度（数值越低，输出越稳定）"
+                      aria-label="模型温度" step="0.1"
+                      min="0"
+                      max="1.5"
+                      value={temperature}
+                      onChange={(e) => setTemperature(Number(e.target.value))}
+                      className="w-full px-3 py-1.5 rounded border"
+                      style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
+                    />
+                  </label>
                 </div>
                 <button
                   type="submit"
@@ -330,13 +332,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'dict' && (
             <>
-              <div className="flex items-center gap-2 text-xs flex-wrap">
-                <span style={{ color: 'var(--text-secondary)' }}>词典所属语言:</span>
+              <div className="flex items-center gap-2 text-sm" role="group" aria-label="词典语言">
                 {(
                   [
-                    { code: 'ru', label: '俄语 (RU)' },
-                    { code: 'en', label: '英语 (EN)' },
-                    { code: 'es', label: '西班牙语 (ES)' },
+                    { code: 'ru', label: '俄语' },
+                    { code: 'en', label: '英语' },
+                    { code: 'es', label: '西班牙语' },
                   ] as const
                 ).map(({ code, label }) => (
                   <button
@@ -359,17 +360,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {dicts.map((d) => (
                   <div
                     key={d.id}
-                    className="p-2.5 rounded border flex items-center justify-between text-sm"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}
-                  >
-                    <div>
-                      <div className="font-medium">{d.name}</div>
+                    className="flex items-start justify-between gap-2">
+                    <details className="min-w-0 flex-1">
+                      <summary>{d.name}</summary>
                       <div className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
                         {d.url_template}
                       </div>
-                    </div>
+                    </details>
                     <button
-                      onClick={async () => {
+                      aria-label={`删除词典 ${d.name}`} onClick={async () => {
                         if(confirm("删除该词典链接？")) await api.deleteDictionary(d.id).then(load).catch(report);
                       }}
                       className="p-1 text-red-500 cursor-pointer"
@@ -381,14 +380,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <form onSubmit={e=>{setError("");handleAddDict(e).catch(report)}} className="border-t pt-4 flex gap-2 text-sm" style={{ borderColor: 'var(--border-subtle)' }}>
                 <input
-                  value={dictName}
+                  aria-label="词典名称" value={dictName}
                   onChange={(e) => setDictName(e.target.value)}
                   placeholder="词典名称"
                   className="w-40 px-2.5 py-1.5 rounded border"
                   style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
                 />
                 <input
-                  value={dictTpl}
+                  aria-label="词典网址模板" value={dictTpl}
                   onChange={(e) => setDictTpl(e.target.value)}
                   placeholder={
                     dictLang === 'en'
@@ -415,21 +414,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onSubmit={(e) => {
                   handleSaveYouTubeSettings(e).catch(report);
                 }}
-                className="p-3.5 rounded border space-y-3"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}
+                className="space-y-3"
               >
-                <div>
-                  <div className="font-medium">Slushay 独立 YouTube 字幕代理（可选）</div>
-                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    仅用于 Slushay 拉取 YouTube 逐词时间轴与字幕，绝不修改系统代理或影响 Agent 专用节点。在代理软件里开一个绑定其他节点的本地端口（如 http://127.0.0.1:7891 或 socks5://127.0.0.1:7891）填在这里即可。留空则跟随系统代理。
-                  </div>
-                </div>
-                <div className="flex gap-2 flex-wrap">
-                  <input
+                <label className="font-medium" htmlFor="subtitle-proxy">YouTube 字幕代理</label>
+                <div className="flex gap-2 flex-wrap items-center">
+                  <input id="subtitle-proxy"
                     value={ytProxyInput}
                     onChange={(e) => setYtProxyInput(e.target.value)}
-                    placeholder="例如 http://127.0.0.1:7891 或 socks5://127.0.0.1:7891（留空跟随系统）"
-                    className="flex-1 min-w-[240px] px-3 py-1.5 rounded border font-mono text-xs"
+                    placeholder="HTTP 或 SOCKS5，留空跟随系统"
+                    className="flex-1 basis-64 px-3 py-1.5 rounded border font-mono text-xs"
                     style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
                   />
                   <button
@@ -447,12 +440,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="px-3.5 py-1.5 rounded text-xs text-white cursor-pointer disabled:opacity-50"
                     style={{ backgroundColor: 'var(--accent)' }}
                   >
-                    {ytSaving ? '保存中…' : '保存并立即生效'}
+                    {ytSaving ? '保存中…' : '保存'}
                   </button>
                 </div>
 
                 <label className="flex items-center justify-between pt-2 border-t text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <span className="font-medium text-sm">后台温和自愈升级（自动冲刺 97% 逐词精度）</span>
+                  <span className="font-medium text-sm">自动升级逐词时间轴</span>
                   <input
                     type="checkbox"
                     checked={autoHealEnabled}
@@ -477,22 +470,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                   >
                     <div className="font-medium">
-                      {ytTestResult.ok ? '逐词通道畅通（97% 精确逐词可用）' : `未通过（${ytTestResult.error_code || 'FAIL'}）`} · 出口：{ytTestResult.proxy_used} · {ytTestResult.latency_ms}ms
+                      {ytTestResult.ok ? '连接成功' : `未通过（${ytTestResult.error_code || 'FAIL'}）`} · 出口：{ytTestResult.proxy_used} · {ytTestResult.latency_ms}ms
                     </div>
                     <div className="mt-0.5 opacity-90">{ytTestResult.detail}</div>
                   </div>
                 )}
               </form>
 
-              <div
-                className="p-3.5 rounded border space-y-2"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}
-              >
+              <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
-                    <div className="font-medium">待升级逐词精度队列</div>
                     <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                      待升级课程：{ytSettings?.healer.pending_count ?? 0} 门 · 本次运行已自动升级：{ytSettings?.healer.upgraded_count ?? 0} 门
+                      待升级 {ytSettings?.healer.pending_count ?? 0} 门 · 本次已升级 {ytSettings?.healer.upgraded_count ?? 0} 门
                       {ytSettings?.healer.cooldown_remaining_sec
                         ? ` · 429 冷却剩余 ${Math.ceil(ytSettings.healer.cooldown_remaining_sec / 60)} 分钟`
                         : ''}
@@ -504,12 +493,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="px-3 py-1.5 rounded border text-xs cursor-pointer"
                     style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
                   >
-                    立即批量升级待补全课程
+                    批量升级
                   </button>
                 </div>
                 {ytSettings?.healer.last_message && (
                   <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                    最近状态：{ytSettings.healer.last_message}
+                    {ytSettings.healer.last_message}
                   </div>
                 )}
               </div>
@@ -518,13 +507,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'prefs' && (
             <div className="space-y-4 text-sm">
-              <label className="flex items-center justify-between p-3 rounded border" style={{ borderColor: 'var(--border-subtle)' }}>
-                <div>
-                  <div className="font-medium">划选短语时自动暂停视频</div>
-                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    划选短语会暂停正在播放的视频，关闭词卡后恢复。单击单词始终从该词起播。
-                  </div>
-                </div>
+              <label className="flex items-center justify-between">
+                划选短语时暂停，关闭词卡后继续
                 <input
                   type="checkbox"
                   checked={pauseOnLookup}

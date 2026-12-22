@@ -40,3 +40,37 @@ def test_sentence_notes_roundtrip(tmp_path, monkeypatch):
         c.delete(f"/api/corpus/items/{row['id']}")
         updated = c.get(f"/api/videos/{vid}").json()["sentences"][0]
         assert not updated["bookmarked"] and updated["note"] == "乙"
+
+
+def test_combined_library_retains_language_for_notes_search_and_rating(tmp_path, monkeypatch):
+    monkeypatch.setenv("SLUSHAY_DB_PATH", str(tmp_path / "combined.db"))
+    with TestClient(app) as c:
+        for language in ("es", "en"):
+            vid = c.post(f"/api/videos/seed-sample?language_code={language}").json()["id"]
+            sid = c.get(f"/api/videos/{vid}").json()["sentences"][0]["id"]
+            c.patch(f"/api/sentences/{sid}", json={"note": language}).raise_for_status()
+        notes = c.get("/api/corpus/notes?language_code=all").json()
+        assert {(n["language_code"], n["note"]) for n in notes} == {("en", "en"), ("es", "es")}
+        assert len(c.get("/api/corpus/notes?language_code=en").json()) == 1
+        matches = c.get("/api/corpus/search?language_code=all&q=podcast").json()["matches"]
+        assert any(m["language_code"] == "en" and m["video_id"] == vid for m in matches)
+        assert all(m["language_code"] in {"es", "en"} for m in matches)
+        for path in ("notes", "review"):
+            assert c.get(f"/api/corpus/{path}?language_code=invalid").status_code == 422
+
+        review = "/api/corpus/review"
+        for code, word in (("es", "tener"), ("en", "studio")):
+            c.post("/api/corpus/items", json={"language_code": code, "text_ru": word}).raise_for_status()
+        cards = c.get(review + "?language_code=all").json()
+        assert {card["language_code"] for card in cards} == {"en", "es"}
+        english = c.get(review + "?language_code=en").json()[0]
+        rate = f"{review}/{english['id']}"
+        assert c.post(rate + "?language_code=all&rating=2").status_code == 422
+        assert c.post(rate + "?language_code=es&rating=2").status_code == 404
+        c.post(rate + "?language_code=en&rating=2").raise_for_status()
+        assert [r["language_code"] for r in c.get(review + "?language_code=all").json()] == ["es"]
+        for i in range(21):
+            c.post("/api/corpus/items", json={"text_ru": f"слово {i}"}).raise_for_status()
+        due = c.get(review + "?language_code=all").json()
+        assert len(due) == 20
+        assert {r["language_code"] for r in due} == {"ru", "es"}

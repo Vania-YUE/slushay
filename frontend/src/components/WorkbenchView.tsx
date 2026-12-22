@@ -314,6 +314,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [showImport, setShowImport] = useState(false);
   const [importTab, setImportTab] = useState<ImportModalTab>('file');
   const openImportModal = useCallback((tab: ImportModalTab = 'file') => {
+    setReadingOptions(false);
     setImportTab(tab);
     setShowImport(true);
   }, []);
@@ -1050,7 +1051,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (e.altKey || e.metaKey || e.ctrlKey || e.defaultPrevented ||
           document.querySelector('dialog[open], [role="dialog"], [aria-modal="true"]') ||
-          (e.target as HTMLElement)?.isContentEditable || (tag === 'BUTTON' && e.code === 'Space')) return;
+          (e.target as HTMLElement)?.isContentEditable || ((tag === 'BUTTON' || tag === 'SUMMARY') && e.code === 'Space')) return;
       if (tag === 'VIDEO' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.code === 'Space') {
         e.preventDefault();
@@ -1213,7 +1214,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     });
     if (seq === lookupSeqRef.current) {
       setSavedNotice('已保存到个人语料库');
-      setSuccess({text:'已保存到个人语料库'});
     }
     await loadData(true);
   };
@@ -1367,7 +1367,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       setHoverTip({
         word: curLang === 'ru' ? (tok.stressed_form || tok.surface) : tok.surface,
         lemma: tok.lemma || tok.normalized,
-        zh: tok.gloss_zh || (isEn ? '点击单词精听并查看中文释义' : '点击单词精听并查看完整词形分析'),
+        zh: tok.gloss_zh || '',
         en: cleanGlossEn,
         startMs: tok.start_ms,
         timingSource: tok.timing_source,
@@ -2084,9 +2084,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 <h3>{pollingActive ? (enhancing ? '正在显示精听原文' : '正在准备精听原文') : status === 'cancelled' ? '已取消获取' : '暂时没有字幕'}</h3>
                 {pollingActive ? <>
                   <progress aria-label="字幕获取进度" value={video.pipeline_progress || 5} max={100}/>
-                  <p>可以先播放视频，原文准备好后会自动显示。</p>
                 </> : <>
-                  <p>{video.caption_message || '可在下方重试获取字幕，或通过粘贴文字记录 / 导入字幕文件开始精听。'}</p>
+                  {video.caption_message && <p>{video.caption_message}</p>}
                   <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
                     {detectedMismatchLang && (
                       <button
@@ -2237,15 +2236,22 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           setDrillOptions(false);
         } else setFocusMode(false);
       } else if (event.target instanceof Element) {
-        if (!event.target.closest('.study-tools')) setReadingOptions(false);
         if (selectedLookup && matchMedia('(max-width:850px), (max-height:680px)').matches &&
             event.target.closest('.study-transcript') &&
             !event.target.closest('button, input, textarea, .word-token, .word-drill-bar')) closeLookup();
       }
     }
+    // Collapsing the toolbar on pointerdown moves the intended target before click.
+    function dismissReading(event: MouseEvent) {
+      if (event.target instanceof Element && !event.target.closest('.study-tools,dialog,[role=dialog]')) {
+        setReadingOptions(false);
+      }
+    }
+    document.addEventListener('click',dismissReading);
     document.addEventListener('keydown',dismiss);
     document.addEventListener('pointerdown',dismiss);
     return () => {
+      document.removeEventListener('click',dismissReading);
       document.removeEventListener('keydown',dismiss);
       document.removeEventListener('pointerdown',dismiss);
     };
@@ -2281,10 +2287,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <ArrowLeft size={14} />
             资料库
           </button>
-          <span className="text-xs px-1.5 py-0.5 rounded shrink-0" style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-            {videoLang.toUpperCase()}
-          </span>
-          <span className="font-medium text-sm truncate">{video.channel==='Слушай Built-in Fixture' ? video.title.split('（')[0] : video.title}</span>
+          <h1 className="font-medium text-sm truncate" lang={videoLang}>
+            {video.channel==='Слушай Built-in Fixture' ? video.title.split('（')[0] : video.title}
+          </h1>
           <a
             href={video.url}
             target="_blank"
@@ -2301,7 +2306,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           <button
             aria-label="深度分析" data-tip="深度分析" onClick={() => setShowInsights(true)}
             className="px-2.5 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer"
-            style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }}
           >
             <Sparkles size={13} />
             深度分析
@@ -2340,6 +2344,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       <div className="study-layout flex-1 flex min-h-0 overflow-hidden">
         {/* LEFT PANE: Video + Controls + Word Inspector */}
         <section
+          aria-label="精听播放器"
           className="study-media h-full flex flex-col border-r"
           style={{
             '--left': `${leftPct}%`,
@@ -2351,11 +2356,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           <div className="study-screen relative w-full aspect-video bg-black shrink-0">
             <div ref={playerContainerRef} className="w-full h-full" />
             {playerError && (
-              <div className="absolute inset-0 bg-black/85 text-white p-5 flex flex-col items-center justify-center text-center gap-2 text-xs">
+              <div role="alert" className="absolute inset-0 bg-black text-white p-5 flex flex-col items-center justify-center text-center gap-2 text-xs">
                 <Lock size={22} className="text-amber-400" />
-                <div className="font-medium text-sm">
-                  {playerError.embedBlocked ? '该视频禁止第三方嵌入播放' : '播放器状态提示'}
-                </div>
+                {playerError.embedBlocked && <strong>该视频禁止嵌入播放</strong>}
                 <p className="max-w-md opacity-85 leading-relaxed">{playerError.message}</p>
                 <button className="underline" onClick={() => setAttempt(a => a+1)}>重新加载</button>
                 <a
@@ -2383,6 +2386,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               onChange={(e) => seekToMs(Number(e.target.value))}
               className="w-full h-1.5 accent-[var(--accent)] cursor-pointer"
             />
+            <span className="text-xs font-mono whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+              {formatMs(currentTimeMs)} / {formatMs(durationMs)}
+            </span>
           </div>
 
           {/* Primary Transport Bar (with horizontal draggable volume control below video) */}
@@ -2393,7 +2399,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   onClick={togglePlay}
                   className="px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1 cursor-pointer"
                   style={{ backgroundColor: 'var(--accent)' }}
-                  aria-label="播放/暂停" data-tip="播放/暂停 (Space)"
+                  aria-label="播放/暂停" aria-pressed={playerState === 'playing'} aria-keyshortcuts="Space" data-tip="播放/暂停 (Space)"
                 >
                   {playerState === 'playing' ? <Pause size={14} /> : <Play size={14} />}
                   {playerState === 'playing' ? '暂停' : '播放'}
@@ -2402,7 +2408,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   onClick={playPrev}
                   className="p-1.5 rounded border cursor-pointer"
                   style={{ borderColor: 'var(--border-subtle)' }}
-                  aria-label="上一句" data-tip="上一句 (A / ←)"
+                  aria-label="上一句" aria-keyshortcuts="ArrowLeft A" data-tip="上一句 (A / ←)"
                 >
                   <SkipBack size={15} />
                 </button>
@@ -2410,7 +2416,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   onClick={replayCurrent}
                   className="p-1.5 rounded border cursor-pointer"
                   style={{ borderColor: 'var(--border-subtle)' }}
-                  aria-label="重播当前句" data-tip="重播当前句 (R)"
+                  aria-label="重播当前句" aria-keyshortcuts="R" data-tip="重播当前句 (R)"
                 >
                   <RotateCcw size={14} />
                 </button>
@@ -2418,15 +2424,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   onClick={playNext}
                   className="p-1.5 rounded border cursor-pointer"
                   style={{ borderColor: 'var(--border-subtle)' }}
-                  aria-label="下一句" data-tip="下一句 (D / →)"
+                  aria-label="下一句" aria-keyshortcuts="ArrowRight D" data-tip="下一句 (D / →)"
                 >
                   <SkipForward size={15} />
                 </button>
                 <button aria-label="快退 5 秒" data-tip="快退 5 秒" onClick={() => seekToMs(liveTimeMsRef.current - 5000)}><RotateCcw size={13}/>5</button>
                 <button aria-label="快进 5 秒" data-tip="快进 5 秒" onClick={() => seekToMs(liveTimeMsRef.current + 5000)}>5<RotateCw size={13}/></button>
-                <span className="text-xs font-mono ml-1" style={{ color: 'var(--text-secondary)' }}>
-                  {formatMs(currentTimeMs)} / {formatMs(durationMs)}
-                </span>
+
               </div>
 
               <div className="study-volume flex items-center gap-2">
@@ -2434,7 +2438,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 <div className="flex items-center gap-1.5 px-2 py-1 rounded border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}>
                   <button
                     type="button"
-                    onClick={toggleMute}
+                    aria-keyshortcuts="M" onClick={toggleMute}
                     className="cursor-pointer flex items-center"
                     style={{ color: muted || volume === 0 ? '#d97706' : 'var(--text-secondary)' }}
                     title={muted || volume === 0 ? '取消静音 (M)' : '静音 (M)'}
@@ -2479,7 +2483,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
             {playerState === 'playing' && (muted || ytReportsMuted) && (
               <div className="flex items-center justify-between px-2.5 py-1 rounded text-xs" style={{ backgroundColor: 'var(--status-learning)' }}>
-                <span>检测到播放器当前处于静音状态</span>
+                <span>已静音</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -2490,13 +2494,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   className="font-medium underline cursor-pointer"
                   style={{ color: 'var(--accent)' }}
                 >
-                  点此恢复声音
+                  恢复声音
                 </button>
               </div>
             )}
 
-            {/* Listening Drill Controls */}
-            <div className="flex items-center gap-1.5 flex-wrap text-xs">
+            <div role="group" aria-label="精听练习" className="study-drills flex items-center gap-1.5 flex-wrap text-xs">
               <button
                 aria-pressed={singleLoop} onClick={() => setSingleLoop((v) => !v)}
                 className="px-2 py-1 rounded border flex items-center gap-1 cursor-pointer"
@@ -2505,7 +2508,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   backgroundColor: singleLoop ? 'var(--accent-soft)' : 'transparent',
                   color: singleLoop ? 'var(--accent)' : 'var(--text-secondary)',
                 }}
-                aria-label="单句循环" data-tip="单句循环 (L)"
+                aria-label="单句循环" aria-keyshortcuts="L" data-tip="单句循环 (L)"
               >
                 <Repeat size={12} />
                 {singleLoop ? `复读 ×${repeatTarget || '∞'}` : '单句循环'}
@@ -2519,7 +2522,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   backgroundColor: autoPause ? 'var(--accent-soft)' : 'transparent',
                   color: autoPause ? 'var(--accent)' : 'var(--text-secondary)',
                 }}
-                aria-label="每句结束自动暂停" data-tip="每句结束自动暂停 (P)"
+                aria-label="每句结束自动暂停" aria-keyshortcuts="P" data-tip="每句结束自动暂停 (P)"
               >
                 句末暂停
               </button>
@@ -2562,7 +2565,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onChange={(e) => setRepeatTarget(Number(e.target.value))}
                 className="px-1.5 py-1 rounded border text-xs"
                 style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                title="单句循环次数"
+                aria-label="单句循环次数" title="单句循环次数"
               >
                 <option value={0}>重复: ∞</option>
                 <option value={2}>重复: 2次</option>
@@ -2575,7 +2578,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onChange={(e) => setRepeatGapMs(Number(e.target.value))}
                 className="px-1.5 py-1 rounded border text-xs"
                 style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                title="每次重复间隔停顿"
+                aria-label="重复间隔" title="每次重复间隔停顿"
               >
                 <option value={0}>间隔: 0s</option>
                 <option value={500}>间隔: 0.5s</option>
@@ -2592,7 +2595,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 }}
                 className="px-1.5 py-1 rounded border text-xs"
                 style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                title="句前提前量与句后延后量"
+                aria-label="句缓冲" title="句前提前量与句后延后量"
               >
                 <option value={0}>句缓冲: 0ms</option>
                 <option value={150}>句缓冲: ±150ms</option>
@@ -2606,7 +2609,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onChange={(e) => setWordLeadMs(Number(e.target.value))}
                 className="px-1.5 py-1 rounded border text-xs"
                 style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                title="点击单词起播前提前量（防吞辅音）"
+                title="词前提前量"
               >
                 <option value={0}>词提前: 0ms</option>
                 <option value={100}>词提前: 100ms</option>
@@ -2644,15 +2647,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onClose={closeLookup}
               />
             ) : (
-              <div className="study-hints">
-                <strong><BookOpenText size={17}/> {singleLoop ? '单句复读' : autoPause ? '逐句精听' : '连续播放'}</strong>
-                <section className="practice-speeds" aria-label="常用语速">
-                  {[0.75, 1, 1.25, 1.5].filter(rate => rates.includes(rate)).map(rate =>
-                    <button key={rate} aria-pressed={playbackRate === rate} onClick={() => handleChangePlaybackRate(rate)}>{rate}×</button>)}
-                </section>
-                <p>点词从该词起播并查义。{pauseOnLookup ? '划选短语时暂停播放。' : '划选可查短语。'}点击时间戳可从句首重听。</p>
-                <div><kbd>Space</kbd>播放 / 暂停 <kbd>←</kbd><kbd>→</kbd>切换句子 <kbd>R</kbd>重听 <kbd>L</kbd>循环</div>
-              </div>
+              <details className="study-keys">
+                <summary>键盘快捷键</summary>
+                <div><kbd>Space</kbd>播放 / 暂停 <kbd>←</kbd><kbd>→</kbd>切换句子 <kbd>R</kbd>重听 <kbd>L</kbd>循环 <kbd>P</kbd>句末暂停 <kbd>M</kbd>静音</div>
+              </details>
             )}
           </div>
         </section>
@@ -2669,15 +2667,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         {/* RIGHT PANE: Transcript Toolbar + Independent Scrolling Sentences */}
         <section aria-label="字幕阅读区" className="reader flex-1 h-full flex flex-col min-w-0 min-h-0 relative" style={{ backgroundColor: 'var(--bg-page)' }}>
           {sentences.length>0 && <div className="reading-position" aria-label="字幕位置">
-            <span>{videoLangMeta.readingHeading}</span>
-            <span className="reader-lang-badge" data-lang={videoLang} title={`当前语种：${videoLangMeta.zhName}`}>
-              {videoLang.toUpperCase()}
-            </span>
             <progress aria-label="当前句位置" max={sentences.length} value={activeIndex+1}/>
             <span>{activeIndex<0?'–':activeIndex+1} / {sentences.length}</span>
           </div>}
           {/* Transcript Toolbar */}
           <div
+            role="group" aria-label="字幕工具"
             className="study-tools px-4 py-2 border-b flex flex-wrap items-center gap-2 text-xs shrink-0"
             style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
           >
@@ -2692,90 +2687,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               />
             </div>
 
-            {/* Display Modes + quick toggles */}
-            {isEnglish ? (
-              <>
-                <select
-                  aria-label="字幕显示模式"
-                  value={displayMode === 'all' ? 'source_zh' : displayMode === 'source_en' ? 'source_only' : displayMode}
-                  onChange={(e) => setDisplayMode(e.target.value as DisplayMode)}
-                  className="px-2 py-1 rounded border text-xs"
-                  style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                  title="切换双语字幕显示模式（自动记忆）"
-                >
-                  <option value="source_zh">英 + 中（双语）</option>
-                  <option value="source_only">仅英文</option>
-                  <option value="blind">盲听隐藏</option>
-                </select>
-                <button
-                  title="中文翻译"
-                  aria-pressed={displayMode === 'all' || displayMode === 'source_zh'}
-                  onClick={() =>
-                    setDisplayMode((m) =>
-                      m === 'all' || m === 'source_zh' ? 'source_only' : 'source_zh',
-                    )
-                  }
-                  className="px-2 py-1 rounded border cursor-pointer font-medium"
-                  style={{
-                    borderColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--border-subtle)',
-                    backgroundColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent-soft)' : 'transparent',
-                    color: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--text-muted)',
-                  }}
-                >
-                  中
-                </button>
-              </>
-            ) : (
-              <>
-                <select
-                  aria-label="字幕显示模式"
-                  value={displayMode}
-                  onChange={(e) => setDisplayMode(e.target.value as DisplayMode)}
-                  className="px-2 py-1 rounded border text-xs"
-                  style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}
-                  title="切换字幕显示模式（自动记忆）"
-                >
-                  <option value="all">{videoLangMeta.short} + 中 + 英</option>
-                  <option value="source_zh">原文 + 中文</option>
-                  <option value="source_en">原文 + 英文</option>
-                  <option value="source_only">仅原文</option>
-                  <option value="blind">盲听隐藏</option>
-                </select>
-
-                <button
-                  title="中文翻译" aria-pressed={displayMode === 'all' || displayMode === 'source_zh'}
-                  onClick={() =>
-                    setDisplayMode((m) =>
-                      m === 'all' ? 'source_en' : m === 'source_zh' ? 'source_only' : m === 'source_en' ? 'all' : 'source_zh',
-                    )
-                  }
-                  className="px-2 py-1 rounded border cursor-pointer font-medium"
-                  style={{
-                    borderColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--border-subtle)',
-                    backgroundColor: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent-soft)' : 'transparent',
-                    color: displayMode === 'all' || displayMode === 'source_zh' ? 'var(--accent)' : 'var(--text-muted)',
-                  }}
-                >
-                  中
-                </button>
-                <button
-                  title="英文翻译" aria-pressed={displayMode === 'all' || displayMode === 'source_en'}
-                  onClick={() =>
-                    setDisplayMode((m) =>
-                      m === 'all' ? 'source_zh' : m === 'source_en' ? 'source_only' : m === 'source_zh' ? 'all' : 'source_en',
-                    )
-                  }
-                  className="px-2 py-1 rounded border cursor-pointer font-medium"
-                  style={{
-                    borderColor: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent)' : 'var(--border-subtle)',
-                    backgroundColor: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent-soft)' : 'transparent',
-                    color: displayMode === 'all' || displayMode === 'source_en' ? 'var(--accent)' : 'var(--text-muted)',
-                  }}
-                >
-                  EN
-                </button>
-              </>
-            )}
+            <select aria-label="字幕显示模式"
+              value={isEnglish && displayMode === 'all' ? 'source_zh' : isEnglish && displayMode === 'source_en' ? 'source_only' : displayMode}
+              onChange={e=>setDisplayMode(e.target.value as DisplayMode)}
+              className="px-2 py-1 rounded border text-xs"
+              style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)' }}>
+              {!isEnglish && <option value="all">{videoLangMeta.short} + 中 + 英</option>}
+              <option value="source_zh">{isEnglish ? '英 + 中' : '原文 + 中文'}</option>
+              {!isEnglish && <option value="source_en">原文 + 英文</option>}
+              <option value="source_only">{isEnglish ? '仅英文' : '仅原文'}</option>
+              <option value="blind">盲听</option>
+            </select>
             <button
               aria-pressed={displayMode === 'blind'}
               onClick={() => setDisplayMode((m) => (m === 'blind' ? previousMode.current : 'blind'))}
@@ -2785,10 +2707,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 backgroundColor: displayMode === 'blind' ? 'var(--accent-soft)' : 'transparent',
                 color: displayMode === 'blind' ? 'var(--accent)' : 'var(--text-muted)',
               }}
-              title="盲听模式：隐藏字幕文本"
+              aria-label="盲听" data-tip="盲听"
             >
               <EyeOff size={12} />
-              {displayMode === 'blind' ? '看原文' : '盲听'}
+              <span>{displayMode === 'blind' ? '看原文' : '盲听'}</span>
             </button>
 
             <button className="study-options follow-toggle" aria-pressed={autoFollow && !userScrolledAway}
@@ -2796,7 +2718,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 setAutoFollow(!autoFollow || userScrolledAway);
                 setUserScrolledAway(false);
               }}><Target size={14}/><span>{userScrolledAway ? '恢复跟随' : '跟随'}</span></button>
-            <button className="study-options" onClick={() => setReadingOptions(v=>!v)} aria-expanded={readingOptions}><SlidersHorizontal size={14}/>阅读</button>
+            <button className="study-options" aria-label="阅读设置" data-tip="阅读设置" onClick={() => setReadingOptions(v=>!v)} aria-expanded={readingOptions}><SlidersHorizontal size={14}/>阅读</button>
             <button aria-label="只看笔记" data-tip="只看笔记" aria-pressed={notesOnly} className="study-options" onClick={() => setNotesOnly(v=>!v)}><StickyNote size={14}/></button>
             {/* Permanent compact subtitle sync offset fine-tuning */}
             <div
@@ -2843,7 +2765,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 +0.2s
               </button>
             </div>
-            {readingOptions && <div className="study-menu">
+            {readingOptions && <div className="study-menu" role="group" aria-label="阅读设置">
+            <button type="button" className="study-options" aria-pressed={displayMode === 'all' || displayMode === 'source_zh'}
+              onClick={() => setDisplayMode(m => m === 'all' && !isEnglish ? 'source_en' : m === 'source_zh' || m === 'all' ? 'source_only' : m === 'source_en' && !isEnglish ? 'all' : 'source_zh')}>
+              中文翻译
+            </button>
+            {!isEnglish && <button type="button" className="study-options" aria-pressed={displayMode === 'all' || displayMode === 'source_en'}
+              onClick={() => setDisplayMode(m => m === 'all' ? 'source_zh' : m === 'source_en' ? 'source_only' : m === 'source_zh' ? 'all' : 'source_en')}>
+              英文翻译
+            </button>}
             {videoLang === 'ru' && (
               <button type="button" className="study-options" aria-pressed={rawLines} disabled={pollingActive}
                 onClick={() => {
@@ -2900,7 +2830,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             )}
 
             <button
-              onClick={() => setShowMasteryColors((v) => !v)}
+              aria-pressed={showMasteryColors} onClick={() => setShowMasteryColors((v) => !v)}
               className="px-2 py-1 rounded border cursor-pointer"
               style={{
                 borderColor: showMasteryColors ? 'var(--accent)' : 'var(--border-subtle)',
@@ -2913,9 +2843,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
             {/* Font size */}
             <div className="flex items-center border rounded overflow-hidden" style={{ borderColor: 'var(--border-subtle)' }}>
-              <button onClick={() => setRuFontSize((s) => Math.max(18, s - 1))} className="px-1.5 py-1 cursor-pointer hover:bg-[var(--bg-subtle)]">A-</button>
+              <button aria-label="减小字号" onClick={() => setRuFontSize((s) => Math.max(18, s - 1))} className="px-1.5 py-1 cursor-pointer hover:bg-[var(--bg-subtle)]">A-</button>
               <span className="px-1.5" style={{ color: 'var(--text-muted)' }}>{ruFontSize}</span>
-              <button onClick={() => setRuFontSize((s) => Math.min(28, s + 1))} className="px-1.5 py-1 cursor-pointer hover:bg-[var(--bg-subtle)]">A+</button>
+              <button aria-label="增大字号" onClick={() => setRuFontSize((s) => Math.min(28, s + 1))} className="px-1.5 py-1 cursor-pointer hover:bg-[var(--bg-subtle)]">A+</button>
             </div>
 
             <select aria-label="字幕行距" value={lineHeight} onChange={e => setLineHeight(Number(e.target.value))}>
@@ -2960,7 +2890,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
           {video.channel === 'Слушай Built-in Fixture' && !localFile && (
             <div className="study-fixture flex items-center justify-between gap-2">
-              <span>练习字幕示例 · 与 YouTube 演示视频的原声无关</span>
+              <span>示例字幕与视频原声不同步</span>
               {sentences.length > 0 && (
                 <div className="flex items-center gap-3 shrink-0">
                   <button type="button" className="underline cursor-pointer" onClick={() => void openUpgradePreview()}>
@@ -3131,7 +3061,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                           type="button"
                           disabled={starting || pollingActive}
                           className="underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                          onClick={() => setShowRepairMenu((v) => !v)}
+                          aria-expanded={showRepairMenu} onClick={() => setShowRepairMenu((v) => !v)}
                         >
                           <Wrench size={12} />
                           {status === 'failed' ? '重试/修复' : '课程修复'}
@@ -3162,7 +3092,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                                 localAlignInputRef.current?.click();
                               }}
                             >
-                              用本地音频对齐当前字幕（离线 95%+，保留笔记）
+                              用本地音频对齐当前字幕
                             </button>
                             <button type="button" onClick={() => void runRepair('verify_audio', true)}>
                               音频抽样三级复验
@@ -3289,8 +3219,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               </span>
             )}
           </div>
-          <div className="mt-0.5">{hoverTip.zh}</div>
-          {hoverTip.en && <div style={{ color: 'var(--text-muted)' }}>{hoverTip.en}</div>}
+          {hoverTip.zh && <div className="mt-0.5" lang="zh-CN">{hoverTip.zh}</div>}
+          {hoverTip.en && <div lang="en" style={{ color: 'var(--text-muted)' }}>{hoverTip.en}</div>}
         </div>
       )}
 

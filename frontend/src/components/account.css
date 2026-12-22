@@ -11,10 +11,9 @@
 .access-box header,.access-box h1,.access-submit,.account-user,.account button,.quota-heading,.quota-item h5 {
   display:flex; align-items:center; gap:10px;
 }
-.access-box header {justify-content:space-between; margin-bottom:26px}
+.access-box header {justify-content:center; margin-bottom:26px}
 .access-box h1 {font-size:27px; font-weight:660; letter-spacing:-1px}
-.access-box h1 svg,.access-box header>svg,.quota-item h5 svg {color:var(--accent)}
-.access-box header>svg {width:39%}
+.access-box h1 svg,.quota-item h5 svg {color:var(--accent)}
 .access-box .studio-tabs {margin:0 0 24px; font-size:15px}
 .access-box .studio-tabs button {min-height:40px}
 .access-box form {display:grid;gap:18px}
@@ -43,8 +42,8 @@
 .account button:hover {color:var(--accent)}
 .account-user button {margin-left:auto}
 .quota-heading {justify-content:space-between;margin:20px 0 10px;padding-top:15px;border-top:var(--line);font-weight:500}
-.quota-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-.quota-item {padding:18px 20px;background:var(--bg-page);border:var(--line);border-radius:var(--radius)}
+.quota-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.quota-item {padding:8px 0}
 .quota-item h5 {gap:8px;color:var(--text-secondary)}
 .quota-value {display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:13px 0 10px;font-variant-numeric:tabular-nums}
 .quota-value strong {font-weight:600;font-size:24px;line-height:1.4}
@@ -60,7 +59,6 @@
 @media(max-width:620px) {
   .access-box {padding:24px 20px}
   .quota-grid {grid-template-columns:1fr;gap:10px}
-  .quota-item {padding:14px 16px}
   .quota-value {margin:8px 0}
   .account-user {gap:7px}
   .account-user button {padding:0 5px}

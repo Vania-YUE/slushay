@@ -51,11 +51,6 @@ function AccessForm() {
       <div className="access-box">
         <header>
           <h1><AudioLines size={29}/>Слушай</h1>
-          <svg viewBox="0 0 143 52" aria-hidden="true">
-            {[5,10,16,10,23,37,25,12,6,15,26,43,33,16,10,18,30,49,41,28,13,7,16,24,18,10,6,11,4].map((h,i) =>
-              <path key={i} d={'M' + (i*5+2) + ' ' + (26-h/2) + 'v' + h} stroke="currentColor"
-                strokeLinecap="round" strokeWidth="2.5" opacity={0.22 + h/75}/>)}
-          </svg>
         </header>
         <StudioTabs label="账号操作" index={Number(register)}>
           <button disabled={busy} aria-pressed={!register} onClick={() => switchMode(false)}>登录</button>

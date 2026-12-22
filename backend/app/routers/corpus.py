@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from app.db import get_conn, utc_now
-from app.languages.registry import get_adapter
+from app.languages.registry import get_adapter, list_languages
 from app.schemas import CorpusItemCreate, CorpusItemUpdate, LemmaStatusUpdate
 
 router = APIRouter(prefix="/api/corpus", tags=["corpus"])
@@ -212,6 +212,20 @@ def search_across_videos(q: str = Query(..., min_length=1), language_code: str =
     - ru: searching 'оказаться' finds 'оказался', 'оказалась', 'оказались', etc.
     - es: searching 'tener' finds 'tengo', 'tuve', 'tendría', 'tuviera', 'tenido', etc.
     """
+    if language_code == "all":
+        results = [_search_language(q, lang["language_code"]) for lang in list_languages()]
+        matches = [row for result in results for row in result["matches"]]
+        matches.sort(key=lambda row: (-row["video_id"], row["start_ms"]))
+        return {
+            "query": q,
+            "language_code": "all",
+            "resolved_lemmas": sorted({lemma for result in results for lemma in result["resolved_lemmas"]}),
+            "matches": matches[:100],
+        }
+    return _search_language(q, language_code)
+
+
+def _search_language(q: str, language_code: str):
     adapter = get_adapter(language_code)
     norm_q = adapter.normalize(q)
     target_lemmas = {norm_q}
@@ -310,21 +324,21 @@ def vocabulary_stats(video_id: int | None = None, language_code: str | None = No
     }
 
 @router.get("/notes")
-def sentence_notes(language_code: Literal["ru", "es"]):
+def sentence_notes(language_code: Literal["ru", "es", "en", "all"]):
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT s.id, s.video_id, s.start_ms, s.text_ru, s.note, v.title AS video_title
+            SELECT s.id, s.video_id, s.start_ms, s.text_ru, s.note, v.title AS video_title, v.language_code
             FROM sentences s JOIN videos v ON v.id=s.video_id
-            WHERE v.language_code=? AND TRIM(s.note) <> ''
+            WHERE (?='all' OR v.language_code=?) AND TRIM(s.note) <> ''
             ORDER BY s.video_id DESC, s.start_ms
-            """, (language_code,),
+            """, (language_code, language_code),
         ).fetchall()
     return [dict(row) for row in rows]
 
 
 @router.get("/review")
-def due_items(language_code: Literal["ru", "es"]):
+def due_items(language_code: Literal["ru", "es", "en", "all"]):
     """Oldest due words first, then new material. Limit a study round to 20."""
     with get_conn() as conn:
         rows = conn.execute(
@@ -336,17 +350,17 @@ def due_items(language_code: Literal["ru", "es"]):
             LEFT JOIN learning_records l ON l.target_type='corpus' AND l.target_id=c.id
             LEFT JOIN last ON last.learning_record_id=l.id
             LEFT JOIN review_records r ON r.id=last.id
-            WHERE c.language_code=? AND c.item_type IN ('word','phrase','expression')
+            WHERE (?='all' OR c.language_code=?) AND c.item_type IN ('word','phrase','expression')
               AND c.mastery_status NOT IN ('Ignored', 'Known')
               AND (r.id IS NULL OR julianday(r.reviewed_at)+r.interval_days <= julianday('now'))
             ORDER BY r.id IS NULL, julianday(r.reviewed_at)+r.interval_days, c.id LIMIT 20
-            """, (language_code,),
+            """, (language_code, language_code),
         ).fetchall()
     return [dict(row) for row in rows]
 
 
 @router.post("/review/{item_id}")
-def rate_item(item_id: int, language_code: Literal["ru", "es"], rating: int = Query(ge=1, le=3)):
+def rate_item(item_id: int, language_code: Literal["ru", "es", "en"], rating: int = Query(ge=1, le=3)):
     """Fixed intervals. A deliberate Known/Ignored status opts out of review."""
     status = "Learning" if rating == 1 else "Reviewing"
     days = (10 / 1440, 1, 7)[rating - 1]
