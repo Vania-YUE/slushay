@@ -87,6 +87,30 @@ def test_bkrs_dsl_compile_lookup_ref_and_toggle(isolated_env):
     assert deleted["installed"] is False
 
 
+def test_bkrs_glosses_never_show_pinyin(isolated_env):
+    raw = "в знач. сказ. 远 yuǎn, 遥远 yáoyuǎn；в знач. сказ. безл. ... 和... 比, 相差的远... hé... bǐ, xiāngchā hěn yuǎn"
+    out = local_dicts.strip_pinyin(raw)
+    assert out == "в знач. сказ. 远, 遥远；в знач. сказ. безл. ... 和... 比, 相差的远..."
+    assert local_dicts.strip_pinyin("税 shuì, 关税 guānshuì") == "税, 关税"
+    assert local_dicts.strip_pinyin("特种[的] tèzhǒng") == "特种[的]"
+    # Russian, plain Chinese and English stay untouched
+    assert local_dicts.strip_pinyin("далёкий 远的") == "далёкий 远的"
+    assert local_dicts.strip_pinyin("far off") == "far off"
+
+    tmp_path, _ = isolated_env
+    gz_path = tmp_path / "dabruks_py.gz"
+    with gzip.open(gz_path, "wt", encoding="utf-8") as fp:
+        fp.write("далеко\n [m1]远 yuǎn, 遥远 yáoyuǎn[/m][m2][*][ex]далеко от дома - 离家很远 lí jiā hěn yuǎn[/ex][/*][/m]\n")
+    final_db = local_dicts.pack_db_path("dabruks")
+    local_dicts._compile_bkrs_dsl_stream(gz_path, final_db.with_suffix(".db.tmp"), final_db, "t", "https://example.test", "dabruks")
+    hit = local_dicts.lookup_local_dictionaries("далеко", "ru")
+    assert hit is not None
+    blob = hit["zh"] + str(hit["senses"]) + str(hit["examples"])
+    assert not any(ch in blob for ch in "āáǎàēéěèīíǐìōóǒòūúǔù")
+    assert hit["zh"] == "远, 遥远"
+    assert hit["examples"] == ["далеко от дома - 离家很远"]
+
+
 def test_ecdict_and_freedict_spanish_diacritic_isolation(isolated_env):
     tmp_path, _ = isolated_env
     csv_path = tmp_path / "ecdict.csv"

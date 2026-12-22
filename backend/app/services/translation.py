@@ -1936,13 +1936,13 @@ async def translate_text(
         version = PROMPT_VERSION + hashlib.sha256(json.dumps(config).encode()).hexdigest()[:16]
     elif builtin_only:
         prov_key, model_key = "builtin_gtx", "gtx-v2"
-        version = PROMPT_VERSION + "-hover1"
+        version = PROMPT_VERSION + "-hover2"
     elif allow_web_fallback and translation_type != "deep_explain":
         prov_key, model_key = "builtin_gtx", "gtx-v1"
-        version = PROMPT_VERSION + "-gtx1"
+        version = PROMPT_VERSION + "-gtx2"
     else:
         prov_key, model_key = "local-offline", "offline-glossary"
-        version = PROMPT_VERSION + "-phrases1"
+        version = PROMPT_VERSION + "-phrases2"
 
     ctx_hash = "" if builtin_only else hash_context(context_before, context_after, sentence_text)
     cache_key = make_cache_key(

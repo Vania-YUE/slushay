@@ -32,6 +32,39 @@ _DSL_M_RE = re.compile(r"\[m\d*\](.*?)\[/m\]", re.DOTALL)
 _DSL_TAG_RE = re.compile(r"\[/?[a-zA-Z*][^\]]*\]")
 _DSL_STAR_BLOCK_RE = re.compile(r"\[\*\].*?\[/\*\]", re.DOTALL)
 
+_PINYIN_TONES = "āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛ"
+_LATIN_CHARS = "A-Za-z\u00C0-\u024F'"
+# A Latin word carrying a pinyin tone mark (e.g. yuǎn, xiāngchā, hé...), never touching Cyrillic or CJK.
+_PINYIN_RE = re.compile(
+    rf"(?<![{_LATIN_CHARS}\u0400-\u04FF])[{_LATIN_CHARS}]*[{_PINYIN_TONES}][{_LATIN_CHARS}]*"
+    rf"(?:\.{{2,3}}|…)?(?![{_LATIN_CHARS}\u0400-\u04FF])"
+)
+
+
+def strip_pinyin(text: str) -> str:
+    """Remove Hanyu Pinyin romanization from BKRS Chinese glosses, keeping Chinese and Russian notes."""
+    if not text or not _PINYIN_RE.search(text):
+        return text
+    out = _PINYIN_RE.sub("", text)
+    out = re.sub(r"[ \t]+", " ", out)
+    out = re.sub(r"\s+([,，;；)\]])", r"\1", out)
+    out = re.sub(r"([,，;；])(?:\s*[,，;；])+", r"\1", out)
+    out = re.sub(r"\(\s*\)|\[\s*\]", "", out)
+    return out.strip(" ,，;；")
+
+
+def _strip_senses_pinyin(senses: list[Any]) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    for s in senses:
+        if not isinstance(s, dict):
+            continue
+        meanings = [strip_pinyin(str(m)) for m in (s.get("meanings") or [])]
+        meanings = [m for m in meanings if m]
+        if meanings:
+            cleaned.append({**s, "meanings": meanings})
+    return cleaned
+
+
 _DISABLED_SETTING_KEY = "disabled_local_dict_packs"
 _MAX_EXAMPLES = 3
 _MAX_SENSES = 5
@@ -304,7 +337,7 @@ def parse_bkrs_dsl_entry(headword: str, body_lines: list[str]) -> dict[str, Any]
     # Extract bilingual examples before stripping [*] blocks
     examples: list[str] = []
     for m in _DSL_EX_RE.finditer(body):
-        ex = _clean_dsl_text(m.group(1))
+        ex = strip_pinyin(_clean_dsl_text(m.group(1)))
         if ex and ex not in examples:
             examples.append(ex[:180])
             if len(examples) >= _MAX_EXAMPLES:
@@ -337,7 +370,7 @@ def parse_bkrs_dsl_entry(headword: str, body_lines: list[str]) -> dict[str, Any]
         if not cleaned:
             continue
         # Remove leading sense numbering like "1) " or "I "
-        cleaned_no_num = re.sub(r"^(?:\d+\)|[IVX]+\.)\s*", "", cleaned).strip()
+        cleaned_no_num = strip_pinyin(re.sub(r"^(?:\d+\)|[IVX]+\.)\s*", "", cleaned).strip())
         if not cleaned_no_num:
             continue
         # Pure cross-reference chunk: preserve as ref marker
@@ -960,6 +993,9 @@ def lookup_local_dictionaries(text: str, language_code: str, lemma: str = "") ->
         hit_any = False
         for row in rows:
             r_zh = str(row.get("zh") or "").strip()
+            if spec.id == "dabruks":
+                # Packs installed before pinyin stripping still carry romanization; clean at read time.
+                r_zh = strip_pinyin(r_zh)
             r_en = str(row.get("en") or "").strip()
             r_ph = str(row.get("phonetic") or "").strip()
             if r_zh and not zh:
@@ -974,6 +1010,8 @@ def lookup_local_dictionaries(text: str, language_code: str, lemma: str = "") ->
                 r_senses = json.loads(row.get("senses_json") or "[]")
             except Exception:
                 r_senses = []
+            if spec.id == "dabruks":
+                r_senses = _strip_senses_pinyin(r_senses)
             for s in r_senses:
                 if isinstance(s, dict) and s.get("meanings") and len(senses) < _MAX_SENSES:
                     if s not in senses:
@@ -984,8 +1022,11 @@ def lookup_local_dictionaries(text: str, language_code: str, lemma: str = "") ->
             except Exception:
                 r_examples = []
             for ex in r_examples:
-                if isinstance(ex, str) and ex.strip() and ex not in examples and len(examples) < _MAX_EXAMPLES:
-                    examples.append(ex.strip())
+                if not isinstance(ex, str):
+                    continue
+                ex = strip_pinyin(ex.strip()) if spec.id == "dabruks" else ex.strip()
+                if ex and ex not in examples and len(examples) < _MAX_EXAMPLES:
+                    examples.append(ex)
 
         if hit_any:
             if spec.source_label not in sources:
