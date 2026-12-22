@@ -14,9 +14,9 @@ import {
 
 // Unhurried, atmospheric timing; user can close at any millisecond via click or Esc.
 export const SPLASH_WRITE_MS = 2800; // Matches original 1:1 natural Cyrillic dip-pen speed
-export const SPLASH_PAUSE_MS = 950;  // Calm appreciation beat after completion chime
+export const SPLASH_PAUSE_MS = 1500; // Calm reading beat for the literary quote & Russian cursive
 export const SPLASH_DOCK_MS = 1050;  // Silky curved FLIP flight back to top-left logo
-export const SPLASH_TOTAL_MS = SPLASH_WRITE_MS + SPLASH_PAUSE_MS + SPLASH_DOCK_MS; // 4800ms
+export const SPLASH_TOTAL_MS = SPLASH_WRITE_MS + SPLASH_PAUSE_MS + SPLASH_DOCK_MS; // 5350ms
 
 type SplashPhase = 'writing' | 'paused' | 'docking';
 
@@ -299,9 +299,14 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
           <PixelSceneCanvas theme={theme} className="literary-splash-scene-canvas" />
           <div className="literary-splash-caption">
             <span className="literary-splash-author">{theme.authorZh}</span>
+            <span className="literary-splash-work">{theme.workTitleZh}</span>
             <span className="literary-splash-sep" aria-hidden="true">·</span>
             <span className="literary-splash-cast">{theme.castZh}</span>
           </div>
+          <blockquote className="literary-splash-quote">
+            <p className="literary-splash-quote-zh">“{theme.quoteZh}”</p>
+            <p className="literary-splash-quote-ru" lang="ru">«{theme.quoteRu}»</p>
+          </blockquote>
         </div>
       </div>
 

@@ -1,3 +1,21 @@
+@font-face {
+  font-family: "Slushay Script";
+  src: url("../fonts/MarckScript-Cyrillic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+@font-face {
+  font-family: "Slushay Script";
+  src: url("../fonts/MarckScript-Latin.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+2000-206F, U+2013-2026;
+}
+
 .literary-splash {
   position: fixed;
   inset: 0;
@@ -103,21 +121,69 @@
 
 .literary-splash-caption {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  letter-spacing: 0.04em;
+  gap: 5px 6px;
+  font-size: 13px;
+  letter-spacing: 0.03em;
   color: #4d635d;
   font-weight: 500;
+  text-align: center;
 }
 
 .literary-splash-author {
   color: #173c33;
+  font-weight: 700;
+}
+
+.literary-splash-work {
+  color: #086951;
   font-weight: 600;
 }
 
 .literary-splash-sep {
   opacity: 0.45;
+}
+
+.literary-splash-quote {
+  margin: 6px 0 0;
+  padding: 0 12px;
+  max-width: min(560px, 88vw);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  animation: splash-quote-fade 560ms ease-out 240ms both;
+}
+
+@keyframes splash-quote-fade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.literary-splash-quote-zh {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: #213732;
+  letter-spacing: 0.02em;
+}
+
+.literary-splash-quote-ru {
+  margin: 0;
+  font-family: "Slushay Script", "Marck Script", "Segoe Script", cursive;
+  font-size: 22px;
+  line-height: 1.4;
+  color: #0e5744;
+  letter-spacing: 0.01em;
 }
 
 .literary-splash-skip {
@@ -156,7 +222,15 @@
   }
 
   .literary-splash-caption {
-    font-size: 11px;
+    font-size: 12px;
+  }
+
+  .literary-splash-quote-zh {
+    font-size: 13px;
+  }
+
+  .literary-splash-quote-ru {
+    font-size: 19px;
   }
 
   .literary-splash-skip {

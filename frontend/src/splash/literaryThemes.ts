@@ -38,7 +38,10 @@ export interface PixelSpriteSpec {
 export interface LiteraryTheme {
   id: LiteraryThemeId;
   authorZh: string;
+  workTitleZh: string;
   castZh: string;
+  quoteZh: string;
+  quoteRu: string;
   effect: AmbientEffectKind;
   accentColor: string;
   groundTint: string;
@@ -556,7 +559,10 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
   {
     id: 'dostoevsky',
     authorZh: '陀思妥耶夫斯基',
+    workTitleZh: '《罪与罚》',
     castZh: '拉斯科尔尼科夫 · 索尼娅',
+    quoteZh: '我不是向你下跪，我是向全人类的苦难下跪。',
+    quoteRu: 'Я не тебе поклонился, я всему страданию человеческому поклонился.',
     effect: 'kerosene_lamp',
     accentColor: '#d98a2b',
     groundTint: '#e3e8e4',
@@ -611,7 +617,10 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
   {
     id: 'pushkin',
     authorZh: '普希金',
+    workTitleZh: '《叶甫盖尼·奥涅金》',
     castZh: '奥涅金 · 塔季扬娜',
+    quoteZh: '我给您写信——夫复何言？我还能再说些什么呢？',
+    quoteRu: 'Я к вам пишу — чего же боле? Что я могу ещё сказать?',
     effect: 'snowflakes',
     accentColor: '#6ea2bd',
     groundTint: '#e3ebee',
@@ -665,7 +674,10 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
   {
     id: 'tolstoy',
     authorZh: '列夫·托尔斯泰',
+    workTitleZh: '《安娜·卡列尼娜》·《战争与和平》',
     castZh: '安娜·卡列尼娜 · 皮埃尔',
+    quoteZh: '有多少颗心，就有多少种爱情。',
+    quoteRu: 'Сколько сердец, столько родов любви.',
     effect: 'autumn_motes',
     accentColor: '#b58d3d',
     groundTint: '#e7e8df',
@@ -718,7 +730,10 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
   {
     id: 'bulgakov',
     authorZh: '布尔加科夫',
+    workTitleZh: '《大师和玛格丽特》',
     castZh: '黑猫河马 · 玛格丽特',
+    quoteZh: '手稿是烧不毁的。',
+    quoteRu: 'Рукописи не горят.',
     effect: 'golden_sparks',
     accentColor: '#d79e24',
     groundTint: '#e6e8e4',
@@ -774,7 +789,10 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
   {
     id: 'chekhov',
     authorZh: '契诃夫',
+    workTitleZh: '《变色龙》',
     castZh: '警官奥楚蔑洛夫 · 白色小灵缇',
+    quoteZh: '叶尔德林，快帮我把大衣脱了吧……热得要命！',
+    quoteRu: 'Сними-ка, Елдырин, с меня пальто… Ужас как жарко!',
     effect: 'sweat_drop',
     accentColor: '#4e8ca8',
     groundTint: '#e3eae8',
@@ -829,7 +847,10 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
   {
     id: 'sholokhov',
     authorZh: '肖洛霍夫',
+    workTitleZh: '《静静的顿河》',
     castZh: '格里高利 · 阿克西妮娅',
+    quoteZh: '克休莎，我始终没法把你从心头割舍……梦里总见到你，至今仍爱着你。',
+    quoteRu: 'А я, Ксюша, всё никак тебя от сердца оторвать не могу… Во сне тебя вижу и люблю доныне.',
     effect: 'don_river_smoke',
     accentColor: '#2d7b8c',
     groundTint: '#dbe9ec',

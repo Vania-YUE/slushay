@@ -25,6 +25,9 @@ describe('16-bit Russian literary splash themes', () => {
     expect(effects.size).toBe(6);
 
     for (const theme of LITERARY_THEMES) {
+      expect(theme.workTitleZh).toMatch(/^《.+》/);
+      expect(theme.quoteZh.length).toBeGreaterThanOrEqual(6);
+      expect(theme.quoteRu).toMatch(/[А-Яа-яЁё]/);
       expect(theme.sprites).toHaveLength(3);
       for (const sprite of theme.sprites) {
         expect(sprite.frameA.length).toBeGreaterThanOrEqual(16);
