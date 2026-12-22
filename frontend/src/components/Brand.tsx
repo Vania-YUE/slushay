@@ -1,27 +1,57 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import './brand.css';
 
 // Two seamless, offset traces. The SVG viewport crops the travelling waves.
 const trace = 'M-24 18 q6 -26 12 0 t12 0 t12 0 t12 0 t12 0 t12 0 t12 0 t12 0';
 
+// Pen centre lines in the 100-unit em of the bundled Слушай wordmark.
+// Start and duration are in ms. Finish the ш underline and й breve after the joined letters.
+const strokes: [string, number, number][] = [
+  ['M19 -80 C10 -10 89 -28 83 -60 C78 -94 5 -74 10 -16 C12 16 53 18 76 -13', 0, 530],
+  ['M77 -13 C65 6 83 0 88 -14 S111 -43 105 -30 C87 5 99 6 112 -10 L131 -35', 550, 265],
+  ['M130 -35 C100 12 126 7 142 -28 L149 -35 C135 -21 128 32 104 31 C94 31 98 16 119 9 S147 1 155 -12 L171 -35', 815, 400],
+  ['M170 -35 C140 13 162 6 177 -15 L188 -35 C160 13 181 5 196 -15 L206 -35 C178 8 200 1 210 -10', 1215, 360],
+  ['M238 -29 C234 -44 208 -23 209 -5 C212 9 229 -11 237 -26 L241 -28 C218 10 235 5 246 -11 L260 -35', 1605, 285],
+  ['M260 -35 C232 12 252 5 265 -15 L277 -35 C253 8 270 8 281 -20', 1890, 240],
+  ['M151 14 C157 0 184 20 195 4', 2170, 110],
+  ['M265 -53 C255 -42 272 -37 280 -50', 2320, 80],
+];
+
+function Signature() {
+  const maskId = useId();
+  const paths = strokes.map(([d, start, duration]) => (
+    <path key={start} d={d} pathLength={1}
+      style={{animationDelay:start + 'ms', animationDuration:duration + 'ms'}}/>
+  ));
+  return (
+    <svg className="signature" viewBox="0 -71 274.5 100" strokeLinecap="round" aria-hidden="true">
+      <mask id={maskId} maskUnits="userSpaceOnUse" x="-10" y="-95" width="310" height="145">
+        <g fill="none" stroke="white" strokeWidth="10">{paths}</g>
+      </mask>
+      <text mask={`url(#${maskId})`}>Слушай</text>
+      <g className="pen-tip" fill="none" strokeWidth="7">{paths}</g>
+    </svg>
+  );
+}
+
 export function Brand() {
   const [pulse, setPulse] = useState(false);
   return (
-    <h1 className="brand" lang="ru" data-pulse={pulse}
+    <h1 className="brand" lang="ru" aria-label="Слушай" data-pulse={pulse}
       onPointerUp={event => {
         if (event.pointerType === 'touch' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
           setPulse(true);
         }
       }}
-      onAnimationEnd={() => setPulse(false)}>
-      <svg viewBox="0 0 48 36" fill="none" stroke="currentColor" strokeWidth="3.6"
+      onAnimationEnd={event => { if (event.animationName === 'amplitude') setPulse(false); }}>
+      <svg className="waveform" viewBox="0 0 48 36" fill="none" stroke="currentColor" strokeWidth="3.6"
         strokeLinecap="round" aria-hidden="true">
         <g>
           <path className="wave-echo" d={trace}/>
           <path className="wave-lead" d={trace}/>
         </g>
       </svg>
-      <span>Слушай</span>
+      <Signature/>
     </h1>
   );
 }

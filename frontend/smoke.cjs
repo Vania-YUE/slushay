@@ -59,9 +59,27 @@ const assert = require('node:assert/strict');
     }));
     const resting = await brand.boundingBox();
     assert.equal(await brand.evaluate(moving), false);
+    const inkTimeline = el => {
+      const animations = el.getAnimations({subtree:true});
+      const ink = animations.filter(a => a.animationName === 'write-ink');
+      const wave = animations.find(a => a.animationName === 'wave');
+      return {
+        starts: ink.map(a => a.effect.getTiming().delay),
+        finish: Math.max(...ink.map(a => a.effect.getComputedTiming().endTime)),
+        cycle: wave?.effect.getTiming().duration,
+      };
+    };
     await brand.hover();
-    assert.equal(await brand.evaluate(moving), true);
+    const signature = await brand.evaluate(inkTimeline);
+    assert.equal(signature.starts[0], 0);
+    assert(signature.starts.length >= 6 && signature.starts.every((s,i) => !i || s > signature.starts[i-1]));
+    assert.equal(signature.finish, 2 * signature.cycle);
     assert.deepEqual(await brand.boundingBox(), resting);
+    await desktop.getByLabel('搜索视频').hover();
+    assert.equal(await brand.evaluate(moving), false);
+    // Enter from the wave instead of the word. The whole signature should replay.
+    await brand.hover({position:{x:12,y:resting.height / 2}});
+    assert.deepEqual(await brand.evaluate(inkTimeline), signature);
     await desktop.getByLabel('搜索视频').hover();
     assert.equal(await brand.evaluate(moving), false);
     const libraryTitle = desktop.getByRole('heading', {name:'视频资料库'});
@@ -86,10 +104,10 @@ const assert = require('node:assert/strict');
     await p.goto(url);
     await sample.waitFor();
     await logo(p).tap();
-    assert.equal(await logo(p).evaluate(moving), true);
+    assert.deepEqual(await logo(p).evaluate(inkTimeline), signature);
     await logo(p).evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
     assert.equal(await logo(p).evaluate(moving), false);
-    console.log('Signature, stars, brand fonts, hover, tap and reduced motion OK');
+    console.log('Signature timing and replay, stars, brand fonts, hover, tap and reduced motion OK');
     await audit('library', [button('开始精听'), sample]);
     await press('切换深浅色主题');
     await press('标题与语言');
