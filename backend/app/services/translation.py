@@ -1705,6 +1705,7 @@ async def translate_text(
     use_cache: bool = True,
     allow_mock: bool = True,
     allow_web_fallback: bool = False,
+    builtin_only: bool = False,
 ) -> dict[str, Any]:
     clean_text = text.replace("\u0301", "").strip()
     sentence_text = sentence_text.replace("\u0301", "")
@@ -1732,17 +1733,20 @@ async def translate_text(
             "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
         }
 
-    provider = get_active_provider(provider_id)
-    has_real_provider = provider_ready(provider)
-    if provider_id is not None and provider is None:
+    provider = None if builtin_only else get_active_provider(provider_id)
+    has_real_provider = (not builtin_only) and provider_ready(provider)
+    if not builtin_only and provider_id is not None and provider is None:
         raise TranslationError("所选翻译服务已不存在，请重新选择。")
-    if not has_real_provider and not allow_mock and not allow_web_fallback:
+    if not builtin_only and not has_real_provider and not allow_mock and not allow_web_fallback:
         raise TranslationError("请先在设置中配置可用的翻译模型和密钥。")
 
     if has_real_provider and provider:
         prov_key, model_key = str(provider["id"]), provider["model"]
         config = [provider.get(k) for k in ("base_url", "temperature", "system_prompt")]
         version = PROMPT_VERSION + hashlib.sha256(json.dumps(config).encode()).hexdigest()[:16]
+    elif builtin_only:
+        prov_key, model_key = "builtin_gtx", "gtx-v2"
+        version = PROMPT_VERSION + "-hover1"
     elif allow_web_fallback and translation_type != "deep_explain":
         prov_key, model_key = "builtin_gtx", "gtx-v1"
         version = PROMPT_VERSION + "-gtx1"
@@ -1750,7 +1754,7 @@ async def translate_text(
         prov_key, model_key = "local-offline", "offline-glossary"
         version = PROMPT_VERSION + "-phrases1"
 
-    ctx_hash = hash_context(context_before, context_after, sentence_text)
+    ctx_hash = "" if builtin_only else hash_context(context_before, context_after, sentence_text)
     cache_key = make_cache_key(
         source_lang=source_lang,
         source_text=clean_text,
@@ -1874,13 +1878,29 @@ async def translate_text(
                 sentence_text=sentence_text,
             )
             result.setdefault("senses", [])
-            if (result.get("is_mock") or (translation_type in ("word", "phrase") and not result.get("senses"))) and allow_web_fallback and translation_type != "deep_explain":
-                web_dict = await _translate_dictionary_web(clean_text, source_lang, lemma=lemma)
+            missing_gloss = (not result.get("zh")) or (source_lang != "en" and not result.get("en"))
+            if (
+                (
+                    result.get("is_mock")
+                    or (builtin_only and missing_gloss)
+                    or (translation_type in ("word", "phrase") and not result.get("senses"))
+                )
+                and allow_web_fallback
+                and translation_type != "deep_explain"
+            ):
+                web_dict = await _translate_dictionary_web(
+                    clean_text,
+                    source_lang,
+                    lemma=lemma,
+                    timeout=4.0 if builtin_only else 10.0,
+                )
                 if web_dict and (web_dict.get("zh") or web_dict.get("en")):
+                    merged_zh = result.get("zh") or web_dict.get("zh", "") if builtin_only else (web_dict["zh"] or result.get("zh", ""))
+                    merged_en = result.get("en") or web_dict.get("en", "") if builtin_only else (web_dict["en"] or result.get("en", ""))
                     result = {
-                        "zh": web_dict["zh"] or result.get("zh", ""),
-                        "en": web_dict["en"] or result.get("en", ""),
-                        "literal_zh": (web_dict["zh"] or result.get("zh", "")) if mode in ("literal", "word_order") else "",
+                        "zh": merged_zh,
+                        "en": merged_en,
+                        "literal_zh": merged_zh if mode in ("literal", "word_order") else "",
                         "context_note": "",
                         "senses": _normalize_senses(web_dict.get("senses")),
                         "collocations": [],

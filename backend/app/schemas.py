@@ -98,6 +98,7 @@ class TranslateRequest(BaseModel):
     provider_id: int | None = None
     use_cache: bool = True
     allow_mock: bool = True
+    builtin_only: bool = False
 
 
 class BatchTranslateRequest(BaseModel):

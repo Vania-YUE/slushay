@@ -191,6 +191,7 @@ export const api = {
       provider_id?: number | null;
       use_cache?: boolean;
       allow_mock?: boolean;
+      builtin_only?: boolean;
     },
     signal?: AbortSignal,
   ) =>

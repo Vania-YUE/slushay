@@ -44,7 +44,8 @@ async def translate_single(payload: TranslateRequest):
             provider_id=payload.provider_id,
             use_cache=payload.use_cache,
             allow_mock=payload.allow_mock,
-            allow_web_fallback=payload.allow_mock,
+            allow_web_fallback=payload.allow_mock or payload.builtin_only,
+            builtin_only=payload.builtin_only,
         )
     except HTTPException:
         raise

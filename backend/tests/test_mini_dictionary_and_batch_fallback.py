@@ -147,3 +147,62 @@ def test_translation_quality_validator_rejects_corrupted_outputs():
     assert translation.is_valid_translation("Это немного, но лучше, чем ничего.", "Это немного, но лучше, чем ничего.", "ru", "zh-CN") is False
     assert translation.is_valid_translation("К 2030 году ИИ будет умнее всего человечества.", "到2030年，人工智能将比全人类更聪明。", "ru", "zh-CN") is True
     assert translation.is_valid_translation("К 2030 году ИИ будет умнее всего человечества.", "By 2030, AI will be smarter than all of humanity.", "ru", "en") is True
+
+
+def test_hover_builtin_only_skips_paid_ai_and_merges_zh_en(temp_db: Path, monkeypatch: pytest.MonkeyPatch):
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO ai_providers (name, base_url, api_key, model, is_default, created_at)
+               VALUES ('PaidAI', 'https://api.example.com/v1', 'fake-key', 'fake-model', 1, ?)""",
+            (now,),
+        )
+
+    async def forbid_ai(*args, **kwargs):
+        raise AssertionError("builtin_only hover lookup must never call paid AI provider")
+
+    web_calls = {"n": 0}
+
+    async def fake_web(text: str, source_lang: str, lemma: str = "", timeout: float = 10.0):
+        web_calls["n"] += 1
+        assert text == "пошлина"
+        assert lemma == "пошлина"
+        assert timeout <= 4.0
+        return {"zh": "关税", "en": "tariff", "senses": [{"pos": "名词", "meanings": ["关税"]}]}
+
+    monkeypatch.setattr(translation, "_call_openai_compatible", forbid_ai)
+    monkeypatch.setattr(translation, "_translate_dictionary_web", fake_web)
+
+    res1 = asyncio.run(
+        translation.translate_text(
+            text="по\u0301шлина",
+            source_lang="ru",
+            translation_type="word",
+            lemma="пошлина",
+            sentence_text="Sentence one.",
+            allow_mock=True,
+            allow_web_fallback=True,
+            builtin_only=True,
+        )
+    )
+    assert res1["zh"] == "关税"
+    # Preserves authoritative local OpenRussian English gloss when available
+    assert "duty" in res1["en"].lower()
+    assert res1["is_mock"] is False
+    assert web_calls["n"] == 1
+
+    # Second hover from a different sentence hits the same context-free cache entry
+    res2 = asyncio.run(
+        translation.translate_text(
+            text="пошлина",
+            source_lang="ru",
+            translation_type="word",
+            lemma="пошлина",
+            sentence_text="Completely different sentence.",
+            allow_mock=True,
+            allow_web_fallback=True,
+            builtin_only=True,
+        )
+    )
+    assert res2["zh"] == "关税"
+    assert web_calls["n"] == 1

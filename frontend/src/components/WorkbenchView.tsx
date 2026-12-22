@@ -428,13 +428,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [savedNotice, setSavedNotice] = useState('');
   const lookupSeqRef = useRef(0);
 
-  // Hover quick tooltip (300ms debounce, local/cache only)
+  // Hover quick tooltip (300ms debounce, local/free cached dictionary — zero paid AI)
   const hoverTimerRef = useRef<number | null>(null);
+  const hoverSeqRef = useRef(0);
+  const hoverGlossCacheRef = useRef<Map<string, { zh: string; en: string }>>(new Map());
   const [hoverTip, setHoverTip] = useState<{
     word: string;
     lemma: string;
     zh: string;
     en: string;
+    loading?: boolean;
     startMs?: number | null;
     timingSource?: string;
     x: number;
@@ -446,10 +449,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const sentenceElMap = useRef<Map<number, HTMLDivElement>>(new Map());
   const dismissHover = () => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    hoverSeqRef.current += 1;
     setHoverTip(null);
   };
   useEffect(() => () => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    hoverSeqRef.current += 1;
   }, []);
 
   const commitActiveHighlight = useCallback((cueId: number | null, tMs: number, offsetMs: number) => {
@@ -1356,35 +1361,74 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     [video, sentences, activeLanguage, loadData],
   );
 
-  // Hover 300ms debounce (local offline glossary/token DB only — zero paid AI!)
+  // Hover 300ms debounce (offline lexicon + free cached dictionary lookup — zero paid AI!)
   const handleTokenHoverStart = useCallback((e: React.MouseEvent, tok: TokenOccurrence) => {
     if (e.buttons || matchMedia('(hover: none)').matches) return;
     if (tok.is_punctuation || (!tok.gloss_zh && !tok.gloss_en && !tok.lemma && tok.start_ms == null)) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const curLang = latestVideoRef.current?.language_code || activeLanguage;
     const isEn = curLang === 'en';
-    const cleanGlossEn =
-      tok.gloss_en && (!isEn || tok.gloss_en.trim().toLowerCase() !== tok.surface.trim().toLowerCase())
-        ? tok.gloss_en
-        : '';
+    const rawSurface = tok.surface.replace(/\u0301/g, '').trim();
+    const lemma = (tok.lemma || tok.normalized || rawSurface).replace(/\u0301/g, '').trim();
+    const cacheKey = `${curLang}:${(lemma || rawSurface).toLowerCase()}`;
+    const cached = hoverGlossCacheRef.current.get(cacheKey);
+    const cleanGlossEn = (val: string) =>
+      val && (!isEn || val.trim().toLowerCase() !== rawSurface.toLowerCase()) ? val.trim() : '';
+    const initZh = (tok.gloss_zh || cached?.zh || '').trim();
+    const initEn = cleanGlossEn(tok.gloss_en || cached?.en || '');
+    const needsFetch = !initZh || (!isEn && !initEn);
+    const seq = ++hoverSeqRef.current;
+
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = window.setTimeout(() => {
+      if (hoverSeqRef.current !== seq) return;
       setHoverTip({
         word: curLang === 'ru' ? (tok.stressed_form || tok.surface) : tok.surface,
-        lemma: tok.lemma || tok.normalized,
-        zh: tok.gloss_zh || '',
-        en: cleanGlossEn,
+        lemma,
+        zh: initZh,
+        en: initEn,
+        loading: needsFetch,
         startMs: tok.start_ms,
         timingSource: tok.timing_source,
         x: Math.max(8, Math.min(rect.left, window.innerWidth - 308)),
         y: rect.top > 180 ? rect.top - 8 : rect.bottom + 8, above: rect.top > 180,
       });
+
+      if (!needsFetch) return;
+      const queryWord = (lemma || rawSurface).trim();
+      if (!queryWord) return;
+      void api
+        .translate({
+          text: queryWord,
+          source_lang: curLang,
+          translation_type: 'word',
+          lemma,
+          sentence_text: '',
+          allow_mock: true,
+          builtin_only: true,
+        })
+        .then((res) => {
+          if (hoverSeqRef.current !== seq) return;
+          const nextZh = (initZh || res.zh || '').trim();
+          const nextEn = cleanGlossEn(initEn || res.en || '');
+          if (nextZh || nextEn) {
+            hoverGlossCacheRef.current.set(cacheKey, { zh: nextZh, en: nextEn });
+          }
+          setHoverTip((prev) =>
+            prev ? { ...prev, zh: nextZh, en: nextEn, loading: false } : prev,
+          );
+        })
+        .catch(() => {
+          if (hoverSeqRef.current !== seq) return;
+          setHoverTip((prev) => (prev ? { ...prev, loading: false } : prev));
+        });
     }, 300);
   }, [activeLanguage]);
 
   const handleTokenHoverEnd = useCallback(() => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = window.setTimeout(() => {
+      hoverSeqRef.current += 1;
       setHoverTip(null);
     }, 150);
   }, []);
@@ -3251,7 +3295,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           <div className="flex items-baseline justify-between gap-2">
             <div className="flex items-baseline gap-1.5">
               <span className="ru-text font-semibold text-sm" lang={videoLang}>{hoverTip.word}</span>
-              {hoverTip.lemma && hoverTip.lemma !== hoverTip.word.toLowerCase() && (
+              {hoverTip.lemma && hoverTip.lemma.toLowerCase() !== hoverTip.word.replace(/\u0301/g, '').toLowerCase() && (
                 <span style={{ color: 'var(--accent)' }}>→ {hoverTip.lemma}</span>
               )}
             </div>
@@ -3261,8 +3305,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               </span>
             )}
           </div>
-          {hoverTip.zh && <div className="mt-0.5" lang="zh-CN">{hoverTip.zh}</div>}
-          {hoverTip.en && <div lang="en" style={{ color: 'var(--text-muted)' }}>{hoverTip.en}</div>}
+          {hoverTip.zh && (
+            <div className="mt-1 leading-snug" lang="zh-CN" style={{ color: 'var(--text-primary)' }}>
+              {hoverTip.zh}
+            </div>
+          )}
+          {hoverTip.en && (
+            <div className="mt-0.5 leading-snug" lang="en" style={{ color: 'var(--text-muted)' }}>
+              {hoverTip.en}
+            </div>
+          )}
+          {hoverTip.loading && !hoverTip.zh && !hoverTip.en && (
+            <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>释义加载中…</div>
+          )}
         </div>
       )}
 
