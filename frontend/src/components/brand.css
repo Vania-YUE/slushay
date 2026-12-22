@@ -30,7 +30,7 @@
   stroke-dasharray:1 1.5;
   animation-name:var(--ink,none);
   animation-fill-mode:both;
-  animation-timing-function:linear;
+  animation-timing-function:ease-in-out;
 }
 .pen-tip {
   pointer-events:none;
@@ -40,16 +40,21 @@
   opacity:0;
   stroke-dasharray:0 1.1;
   animation-name:var(--nib,none);
-  animation-timing-function:linear;
+  animation-timing-function:ease-in-out;
 }
 @keyframes write-ink {
   from {stroke-dashoffset:1;opacity:0}
   1% {opacity:1}
   to {stroke-dashoffset:0}
 }
+/* The nib tapers at a lift, but stays down across connected letters. */
+.pen-tip [data-land=true] {--arrival:0}
+.pen-tip [data-lift=true] {--departure:0}
 @keyframes pen {
-  from {stroke-dashoffset:0;opacity:1}
-  to {stroke-dashoffset:-1;opacity:1}
+  from {stroke-dashoffset:0;opacity:var(--arrival,1);stroke-width:var(--arrival,7)}
+  15% {opacity:1;stroke-width:7}
+  80% {opacity:1;stroke-width:7}
+  to {stroke-dashoffset:-1;opacity:var(--departure,1);stroke-width:var(--departure,7)}
 }
 .waveform {
   width:1.8em;
@@ -60,13 +65,13 @@
 .wave-echo {stroke:#ec7059;transform:translate(6px,8.1px) scaleY(.55)}
 .waveform g {transform-origin:center}
 @media (prefers-reduced-motion:no-preference) {
-  .brand[data-pulse=true] {--cycles:2;--lead:wave;--echo:echo;--group:amplitude;--ink:write-ink;--nib:pen}
+  .brand[data-writing=true] {--cycles:2;--lead:wave;--echo:echo;--group:amplitude;--ink:write-ink;--nib:pen}
   @media (hover:hover) {
-    .brand:hover {--cycles:infinite;--lead:wave;--echo:echo;--group:amplitude;--ink:write-ink;--nib:pen}
+    .brand:hover {--cycles:infinite;--lead:wave;--echo:echo;--group:amplitude}
   }
-  .waveform g {animation:var(--cycles,0) 1.2s ease-in-out var(--group,none)}
-  .wave-lead {animation:var(--cycles,0) 1.2s linear var(--lead,none)}
-  .wave-echo {animation:var(--cycles,0) 1.2s linear var(--echo,none)}
+  .waveform g {animation:var(--cycles,0) 1.4s ease-in-out var(--group,none)}
+  .wave-lead {animation:var(--cycles,0) 1.4s linear var(--lead,none)}
+  .wave-echo {animation:var(--cycles,0) 1.4s linear var(--echo,none)}
 }
 @keyframes wave {to {transform:translateX(24px)}}
 @keyframes echo {to {transform:translate(-18px,8.1px) scaleY(.55)}}

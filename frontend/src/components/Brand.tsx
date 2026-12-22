@@ -1,27 +1,38 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import './brand.css';
 
 // Two seamless, offset traces. The SVG viewport crops the travelling waves.
 const trace = 'M-24 18 q6 -26 12 0 t12 0 t12 0 t12 0 t12 0 t12 0 t12 0 t12 0';
 
 // Pen centre lines in the 100-unit em of the bundled Слушай wordmark.
-// Start and duration are in ms. Finish the ш underline and й breve after the joined letters.
-const strokes: [string, number, number][] = [
-  ['M19 -80 C10 -10 89 -28 83 -60 C78 -94 5 -74 10 -16 C12 16 53 18 76 -13', 0, 530],
-  ['M77 -13 C65 6 83 0 88 -14 S111 -43 105 -30 C87 5 99 6 112 -10 L131 -35', 550, 265],
-  ['M130 -35 C100 12 126 7 142 -28 L149 -35 C135 -21 128 32 104 31 C94 31 98 16 119 9 S147 1 155 -12 L171 -35', 815, 400],
-  ['M170 -35 C140 13 162 6 177 -15 L188 -35 C160 13 181 5 196 -15 L206 -35 C178 8 200 1 210 -10', 1215, 360],
-  ['M238 -29 C234 -44 208 -23 209 -5 C212 9 229 -11 237 -26 L241 -28 C218 10 235 5 246 -11 L260 -35', 1605, 285],
-  ['M260 -35 C232 12 252 5 265 -15 L277 -35 C253 8 270 8 281 -20', 1890, 240],
-  ['M151 14 C157 0 184 20 195 4', 2170, 110],
-  ['M265 -53 C255 -42 272 -37 280 -50', 2320, 80],
+// The easing stops follow bends in each path. Gaps are lifts, including
+// the return to underline ш and the final breve over й.
+const strokes = [
+  { d:'M19 -80 C10 -10 89 -28 83 -60 C78 -94 5 -74 10 -16 C12 16 53 18 76 -13',
+    start:0, end:590, easing:'linear(0, .025 7%, .26 24%, .34 34%, .38 41%, .45 49%, .71 66%, .86 83%, .97 94%, 1)' },
+  { d:'M77 -13 C65 6 83 0 88 -14 S111 -43 105 -30 C87 5 99 6 112 -10 L131 -35',
+    start:665, end:925, easing:'linear(0, .09 16%, .37 36%, .42 47%, .61 61%, .68 73%, .95 92%, 1)' },
+  { d:'M130 -35 C100 12 126 7 142 -28 L149 -35 C135 -21 128 32 104 31 C94 31 98 16 119 9 S147 1 155 -12 L171 -35',
+    start:925, end:1400, easing:'linear(0, .12 13%, .15 19%, .28 29%, .31 35%, .55 52%, .61 61%, .65 69%, .95 93%, 1)' },
+  { d:'M170 -35 C140 13 162 6 177 -15 L188 -35 C160 13 181 5 196 -15 L206 -35 C178 8 200 1 210 -10',
+    start:1400, end:1750, easing:'linear(0, .14 13%, .18 21%, .35 33%, .39 41%, .52 51%, .56 59%, .73 71%, .77 79%, .9 89%, 1)' },
+  { d:'M238 -29 C234 -44 208 -23 209 -5 C212 9 229 -11 237 -26 L241 -28 C218 10 235 5 246 -11 L260 -35',
+    start:1835, end:2120, easing:'linear(0, .05 11%, .26 27%, .32 39%, .51 52%, .55 61%, .7 72%, .74 80%, 1)' },
+  { d:'M260 -35 C232 12 252 5 265 -15 L277 -35 C253 8 270 8 281 -20',
+    start:2120, end:2350, easing:'linear(0, .22 18%, .28 31%, .54 49%, .58 57%, .8 73%, .84 83%, .98 95%, 1)' },
+  { d:'M151 14 C157 0 184 20 195 4',
+    start:2470, end:2580, easing:'cubic-bezier(.32, .03, .52, 1)' },
+  { d:'M265 -53 C255 -42 272 -37 280 -50',
+    start:2710, end:2800, easing:'cubic-bezier(.25, .05, .36, 1)' },
 ];
 
-function Signature() {
+function Signature({onFinish}: {onFinish: () => void}) {
   const maskId = useId();
-  const paths = strokes.map(([d, start, duration]) => (
+  const paths = strokes.map(({d, start, end, easing}, i) => (
     <path key={start} d={d} pathLength={1}
-      style={{animationDelay:start + 'ms', animationDuration:duration + 'ms'}}/>
+      data-land={!i || start > strokes[i-1].end}
+      data-lift={!strokes[i+1] || end < strokes[i+1].start}
+      style={{animationDelay:start + 'ms', animationDuration:(end - start) + 'ms', animationTimingFunction:easing}}/>
   ));
   return (
     <svg className="signature" viewBox="0 -71 274.5 100" strokeLinecap="round" aria-hidden="true">
@@ -29,21 +40,31 @@ function Signature() {
         <g fill="none" stroke="white" strokeWidth="10">{paths}</g>
       </mask>
       <text mask={`url(#${maskId})`}>Слушай</text>
-      <g className="pen-tip" fill="none" strokeWidth="7">{paths}</g>
+      <g className="pen-tip" fill="none" strokeWidth="7" onAnimationEnd={event => {
+        if (event.target === event.currentTarget.lastElementChild) onFinish();
+      }}>{paths}</g>
     </svg>
   );
 }
 
 export function Brand() {
-  const [pulse, setPulse] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const start = () => {
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setWriting(true);
+  };
+
+  // A change to reduced motion cancels CSS animations without an animationend.
+  useEffect(() => {
+    const motion = matchMedia('(prefers-reduced-motion: reduce)');
+    const stop = () => setWriting(false);
+    motion.addEventListener('change', stop);
+    return () => motion.removeEventListener('change', stop);
+  }, []);
+
   return (
-    <h1 className="brand" lang="ru" aria-label="Слушай" data-pulse={pulse}
-      onPointerUp={event => {
-        if (event.pointerType === 'touch' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          setPulse(true);
-        }
-      }}
-      onAnimationEnd={event => { if (event.animationName === 'amplitude') setPulse(false); }}>
+    <h1 className="brand" lang="ru" aria-label="Слушай" data-writing={writing}
+      onPointerEnter={event => { if (event.pointerType !== 'touch') start(); }}
+      onPointerUp={event => { if (event.pointerType === 'touch') start(); }}>
       <svg className="waveform" viewBox="0 0 48 36" fill="none" stroke="currentColor" strokeWidth="3.6"
         strokeLinecap="round" aria-hidden="true">
         <g>
@@ -51,7 +72,7 @@ export function Brand() {
           <path className="wave-lead" d={trace}/>
         </g>
       </svg>
-      <Signature/>
+      <Signature onFinish={() => setWriting(false)}/>
     </h1>
   );
 }

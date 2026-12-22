@@ -65,6 +65,8 @@ const assert = require('node:assert/strict');
       const wave = animations.find(a => a.animationName === 'wave');
       return {
         starts: ink.map(a => a.effect.getTiming().delay),
+        ends: ink.map(a => a.effect.getComputedTiming().endTime),
+        easing: ink.map(a => a.effect.getKeyframes()[0].easing),
         finish: Math.max(...ink.map(a => a.effect.getComputedTiming().endTime)),
         cycle: wave?.effect.getTiming().duration,
       };
@@ -74,13 +76,24 @@ const assert = require('node:assert/strict');
     assert.equal(signature.starts[0], 0);
     assert(signature.starts.length >= 6 && signature.starts.every((s,i) => !i || s > signature.starts[i-1]));
     assert.equal(signature.finish, 2 * signature.cycle);
+    assert(new Set(signature.easing).size > 2, 'The strokes should vary in speed');
+    assert(signature.starts.filter((t,i) => i && t - signature.ends[i-1] >= 70).length >= 3, 'Pen lifts');
     assert.deepEqual(await brand.boundingBox(), resting);
+    // A quick exit and re-entry must keep the original stroke timeline alive.
+    const lastStroke = await brand.evaluateHandle(el =>
+      el.getAnimations({subtree:true}).filter(a => a.animationName === 'write-ink').at(-1));
     await desktop.getByLabel('搜索视频').hover();
+    assert.equal(await lastStroke.evaluate(a => a.playState), 'running');
+    await brand.hover();
+    await desktop.getByLabel('搜索视频').hover();
+    await lastStroke.evaluate(a => a.finished.then(() => true));
     assert.equal(await brand.evaluate(moving), false);
-    // Enter from the wave instead of the word. The whole signature should replay.
-    await brand.hover({position:{x:12,y:resting.height / 2}});
+    assert.deepEqual(await brand.boundingBox(), resting);
+    // A fresh pass from the waveform starts a new signature.
+    await brand.locator('.waveform').hover();
     assert.deepEqual(await brand.evaluate(inkTimeline), signature);
     await desktop.getByLabel('搜索视频').hover();
+    await brand.evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
     assert.equal(await brand.evaluate(moving), false);
     const libraryTitle = desktop.getByRole('heading', {name:'视频资料库'});
     const titleBox = await libraryTitle.boundingBox();
@@ -107,7 +120,7 @@ const assert = require('node:assert/strict');
     assert.deepEqual(await logo(p).evaluate(inkTimeline), signature);
     await logo(p).evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
     assert.equal(await logo(p).evaluate(moving), false);
-    console.log('Signature timing and replay, stars, brand fonts, hover, tap and reduced motion OK');
+    console.log('Signature pacing, lifts, exit and replay, stars, brand fonts, hover, tap and reduced motion OK');
     await audit('library', [button('开始精听'), sample]);
     await press('切换深浅色主题');
     await press('标题与语言');
