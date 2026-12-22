@@ -4,7 +4,10 @@ export type LiteraryThemeId =
   | 'tolstoy'
   | 'bulgakov'
   | 'chekhov'
-  | 'sholokhov';
+  | 'sholokhov'
+  | 'tsvetaeva'
+  | 'akhmatova'
+  | 'mayakovsky';
 
 export type AmbientEffectKind =
   | 'kerosene_lamp'
@@ -12,7 +15,10 @@ export type AmbientEffectKind =
   | 'autumn_motes'
   | 'golden_sparks'
   | 'sweat_drop'
-  | 'don_river_smoke';
+  | 'don_river_smoke'
+  | 'ruby_embers'
+  | 'autumn_maple'
+  | 'starlight_ignite';
 
 export interface PixelSpriteSpec {
   id: string;
@@ -555,6 +561,224 @@ const aksinyaFrameA = [
   '....ddd..ddd......',
 ];
 
+// ---------------------------------------------------------------------------
+// 7. 茨维塔耶娃 + 执瓶少年 & 百年读者 (红宝石与琥珀诗火微光)
+// ---------------------------------------------------------------------------
+const wineYouthFrameA = [
+  '.....hhhhhh.......',
+  '....hhhhhhhh......',
+  '...hhsssssshh.....',
+  '...hhsessessh.....',
+  '...hhsssssshh.....',
+  '....sssmmsss......',
+  '....cwsssswc......',
+  '...cccwwwwccc.....',
+  '..ccccwccwcccc....',
+  '..ccCccccccCcc....',
+  '..ccCccccccCcc.g..',
+  '..ccCccccccCcs.r..',
+  '...sccccccccsr.r..',
+  '...sccccccccrrr...',
+  '....ccccccccrrr...',
+  '....ccc..ccc......',
+  '....ccc..ccc......',
+  '....ddd..ddd......',
+  '....ddd..ddd......',
+  '...dddd..dddd.....',
+];
+
+const tsvetaevaFrameA = [
+  '....hhhhhhhh......',
+  '...hhhhhhhhhh.....',
+  '...hhhsssshhh.....',
+  '...hhsessessh.....',
+  '...hhsssssshh.....',
+  '...hhssmmsshh.....',
+  '....hhsssshh......',
+  '....rrsggsrr......',
+  '...rrrrrrrrrr.....',
+  '..rrrRrrrrRrrr....',
+  '..rrrRrrrrRrrr.q..',
+  '..srrRrrrrRrrq....',
+  '...srddddddrs.....',
+  '....dddddddd......',
+  '...dddDddDddd.....',
+  '...dddddddddd.....',
+  '..dddddddddddd....',
+  '..ddDddddddDdd....',
+  '..dddddddddddd....',
+  '....kkk..kkk......',
+  '....kkk..kkk......',
+];
+
+const centuryReaderFrameA = [
+  '.....dddddd.......',
+  '....dddddddd......',
+  '...ddssssssdd.....',
+  '...ddsessessd.....',
+  '...ddssssssdd.....',
+  '....sssmmsss......',
+  '....nwsssswn......',
+  '...nnnwwwwnnn.....',
+  '..nnnnwnnwnnnn....',
+  '..nnNnnnnnnNnn....',
+  '..nnNnnWWnnNnn....',
+  '..nnNnWwwWnNnn....',
+  '...snnWwwWnns.....',
+  '...snnWWWWnns.....',
+  '....nnnnnnnn......',
+  '....nnn..nnn......',
+  '....nnn..nnn......',
+  '....kkk..kkk......',
+  '....kkk..kkk......',
+  '...kkkk..kkkk.....',
+];
+
+// ---------------------------------------------------------------------------
+// 8. 阿赫玛托娃 + 白手套女子 & 枫下告别者 (深秋像素枫叶飘落)
+// ---------------------------------------------------------------------------
+const gloveLadyFrameA = [
+  '.....kkkkkk.......',
+  '....kkkkkkkk......',
+  '...kksssssskk.....',
+  '...kksessessk.....',
+  '...kksssssskk.....',
+  '....sssmmsss......',
+  '.....bssssb.......',
+  '....bbbbbbbb......',
+  '...bbBbbbbBbb.....',
+  '...bbBbbbbBbb.....',
+  '..WWbbBbbBbbbs....',
+  '.WwwWbbbbbbbbs....',
+  '..WW.bbbbbbbb.....',
+  '....bbbBbbBbbb....',
+  '...bbbbbbbbbb.....',
+  '..bbbbbbbbbbbb....',
+  '..bbBbbbbbbBbb....',
+  '..bbbbbbbbbbbb....',
+  '....kkk..kkk......',
+  '....kkk..kkk......',
+];
+
+const akhmatovaFrameA = [
+  '.....kkkkkk.......',
+  '....kkkkkkkkk.....',
+  '...kkkksssskk.....',
+  '...kksessessk.....',
+  '...kksssssskk.....',
+  '....kksmmssk......',
+  '.....ssrrss.......',
+  '....pprrrrpp......',
+  '...pppppppppp.....',
+  '..pppPppppPppp....',
+  '..pppPppppPppp....',
+  '..spppPppPppps....',
+  '...spppppppps.....',
+  '....dddddddd......',
+  '...dddDddDddd.....',
+  '...dddddddddd.....',
+  '..dddddddddddd....',
+  '..ddDddddddDdd....',
+  '..dddddddddddd....',
+  '....kkk..kkk......',
+  '....kkk..kkk......',
+];
+
+const maplePartingFrameA = [
+  '.....hhhhhh.......',
+  '....hhhhhhhh......',
+  '...hhsssssshh.....',
+  '...hhsessessh.....',
+  '...hhsssssshh.....',
+  '....sssmmsss......',
+  '....rrrrrrcc......',
+  '...ccrrrrrrcc.....',
+  '..cccccrcccccc....',
+  '..ccCccrcccCcc....',
+  '..ccCccccccCcc....',
+  '..ccCccccccCcc....',
+  '...sccccccccs.....',
+  '...sccccccccs.....',
+  '....cccccccc......',
+  '....ccc..ccc......',
+  '....ccc..ccc......',
+  '....ddd..ddd......',
+  '....ddd..ddd......',
+  '...dddd..dddd.....',
+];
+
+// ---------------------------------------------------------------------------
+// 9. 马雅可夫斯基 + 点星人 & 仰望星空的旅人 (金色像素星辰次第点亮)
+// ---------------------------------------------------------------------------
+const starLighterFrameA = [
+  '.....dddddd.......',
+  '....dddddddd......',
+  '...ddssssssdd.....',
+  '...ddsessessd.....',
+  '...ddssssssdd.....',
+  '....sssmmsss......',
+  '....nwsssswn......',
+  '...nnnwwwwnnn.....',
+  '..nnnnnnnnnnnn.Y..',
+  '..nnNnnnnnnNn.YyY.',
+  '..nnNnnnnnnNns.Y..',
+  '..nnNnnnnnnNns....',
+  '...snnnnnnnns.....',
+  '....nnnnnnnn......',
+  '....nnn..nnn......',
+  '....nnn..nnn......',
+  '....kkk..kkk......',
+  '....kkk..kkk......',
+  '...kkkk..kkkk.....',
+];
+
+const mayakovskyFrameA = [
+  '.....dddddd.......',
+  '....dddddddd......',
+  '...ddssssssdd.....',
+  '...ddsessessd.....',
+  '...ddssssssdd.....',
+  '....sssmmsss......',
+  '...kkwsssswkk.....',
+  '..kkkykkykkykk....',
+  '..kkkkykkykkkk....',
+  '..kkKkykkykKkk....',
+  '..kkKkykkykKkk....',
+  '..kkKkykkykKkk....',
+  '..kkKkykkykKkk....',
+  '..kkKkkkkkkKkk....',
+  '...skkkkkkkks.....',
+  '...skkkkkkkks.....',
+  '....kkkkkkkk......',
+  '....kkk..kkk......',
+  '....kkk..kkk......',
+  '....kkk..kkk......',
+  '...kkkk..kkkk.....',
+];
+
+const stargazerFrameA = [
+  '.....hhhhhh.......',
+  '....hhhhhhhh......',
+  '...hhsssssshh.....',
+  '...hhsessessh.....',
+  '...hhsssssshh.....',
+  '....sssmmsss......',
+  '....rrrrrrrr......',
+  '...ccrrrrrrcc.....',
+  '..ccccrccccccc....',
+  '..ccCcrccccCcc....',
+  '..ccCccccccCcc....',
+  '..ccCccccccCcc....',
+  '...sccccccccs.....',
+  '...sccccccccs.....',
+  '....cccccccc......',
+  '....ccc..ccc......',
+  '....ccc..ccc......',
+  '....ddd..ddd......',
+  '....ddd..ddd......',
+  '...dddd..dddd.....',
+];
+
 export const LITERARY_THEMES: readonly LiteraryTheme[] = [
   {
     id: 'dostoevsky',
@@ -899,6 +1123,176 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
         frameA: aksinyaFrameA,
         frameB: withClosedEyes(aksinyaFrameA, 'e', 'k'),
         blinkIntervalMs: 1800,
+      },
+    ],
+  },
+  {
+    id: 'tsvetaeva',
+    authorZh: '茨维塔耶娃',
+    workTitleZh: '《致我的诗》',
+    castZh: '执瓶少年 · 百年读者',
+    quoteZh: '我的诗，正如珍藏的美酒，终将迎来自己的时代。',
+    quoteRu: 'Моим стихам, как драгоценным винам, настанет свой черёд.',
+    effect: 'ruby_embers',
+    accentColor: '#a63446',
+    groundTint: '#eae3e5',
+    sprites: [
+      {
+        id: 'wine_youth',
+        nameZh: '执瓶少年',
+        role: 'character',
+        x: 24,
+        phaseOffsetMs: 150,
+        palette: {
+          h: '#5d4232', s: '#f3d1b6', e: '#1e2424', m: '#b77b6a',
+          w: '#f4f2ea', c: '#4b3b42', C: '#35292e', g: '#d9a441',
+          r: '#8f2234', d: '#2a2324',
+        },
+        frameA: wineYouthFrameA,
+        frameB: withClosedEyes(wineYouthFrameA, 'e', 's'),
+        blinkIntervalMs: 1700,
+      },
+      {
+        id: 'tsvetaeva',
+        nameZh: '茨维塔耶娃',
+        role: 'author',
+        x: 59,
+        phaseOffsetMs: 0,
+        palette: {
+          h: '#754e35', s: '#f5d5bb', e: '#1f2826', m: '#bd6d6c',
+          g: '#cfd6d2', r: '#8d2a3b', R: '#6b1d2b', d: '#362d32',
+          D: '#241e22', k: '#252022', q: '#e8eae0',
+        },
+        frameA: tsvetaevaFrameA,
+        frameB: withClosedEyes(tsvetaevaFrameA, 'e', 's'),
+        blinkIntervalMs: 1550,
+      },
+      {
+        id: 'century_reader',
+        nameZh: '百年读者',
+        role: 'character',
+        x: 94,
+        phaseOffsetMs: 280,
+        palette: {
+          d: '#362d28', s: '#f2d0b4', e: '#1d2424', m: '#b57b6c',
+          w: '#fff9e6', W: '#9aa8a4', n: '#2c4157', N: '#1e2f40',
+          k: '#222426',
+        },
+        frameA: centuryReaderFrameA,
+        frameB: withClosedEyes(centuryReaderFrameA, 'e', 's'),
+        blinkIntervalMs: 1850,
+      },
+    ],
+  },
+  {
+    id: 'akhmatova',
+    authorZh: '阿赫玛托娃',
+    workTitleZh: '《最后一次相会的歌》',
+    castZh: '白手套女子 · 枫下告别者',
+    quoteZh: '我把左手的白手套，戴到了右手上。',
+    quoteRu: 'Я на правую руку надела перчатку с левой руки.',
+    effect: 'autumn_maple',
+    accentColor: '#c95b38',
+    groundTint: '#ece5df',
+    sprites: [
+      {
+        id: 'glove_lady',
+        nameZh: '白手套女子',
+        role: 'character',
+        x: 24,
+        phaseOffsetMs: 130,
+        palette: {
+          k: '#262328', s: '#f7d9c2', e: '#1d2424', m: '#bc6f70',
+          b: '#2d3f54', B: '#1e2c3d', w: '#ffffff', W: '#8f9fa6',
+        },
+        frameA: gloveLadyFrameA,
+        frameB: withClosedEyes(gloveLadyFrameA, 'e', 's'),
+        blinkIntervalMs: 1650,
+      },
+      {
+        id: 'akhmatova',
+        nameZh: '阿赫玛托娃',
+        role: 'author',
+        x: 59,
+        phaseOffsetMs: 0,
+        palette: {
+          k: '#1c1d21', s: '#f6d7be', e: '#1c2324', m: '#b9696b',
+          r: '#c23a3e', p: '#3d3647', P: '#2b2533', d: '#25262b',
+          D: '#18191d',
+        },
+        frameA: akhmatovaFrameA,
+        frameB: withClosedEyes(akhmatovaFrameA, 'e', 's'),
+        blinkIntervalMs: 1600,
+      },
+      {
+        id: 'maple_parting',
+        nameZh: '枫下告别者',
+        role: 'character',
+        x: 94,
+        phaseOffsetMs: 260,
+        palette: {
+          h: '#4c392d', s: '#f1cdb0', e: '#1d2424', m: '#b17665',
+          r: '#9e4735', c: '#5a5652', C: '#413e3b', d: '#2c2725',
+        },
+        frameA: maplePartingFrameA,
+        frameB: withClosedEyes(maplePartingFrameA, 'e', 's'),
+        blinkIntervalMs: 1750,
+      },
+    ],
+  },
+  {
+    id: 'mayakovsky',
+    authorZh: '马雅可夫斯基',
+    workTitleZh: '《听吧！》',
+    castZh: '点星人 · 仰望星空的旅人',
+    quoteZh: '听吧！既然星星被点亮——那就意味着，这对某个人是需要的吧？',
+    quoteRu: 'Послушайте! Ведь, если звёзды зажигают — значит — это кому-нибудь нужно?',
+    effect: 'starlight_ignite',
+    accentColor: '#d99e26',
+    groundTint: '#e3e7ec',
+    sprites: [
+      {
+        id: 'star_lighter',
+        nameZh: '点星人',
+        role: 'character',
+        x: 24,
+        phaseOffsetMs: 110,
+        palette: {
+          d: '#332d2b', s: '#f1cdb1', e: '#1c2424', m: '#b37868',
+          w: '#f4f5f0', n: '#253954', N: '#19283d', k: '#202226',
+          Y: '#f2bd33', y: '#fff4b8',
+        },
+        frameA: starLighterFrameA,
+        frameB: withClosedEyes(starLighterFrameA, 'e', 's'),
+        blinkIntervalMs: 1600,
+      },
+      {
+        id: 'mayakovsky',
+        nameZh: '马雅可夫斯基',
+        role: 'author',
+        x: 59,
+        phaseOffsetMs: 0,
+        palette: {
+          d: '#2c2826', s: '#efc7a7', e: '#1b2220', m: '#ae7261',
+          w: '#f5f4ec', k: '#24292e', K: '#15191c', y: '#e4b22f',
+        },
+        frameA: mayakovskyFrameA,
+        frameB: withClosedEyes(mayakovskyFrameA, 'e', 's'),
+        blinkIntervalMs: 1500,
+      },
+      {
+        id: 'stargazer',
+        nameZh: '仰望星空的旅人',
+        role: 'character',
+        x: 94,
+        phaseOffsetMs: 240,
+        palette: {
+          h: '#594435', s: '#f3d2b6', e: '#1d2424', m: '#b57b6a',
+          r: '#b83c3c', c: '#4c575c', C: '#374045', d: '#2a2626',
+        },
+        frameA: stargazerFrameA,
+        frameB: withClosedEyes(stargazerFrameA, 'e', 's'),
+        blinkIntervalMs: 1750,
       },
     ],
   },

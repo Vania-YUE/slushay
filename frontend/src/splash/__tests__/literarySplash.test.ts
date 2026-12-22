@@ -14,15 +14,25 @@ import {
 } from '../themeSelector';
 
 describe('16-bit Russian literary splash themes', () => {
-  it('defines all 6 literary themes with valid uniform pixel sprite matrices and palettes', () => {
-    expect(LITERARY_THEMES).toHaveLength(6);
+  it('defines all 9 literary themes with valid uniform pixel sprite matrices and palettes', () => {
+    expect(LITERARY_THEMES).toHaveLength(9);
     const ids = new Set(LITERARY_THEMES.map((t) => t.id));
     expect(ids).toEqual(
-      new Set(['dostoevsky', 'pushkin', 'tolstoy', 'bulgakov', 'chekhov', 'sholokhov']),
+      new Set([
+        'dostoevsky',
+        'pushkin',
+        'tolstoy',
+        'bulgakov',
+        'chekhov',
+        'sholokhov',
+        'tsvetaeva',
+        'akhmatova',
+        'mayakovsky',
+      ]),
     );
 
     const effects = new Set(LITERARY_THEMES.map((t) => t.effect));
-    expect(effects.size).toBe(6);
+    expect(effects.size).toBe(9);
 
     for (const theme of LITERARY_THEMES) {
       expect(theme.workTitleZh).toMatch(/^《.+》/);
@@ -78,7 +88,7 @@ describe('anti-repeat theme selector & playback guard', () => {
     }
   });
 
-  it('cycles all 6 themes per bag and never repeats across bag boundaries', () => {
+  it('cycles all 9 themes per bag and never repeats across bag boundaries', () => {
     let seed = 1337;
     const rng = () => {
       seed = (seed * 16807) % 2147483647;
@@ -94,9 +104,9 @@ describe('anti-repeat theme selector & playback guard', () => {
       history.push(picked.id);
     }
 
-    // Every 6-draw window covers all 6 Russian literary themes
-    for (let start = 0; start < 36; start += 6) {
-      expect(new Set(history.slice(start, start + 6)).size).toBe(6);
+    // Every 9-draw window covers all 9 Russian literary themes
+    for (let start = 0; start < 36; start += 9) {
+      expect(new Set(history.slice(start, start + 9)).size).toBe(9);
     }
   });
 

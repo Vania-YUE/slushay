@@ -241,6 +241,78 @@ function drawDonRiverAndPipeSmoke(ctx: CanvasRenderingContext2D, elapsedMs: numb
   }
 }
 
+function drawRubyEmbers(ctx: CanvasRenderingContext2D, elapsedMs: number): void {
+  // Fountain-like ruby wine & amber rocket sparks rising gently around Tsvetaeva
+  const sec = elapsedMs / 1000;
+  for (let i = 0; i < SPARK_SEEDS.length; i += 1) {
+    const seed = SPARK_SEEDS[i];
+    const rawY = seed.y - sec * (seed.speed * 0.95);
+    const y = ((Math.floor(rawY) % 36) + 36) % 36 + 3;
+    const x = Math.round(seed.x + Math.sin(sec * 2.4 + seed.phase) * seed.drift);
+    const pulse = Math.floor(elapsedMs / 160 + i) % 3;
+    ctx.fillStyle = pulse === 0 ? '#b53048' : pulse === 1 ? '#e39c3b' : '#d65d6e';
+    ctx.fillRect(x, y, 1, 1);
+    if (seed.size === 2 && pulse !== 2) {
+      ctx.fillStyle = 'rgba(227, 156, 59, 0.48)';
+      ctx.fillRect(x, y - 1, 1, 1);
+      ctx.fillRect(x + 1, y, 1, 1);
+    }
+  }
+}
+
+function drawAutumnMaple(ctx: CanvasRenderingContext2D, elapsedMs: number): void {
+  // Autumn maple leaves swaying gently downward around Akhmatova
+  const sec = elapsedMs / 1000;
+  for (let i = 0; i < 10; i += 1) {
+    const seed = SNOW_SEEDS[i];
+    const y = Math.floor((seed.y + sec * (seed.speed * 0.72)) % (PIXEL_STAGE_HEIGHT - 6));
+    const sway = Math.round(Math.sin(sec * 2.1 + seed.phase) * (seed.drift + 1.2));
+    const x = ((Math.round(seed.x) + sway) % (PIXEL_STAGE_WIDTH - 4) + (PIXEL_STAGE_WIDTH - 4)) % (PIXEL_STAGE_WIDTH - 4) + 2;
+    const flip = Math.floor(elapsedMs / 240 + i) % 2 === 0;
+    ctx.fillStyle = i % 3 === 0 ? '#c94c2e' : i % 3 === 1 ? '#de862e' : '#b83c2c';
+    ctx.fillRect(x, y, 2, 1);
+    ctx.fillRect(flip ? x + 1 : x, y + 1, 1, 1);
+    if (seed.size === 2) {
+      ctx.fillStyle = '#f0b84d';
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+const STAR_POSITIONS: ReadonlyArray<{ x: number; y: number; delayMs: number; large: boolean }> = [
+  { x: 16, y: 7, delayMs: 0, large: true },
+  { x: 35, y: 4, delayMs: 260, large: false },
+  { x: 52, y: 9, delayMs: 520, large: true },
+  { x: 74, y: 5, delayMs: 180, large: false },
+  { x: 88, y: 8, delayMs: 420, large: true },
+  { x: 108, y: 4, delayMs: 680, large: false },
+  { x: 122, y: 10, delayMs: 320, large: true },
+  { x: 26, y: 13, delayMs: 780, large: false },
+  { x: 100, y: 12, delayMs: 600, large: false },
+];
+
+function drawStarlightIgnite(ctx: CanvasRenderingContext2D, elapsedMs: number): void {
+  // Golden pixel stars igniting one by one across the upper sky for Mayakovsky's «Послушайте!»
+  for (let i = 0; i < STAR_POSITIONS.length; i += 1) {
+    const star = STAR_POSITIONS[i];
+    if (elapsedMs < star.delayMs) continue;
+    const age = elapsedMs - star.delayMs;
+    const twinkle = Math.floor(age / 240 + i) % 3;
+    ctx.fillStyle = twinkle === 0 ? '#fff2a6' : '#eab52b';
+    ctx.fillRect(star.x, star.y, 1, 1);
+    if (star.large && twinkle !== 2) {
+      ctx.fillStyle = twinkle === 0 ? '#f0be3c' : 'rgba(234, 181, 43, 0.55)';
+      ctx.fillRect(star.x - 1, star.y, 1, 1);
+      ctx.fillRect(star.x + 1, star.y, 1, 1);
+      ctx.fillRect(star.x, star.y - 1, 1, 1);
+      ctx.fillRect(star.x, star.y + 1, 1, 1);
+    } else if (!star.large && twinkle === 0) {
+      ctx.fillStyle = 'rgba(240, 190, 60, 0.5)';
+      ctx.fillRect(star.x, star.y - 1, 1, 1);
+    }
+  }
+}
+
 export interface PixelSceneCanvasProps {
   theme: LiteraryTheme;
   className?: string;
@@ -293,6 +365,15 @@ export const PixelSceneCanvas: React.FC<PixelSceneCanvasProps> = ({ theme, class
           break;
         case 'don_river_smoke':
           drawDonRiverAndPipeSmoke(ctx, elapsed);
+          break;
+        case 'ruby_embers':
+          drawRubyEmbers(ctx, elapsed);
+          break;
+        case 'autumn_maple':
+          drawAutumnMaple(ctx, elapsed);
+          break;
+        case 'starlight_ignite':
+          drawStarlightIgnite(ctx, elapsed);
           break;
       }
 
