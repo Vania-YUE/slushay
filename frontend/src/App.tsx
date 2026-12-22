@@ -18,6 +18,7 @@ import {
   SPLASH_SOUND_KEY,
 } from './splash/themeSelector';
 import type { LanguageConfig, LearningLanguage, VideoItem } from './types';
+import { applyTheme, readInitialDark, toggleThemeWithReveal } from './theme/toggleTheme';
 
 function routeVideo() {
   const match = location.hash.match(/^#study\/(\d+)$/);
@@ -52,7 +53,9 @@ export function App({ user }: { user: Account }) {
   const [settingsTab, setSettingsTab] = useState<'account' | 'sync' | null>(null);
   const [showCorpus, setShowCorpus] = useState(false);
 
-  const [dark, setDark] = useState<boolean>(() => preferences.getItem('slushay_dark') !== '0');
+  const [dark, setDark] = useState<boolean>(readInitialDark);
+  const darkRef = React.useRef(dark);
+  darkRef.current = dark;
   const [pauseOnLookup, setPauseOnLookup] = useState<boolean>(
     () => preferences.getItem('slushay_pause_lookup') !== '0',
   );
@@ -76,9 +79,14 @@ export function App({ user }: { user: Account }) {
   }, []);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', dark);
-    preferences.setItem('slushay_dark', dark ? '1' : '0');
+    applyTheme(dark);
   }, [dark]);
+
+  const handleToggleDark = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    const nextDark = !darkRef.current;
+    darkRef.current = nextDark;
+    toggleThemeWithReveal(e, nextDark, setDark);
+  }, []);
 
   useEffect(() => {
     preferences.setItem('slushay_pause_lookup', pauseOnLookup ? '1' : '0');
@@ -189,7 +197,7 @@ export function App({ user }: { user: Account }) {
           dark={dark}
           onSelectLanguage={handleSelectLanguage}
           onChangeLibraryFilter={setLibraryFilter}
-          onToggleDark={() => setDark((v) => !v)}
+          onToggleDark={handleToggleDark}
           onOpenVideo={(id) => handleOpenVideo(id)}
           onRefresh={refreshVideos}
           onOpenSettings={() => setSettingsTab('account')}
@@ -207,7 +215,7 @@ export function App({ user }: { user: Account }) {
           splashDocking={splashBrandHidden}
           splashLanded={splashBrandLanded}
           onSyncLanguage={setActiveLanguage}
-          onToggleDark={() => setDark((v) => !v)}
+          onToggleDark={handleToggleDark}
           onBack={() => {
             if(libraryFilter !== 'all') setLibraryFilter(activeLanguage);
             history.replaceState(null,'',location.pathname);

@@ -170,3 +170,57 @@ progress::-webkit-progress-value{transition:width .22s var(--ease)}
 .metrics dt{font-size:var(--small);color:var(--text-secondary)}
 .metrics dd{font-size:16px;font-weight:600;margin-top:var(--space-1);font-variant-numeric:tabular-nums}
 @media(max-width:520px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Circular Reveal theme transition (View Transitions API) */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html[data-theme-transition='to-dark']::view-transition-new(root) { z-index: 2; }
+html[data-theme-transition='to-dark']::view-transition-old(root) { z-index: 1; }
+html[data-theme-transition='to-light']::view-transition-old(root) { z-index: 2; }
+html[data-theme-transition='to-light']::view-transition-new(root) { z-index: 1; }
+
+html[data-theme-transition] *:not(.theme-toggle, .theme-toggle *),
+html[data-theme-transition] *::before,
+html[data-theme-transition] *::after {
+  transition: none !important;
+}
+
+/* Theme toggle button micro-interaction */
+.theme-toggle {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  view-transition-name: theme-toggle;
+  transition: transform .15s, scale .15s, background-color var(--motion), color var(--motion), box-shadow var(--motion);
+}
+.theme-toggle:enabled:active { scale: .9; }
+.theme-toggle .theme-icon {
+  position: absolute;
+  transition: transform .5s cubic-bezier(.34,1.56,.64,1), opacity .25s;
+}
+/* Light mode: Moon visible (click to enter dark), Sun tucked away */
+.theme-toggle .theme-icon.moon { transform: rotate(0) scale(1); opacity: 1; }
+.theme-toggle .theme-icon.sun  { transform: rotate(-90deg) scale(.4); opacity: 0; }
+/* Dark mode: Sun visible (click to enter light), Moon tucked away */
+html.dark .theme-toggle .theme-icon.sun  { transform: rotate(0) scale(1); opacity: 1; }
+html.dark .theme-toggle .theme-icon.moon { transform: rotate(90deg) scale(.4); opacity: 0; }
+
+::view-transition-old(theme-toggle) { display: none; }
+::view-transition-new(theme-toggle),
+::view-transition-group(theme-toggle) { animation: none; }
+::view-transition-group(theme-toggle) { z-index: 10; }
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-toggle .theme-icon {
+    transition: opacity .15s !important;
+    transform: none !important;
+  }
+}

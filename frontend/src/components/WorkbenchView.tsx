@@ -1,6 +1,7 @@
 import { preferences } from '../api/session';
 import { Brand } from './Brand';
 import { ModeButtons, Skeleton, Toast } from './Studio';
+import { ThemeToggleButton } from './ThemeToggleButton';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './workbench.css';
 import { LocalMediaAdapter } from '../media/localMediaAdapter';
@@ -14,7 +15,6 @@ import {
   FileUp,
   Languages,
   Lock,
-  Moon,
   Pause,
   Play,
   Repeat,
@@ -22,7 +22,6 @@ import {
   Search,
   Settings,
   Sparkles,
-  Sun,
   Target,
   Volume1,
   Volume2,
@@ -74,7 +73,7 @@ interface WorkbenchViewProps {
   splashDocking?: boolean;
   splashLanded?: boolean;
   onSyncLanguage: (lang: LearningLanguage) => void;
-  onToggleDark: () => void;
+  onToggleDark: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onBack: () => void;
   onOpenSettings: () => void;
   onOpenCorpus: () => void;
@@ -2429,13 +2428,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <Settings size={13} />
             设置
           </button>
-          <button
-            aria-label="切换主题" data-tip="切换主题" onClick={onToggleDark}
-            className="p-1.5 rounded border cursor-pointer"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            {dark ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
+          <ThemeToggleButton
+            dark={dark}
+            onToggle={onToggleDark}
+            ariaLabel="切换主题"
+            size={16}
+            className="study-theme-switch"
+          />
         </div>
       </header>
 

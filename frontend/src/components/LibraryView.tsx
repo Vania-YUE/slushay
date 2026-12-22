@@ -2,16 +2,15 @@ import { preferences } from '../api/session';
 import './library.css';
 import { Brand, Matryoshka, Moscow } from './Brand';
 import { StudioTabs, Toast } from './Studio';
+import { ThemeToggleButton } from './ThemeToggleButton';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Library, PanelLeft, BookMarked,
   Download,
-  Moon,
   Play,
   Plus,
   Settings,
   AudioLines, Link2, Ellipsis, Search, BookOpen, SlidersHorizontal, Check,
-  Sun,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -29,7 +28,7 @@ interface LibraryViewProps {
   dark: boolean;
   onSelectLanguage: (lang: LearningLanguage) => void;
   onChangeLibraryFilter: (filter: LearningLanguage | 'all') => void;
-  onToggleDark: () => void;
+  onToggleDark: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onOpenVideo: (videoId: number) => void;
   onRefresh: () => Promise<void>;
   onOpenSettings: () => void;
@@ -281,7 +280,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       </StudioTabs>
       <div className="actions">
         <button className="mobile-action" aria-label="个人语料库与复习" data-tip="个人语料库与复习" onClick={onOpenCorpus}><BookMarked size={17}/><span>个人语料库</span></button>
-        <button className="theme-switch" aria-label="切换深浅色主题" data-tip="切换深浅色主题" onClick={onToggleDark}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button>
+        <ThemeToggleButton
+          dark={dark}
+          onToggle={onToggleDark}
+          ariaLabel="切换深浅色主题"
+          size={18}
+          className="theme-switch"
+        />
         <button className="mobile-action" aria-label="设置" data-tip="设置" onClick={onOpenSettings}><Settings size={18}/></button>
         <div className="relative" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setMenu(false)}}>
           <button aria-label="数据管理" data-tip="数据管理" aria-expanded={menu} onClick={()=>setMenu(!menu)}><Ellipsis size={18}/></button>

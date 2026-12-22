@@ -113,12 +113,10 @@
 .unit progress::-webkit-progress-value{border-radius:8px}
 .shelf .unit:hover .play-unit,.shelf .unit:focus-visible .play-unit{color:var(--accent)}
 .shelf .unit:is(:hover,:focus-visible) .play-unit svg{fill:currentColor}
-.shelf .theme-switch{border-radius:50%;color:var(--accent);background:var(--accent-soft)}
+.shelf .theme-switch{display:inline-grid;place-items:center;width:36px;height:36px;min-width:36px;padding:0;border-radius:50%;color:var(--accent);background:var(--accent-soft)}
 .dark .shelf .theme-switch{color:#ffd58c;background:#ffd58c12}
 @media (prefers-reduced-motion:no-preference){
- .theme-switch svg{animation:daybreak .42s var(--ease)}
- @keyframes daybreak{from{opacity:0;transform:rotate(-85deg) scale(.5)}}
- .cover img,.play-unit svg,.rail svg,.actions svg{transition:transform .32s var(--ease)}
+ .cover img,.play-unit svg,.rail svg,.actions svg:not(.theme-icon){transition:transform .32s var(--ease)}
  .unit:is(:hover,:focus-visible) .cover img{transform:scale(1.055)}
  .unit:is(:hover,:focus-visible) .play-unit svg{transform:translateX(2px)}
  .rail button:hover svg,.actions .mobile-action:hover svg{transform:rotate(-10deg)}

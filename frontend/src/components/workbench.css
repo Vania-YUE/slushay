@@ -50,6 +50,8 @@
   font-variant-numeric:tabular-nums;
 }
 .study > header button{border:0;color:var(--text-secondary)}
+.study > header button.study-theme-switch{display:inline-grid;place-items:center;width:32px;height:32px;min-width:32px;padding:0;border-radius:50%;color:var(--accent);background:var(--accent-soft)}
+.dark .study > header button.study-theme-switch{color:#ffd58c;background:#ffd58c12}
 .study > header button.study-brand-home{padding:2px 6px 2px 2px;min-height:32px;display:inline-flex;align-items:center;color:var(--text-primary)}
 .study > header button.study-brand-home svg{width:auto;height:1.42em}
 .study > header button:not(.study-brand-home) svg {width:16px;height:16px}
