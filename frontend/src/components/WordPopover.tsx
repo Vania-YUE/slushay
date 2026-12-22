@@ -200,13 +200,17 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       ? rawEn
       : '';
   const senses = (valid?.senses || []).filter((s) => s && s.meanings && s.meanings.length > 0);
-  const online = valid && valid.source !== 'offline_glossary';
+  const examples = (valid?.examples || []).filter((ex) => typeof ex === 'string' && ex.trim().length > 0);
+  const isLocalPack = Boolean(valid?.source?.startsWith('local_dict:'));
+  const online = valid && valid.source !== 'offline_glossary' && !isLocalPack;
   const sourceLabel =
-    valid?.source === 'builtin_web_translate'
-      ? '内置双语词典'
-      : online
-        ? valid.source
-        : '本地词表';
+    isLocalPack
+      ? `本地词典 · ${valid!.source.slice('local_dict:'.length)}`
+      : valid?.source === 'builtin_web_translate'
+        ? '内置双语词典'
+        : online
+          ? valid.source
+          : '本地词表';
   const cleanContextNote =
     (online &&
       valid.context_note &&
@@ -298,16 +302,27 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
       </div>
 
       <div className="study-gloss" aria-live="polite" aria-busy={loading}>
-        {loading ? <span className="study-loading">正在查词…</span> : (
+        {loading && !zh && !en ? <span className="study-loading">正在查词…</span> : (
           <>
             {zh && <div lang="zh-CN" className="study-zh">{zh}</div>}
             {en && <div lang="en">{en}</div>}
+            {loading && <span className="study-loading">补充释义中…</span>}
             {senses.length > 0 && (
               <div className="study-senses" aria-label="多义项释义">
                 {senses.slice(0, 4).map((s, idx) => (
                   <div key={idx} className="study-sense-row">
                     {s.pos && <span className="study-sense-pos">{s.pos}</span>}
                     <span>{s.meanings.slice(0, 5).join('；')}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {examples.length > 0 && (
+              <div className="study-senses" aria-label="词典例句">
+                {examples.slice(0, 2).map((ex, idx) => (
+                  <div key={idx} className="study-sense-row">
+                    <span className="study-sense-pos">例</span>
+                    <span>{ex}</span>
                   </div>
                 ))}
               </div>
@@ -319,13 +334,13 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
                 <span>{valid.collocations.slice(0, 3).join(' · ')}</span>
               </div>
             )}
-            {(zh || en) ? (
+            {!loading && ((zh || en) ? (
               <small title={valid?.cache_hit ? '已缓存' : undefined}>{sourceLabel}</small>
             ) : !translation && !analysis ? (
               <span role="alert">查词服务暂时不可用，请检查连接，再选一次。</span>
             ) : (
               <span>本地未收录该{mode === 'phrase' ? '短语' : '词条'}。</span>
-            )}
+            ))}
           </>
         )}
       </div>

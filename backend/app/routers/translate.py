@@ -2,8 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 from app.services.billing import check_endpoint, quota
+from app.services.local_dicts import (
+    delete_pack,
+    list_packs,
+    set_pack_enabled,
+    start_pack_download,
+)
 from app.db import get_conn, utc_now
 from app.schemas import (
     AIProviderCreate,
@@ -286,3 +293,37 @@ def delete_dictionary(dict_id: int):
         if not deleted.rowcount:
             raise HTTPException(404, "词典不存在")
     return {"deleted": True}
+
+
+class LocalDictPackToggle(BaseModel):
+    enabled: bool
+
+
+@router.get("/dictionaries/packs")
+def list_local_dictionary_packs(language_code: str | None = None):
+    lang = None if not language_code or language_code == "all" else language_code
+    return list_packs(lang)
+
+
+@router.post("/dictionaries/packs/{pack_id}/download")
+async def download_local_dictionary_pack(pack_id: str):
+    try:
+        return start_pack_download(pack_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/dictionaries/packs/{pack_id}")
+def toggle_local_dictionary_pack(pack_id: str, payload: LocalDictPackToggle):
+    try:
+        return set_pack_enabled(pack_id, payload.enabled)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/dictionaries/packs/{pack_id}")
+def remove_local_dictionary_pack(pack_id: str):
+    try:
+        return delete_pack(pack_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

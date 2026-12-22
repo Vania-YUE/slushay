@@ -2,12 +2,13 @@ import type { Account } from '../api/session';
 import { AccountPanel } from './AccountPanel';
 import {StudioTabs} from './Studio';
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Plus, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Download, HardDrive, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   AIProviderItem,
   DictionarySourceItem,
   LearningLanguage,
+  LocalDictPackItem,
   YouTubeProxyTestResponse,
   YouTubeSettingsResponse,
 } from '../types';
@@ -49,6 +50,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [dictLang, setDictLang] = useState<LearningLanguage>(activeLanguage);
   const [providers, setProviders] = useState<AIProviderItem[]>([]);
   const [dicts, setDicts] = useState<DictionarySourceItem[]>([]);
+  const [localPacks, setLocalPacks] = useState<LocalDictPackItem[]>([]);
   const [testMsg, setTestMsg] = useState('');
 
   // Dedicated YouTube proxy & self-healing queue settings
@@ -74,13 +76,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [error,setError] = useState('');
   const report = (e:unknown) => setError(e instanceof Error ? e.message : '操作失败，请检查网络');
   const load = async () => {
-    const [p, d, yt] = await Promise.all([
+    const [p, d, packs, yt] = await Promise.all([
       api.listProviders(),
       api.listDictionaries(dictLang),
+      tab === 'dict' ? api.listLocalDictPacks(dictLang).catch(() => []) : Promise.resolve(null),
       admin && tab === 'sync' ? api.getYouTubeSettings().catch(() => null) : null,
     ]);
     setProviders(p.filter(provider => provider.service !== 'asr'));
     setDicts(d);
+    if (packs) setLocalPacks(packs);
     if (yt) {
       setYtSettings(yt);
       setYtProxyInput(yt.youtube_proxy || '');
@@ -140,6 +144,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setError('');
     if (tab === 'ai' || tab === 'dict' || tab === 'sync') load().catch(report);
   }, [dictLang, tab]);
+
+  const anyPackBusy = localPacks.some((p) => p.state === 'downloading' || p.state === 'indexing');
+  useEffect(() => {
+    if (tab !== 'dict' || !anyPackBusy) return;
+    const id = window.setInterval(() => {
+      api.listLocalDictPacks(dictLang).then(setLocalPacks).catch(() => {});
+    }, 900);
+    return () => window.clearInterval(id);
+  }, [tab, dictLang, anyPackBusy]);
+
+  const handleDownloadPack = async (packId: string) => {
+    setError('');
+    const updated = await api.downloadLocalDictPack(packId);
+    setLocalPacks((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
+
+  const handleTogglePack = async (pack: LocalDictPackItem) => {
+    setError('');
+    const updated = await api.toggleLocalDictPack(pack.id, !pack.enabled);
+    setLocalPacks((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
+
+  const handleDeletePack = async (pack: LocalDictPackItem) => {
+    if (!confirm(`确定删除本地词典「${pack.name}」以释放磁盘空间？`)) return;
+    setError('');
+    const updated = await api.deleteLocalDictPack(pack.id);
+    setLocalPacks((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
 
   const handleAddProvider = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -252,6 +284,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="text-sm font-medium">添加翻译接口</div>
                   <div className="flex items-center gap-1.5 text-xs flex-wrap">
                     {[
+                      { label: 'DeepL Free', base: 'https://api-free.deepl.com/v2/translate', m: 'deepl-v2' },
                       { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', m: 'deepseek-chat' },
                       { label: '通义千问 Qwen', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', m: 'qwen-plus' },
                       { label: '智谱 GLM-4-Flash', base: 'https://open.bigmodel.cn/api/paas/v4', m: 'glm-4-flash' },
@@ -364,7 +397,109 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 ))}
               </div>
-              <div className="space-y-2">
+              <div className="space-y-2.5" aria-label="本地离线词典包">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-medium flex items-center gap-1.5">
+                    <HardDrive size={15} style={{ color: 'var(--accent)' }} />
+                    本地离线词典（按需下载，点词秒开）
+                  </div>
+                  <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    DeepL 为云端引擎，可在「AI 翻译接口」一键接入 Free API
+                  </span>
+                </div>
+                {localPacks.map((pack) => {
+                  const busy = pack.state === 'downloading' || pack.state === 'indexing';
+                  return (
+                    <div
+                      key={pack.id}
+                      className="rounded-md border px-3 py-2.5 space-y-1.5 text-sm"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-medium">{pack.name}</span>
+                            <span
+                              className="text-[11px] px-1.5 py-0.5 rounded"
+                              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                            >
+                              {pack.direction}
+                            </span>
+                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                              {pack.installed
+                                ? `${pack.entry_count.toLocaleString()} 词条 · ${pack.disk_size_mb} MB`
+                                : `约 ${pack.approx_size_mb} MB`}
+                            </span>
+                          </div>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                            {pack.description}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 text-xs">
+                          {pack.installed && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleTogglePack(pack).catch(report)}
+                              className="px-2 py-1 rounded border cursor-pointer"
+                              style={{
+                                borderColor: pack.enabled ? 'var(--accent)' : 'var(--border-subtle)',
+                                color: pack.enabled ? 'var(--accent)' : 'var(--text-muted)',
+                              }}
+                            >
+                              {pack.enabled ? '已启用' : '已停用'}
+                            </button>
+                          )}
+                          {!pack.builtin && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleDownloadPack(pack.id).catch(report)}
+                              className="px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              style={
+                                pack.installed
+                                  ? { border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }
+                                  : { backgroundColor: 'var(--accent)', color: '#fff' }
+                              }
+                            >
+                              {pack.installed ? <RefreshCw size={12} /> : <Download size={12} />}
+                              {busy ? `${pack.progress}%` : pack.installed ? '更新' : '下载安装'}
+                            </button>
+                          )}
+                          {!pack.builtin && pack.installed && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`删除本地词典 ${pack.name}`}
+                              onClick={() => handleDeletePack(pack).catch(report)}
+                              className="p-1 text-red-500 cursor-pointer disabled:opacity-40"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {busy && (
+                        <div className="space-y-1">
+                          <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--border-subtle)' }}>
+                            <div
+                              className="h-full transition-all"
+                              style={{ width: `${Math.max(4, pack.progress)}%`, backgroundColor: 'var(--accent)' }}
+                            />
+                          </div>
+                          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>{pack.message}</div>
+                        </div>
+                      )}
+                      {pack.state === 'error' && pack.message && (
+                        <div className="text-xs text-red-500" role="alert">{pack.message}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="border-t pt-3 space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="text-sm font-medium">在线词典外链</div>
                 {dicts.map((d) => (
                   <div
                     key={d.id}

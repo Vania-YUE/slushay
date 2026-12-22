@@ -1116,11 +1116,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
       try {
         const vLang = video?.language_code || activeLanguage;
-        const [morphRes, transRes] = await Promise.allSettled([
+        // Decouple local morphology analysis (~10ms) from translation so headword, stress,
+        // grammar tags, paradigm table, and local dictionary glosses render immediately.
+        const morphPromise =
           mode === 'word'
-            ? api.analyzeWord(trimmed, sentence.text_ru, true, vLang)
-            : Promise.resolve(null),
-          api.translate({
+            ? api
+                .analyzeWord(trimmed, sentence.text_ru, true, vLang)
+                .then((val) => {
+                  if (lookupSeqRef.current === seq) setAnalysis(val);
+                  return val;
+                })
+                .catch(() => null)
+            : Promise.resolve(null);
+
+        const transPromise = api
+          .translate({
             text: trimmed,
             source_lang: vLang,
             translation_type: mode,
@@ -1128,12 +1138,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             context_after: after,
             sentence_text: sentence.text_ru,
             allow_mock: true,
-          }),
-        ]);
-        if (lookupSeqRef.current !== seq) return;
-        if (morphRes.status === "fulfilled") setAnalysis(morphRes.value);
-        if (transRes.status === "fulfilled") setLookupTrans(transRes.value);
-        else setNotice("翻译服务不可用，已保留本地分析结果");
+          })
+          .then((val) => {
+            if (lookupSeqRef.current === seq) setLookupTrans(val);
+            return val;
+          })
+          .catch(() => {
+            if (lookupSeqRef.current === seq) {
+              setNotice('翻译服务不可用，已保留本地分析结果');
+            }
+            return null;
+          });
+
+        await Promise.all([morphPromise, transPromise]);
       } catch {
         if (lookupSeqRef.current !== seq) return;
         setNotice("查询失败，请检查网络或设置");

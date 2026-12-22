@@ -363,6 +363,7 @@ export interface TranslationResponse {
   phonetic?: string;
   ipa?: string;
   senses?: Array<{ pos: string; meanings: string[] }>;
+  examples?: string[];
   collocations: string[];
   register: string;
   source: string;
@@ -401,6 +402,27 @@ export interface DictionarySourceItem {
   enabled: number;
   sort_order: number;
   language_code: LearningLanguage;
+}
+
+export interface LocalDictPackItem {
+  id: string;
+  name: string;
+  language_code: LearningLanguage;
+  direction: string;
+  description: string;
+  source_label: string;
+  approx_size_mb: number;
+  disk_size_mb: number;
+  license: string;
+  builtin: boolean;
+  installed: boolean;
+  enabled: boolean;
+  entry_count: number;
+  version: string;
+  installed_at: string;
+  state: 'not_installed' | 'downloading' | 'indexing' | 'ready' | 'error';
+  progress: number;
+  message: string;
 }
 
 export interface CorpusItem {

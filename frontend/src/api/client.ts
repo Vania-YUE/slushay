@@ -9,6 +9,7 @@ import type {
   DictionarySourceItem,
   LanguageConfig,
   LearningLanguage,
+  LocalDictPackItem,
   MasteryStatus,
   MorphAnalysisResponse,
   ReverifyStressResponse,
@@ -230,6 +231,26 @@ export const api = {
   }) =>
     request<DictionarySourceItem>('/api/dictionaries', { method: 'POST', body: JSON.stringify(payload) }),
   deleteDictionary: (id: number) => request<{ deleted: boolean }>(`/api/dictionaries/${id}`, { method: 'DELETE' }),
+
+  listLocalDictPacks: (languageCode?: LearningLanguage | 'all') =>
+    request<LocalDictPackItem[]>(
+      languageCode && languageCode !== 'all'
+        ? `/api/dictionaries/packs?language_code=${encodeURIComponent(languageCode)}`
+        : '/api/dictionaries/packs',
+    ),
+  downloadLocalDictPack: (packId: string) =>
+    request<LocalDictPackItem>(`/api/dictionaries/packs/${encodeURIComponent(packId)}/download`, {
+      method: 'POST',
+    }),
+  toggleLocalDictPack: (packId: string, enabled: boolean) =>
+    request<LocalDictPackItem>(`/api/dictionaries/packs/${encodeURIComponent(packId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteLocalDictPack: (packId: string) =>
+    request<LocalDictPackItem>(`/api/dictionaries/packs/${encodeURIComponent(packId)}`, {
+      method: 'DELETE',
+    }),
 
   // Corpus & stats
   sentenceNotes: (language: LearningLanguage | 'all') =>

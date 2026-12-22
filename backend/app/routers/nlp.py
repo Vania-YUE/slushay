@@ -9,6 +9,7 @@ from app.db import get_conn, utc_now
 from app.languages.registry import get_adapter, list_languages
 from app.schemas import MorphAnalyzeRequest, StressOverrideRequest
 from app.services.dictionaries import build_dictionary_links
+from app.services.local_dicts import lookup_local_dictionaries
 from app.services.russian_stress import (
     ACUTE,
     RussianStressResolver,
@@ -42,6 +43,19 @@ def analyze_word_endpoint(payload: MorphAnalyzeRequest):
         )
     primary = result.get("primary")
     lemma_str = primary["lemma"] if primary else adapter.normalize(payload.word)
+
+    # Instant (<2ms) local offline dictionary pack enrichment
+    local_hit = lookup_local_dictionaries(payload.word, adapter.language_code, lemma=lemma_str)
+    if local_hit:
+        if primary is not None:
+            if not primary.get("gloss_zh") and local_hit.get("zh"):
+                primary["gloss_zh"] = local_hit["zh"]
+            if not primary.get("gloss_en") and local_hit.get("en"):
+                primary["gloss_en"] = local_hit["en"]
+            if not primary.get("phonetic") and local_hit.get("phonetic"):
+                primary["phonetic"] = local_hit["phonetic"]
+        if not result.get("phonetic") and local_hit.get("phonetic"):
+            result["phonetic"] = local_hit["phonetic"]
 
     # Enrich with local DB lemma state & saved senses if present
     db_lemma = None
