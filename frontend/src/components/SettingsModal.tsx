@@ -447,12 +447,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <label className="flex items-center justify-between pt-2 border-t text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <div>
-                    <div className="font-medium text-sm">后台温和自愈升级（自动冲刺 97% 逐词精度）</div>
-                    <div className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                      对当前为段级估算的课程采用极低频单次探针（遇 429 自动长冷却退避，不刷接口）；一旦出口恢复或配置独立代理，自动静默无损升级并写入永久缓存。
-                    </div>
-                  </div>
+                  <span className="font-medium text-sm">后台温和自愈升级（自动冲刺 97% 逐词精度）</span>
                   <input
                     type="checkbox"
                     checked={autoHealEnabled}
@@ -512,9 +507,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     最近状态：{ytSettings.healer.last_message}
                   </div>
                 )}
-                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  提示：即使完全没有第二个代理节点，也可在任意课程的「课程修复 → 用本地音频对齐当前字幕」上传本地 MP3/M4A/MP4，由本机 faster-whisper 100% 离线对齐到 95%–97%+ 逐词高亮（保留原字幕、译文与笔记）。
-                </div>
               </div>
             </div>
           )}
