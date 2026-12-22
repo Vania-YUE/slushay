@@ -30,8 +30,20 @@
   flex-wrap: wrap;
 }
 .study-word-head {
-  justify-content:space-between;gap:var(--space-2);padding-block:10px;
-  background:var(--bg-panel);border-bottom:var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding-block: 10px;
+  background: var(--bg-panel);
+  border-bottom: var(--line);
+}
+.study-word-head-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  width: 100%;
 }
 .study-word-actions .save-word[data-saved=true]{opacity:1;color:var(--on-accent);background:var(--accent)}
 .study-word .study-gloss[aria-live]{background:var(--bg-page);border-left:3px solid var(--accent)}
@@ -217,7 +229,7 @@
 
 /* ===== Word card v2 ===== */
 .study-word{container-type:inline-size;gap:10px}
-.study-word-head{position:sticky;top:0;z-index:1;align-items:flex-start}
+.study-word-head{position:sticky;top:0;z-index:1;align-items:stretch;flex-wrap:nowrap}
 .study-word-title strong{font-size:clamp(20px,6cqi,26px);line-height:1.45;padding-top:.08em}
 .study-word-head .study-word-actions button{min-width:32px;padding-inline:7px}
 .study-word-actions .save-word{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
@@ -235,3 +247,62 @@
 @media (max-width:850px){.study-word > blockquote{display:none}}
 .study-hover{max-width:min(288px,calc(100vw - 16px));line-height:1.5}
 .study-hover .ru-text{font-size:15px;line-height:1.5;display:inline-block;padding-top:.1em}
+
+/* Russian cursive handwriting toggle & display */
+.study-word-head .study-word-actions .hw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: auto;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: var(--caption);
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.study-word-head .study-word-actions .hw-toggle[aria-pressed=true] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+@media (pointer: coarse) {
+  .study-word-head .study-word-actions .hw-toggle {
+    min-height: 36px;
+    height: auto;
+  }
+}
+.word-hw {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  width: 100%;
+  transition: grid-template-rows .22s var(--ease), opacity .18s;
+}
+.word-hw[data-open=true] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.word-hw-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.word-hw p {
+  margin: 0;
+  padding-block: 4px 8px;
+  min-height: 1.5em;
+  font-family: var(--font-script);
+  font-size: clamp(24px, 2.4vw, 32px);
+  line-height: 1.5;
+  color: var(--text-primary);
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: manual;
+  user-select: none;
+}
+.word-hw .hw-stress {
+  color: var(--accent);
+}

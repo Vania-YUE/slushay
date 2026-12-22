@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { preferences } from '../api/session';
 import type {
   LearningLanguage, CompareTranslationItem,
   MasteryStatus,
@@ -20,6 +21,7 @@ import type {
   StressDetail,
   TranslationResponse,
 } from '../types';
+import { splitStressForScript } from '../utils/russianScript';
 
 interface WordInspectorProps {
   language?: LearningLanguage;
@@ -42,6 +44,8 @@ interface WordInspectorProps {
   savedNotice?: string;
   onClose?: () => void;
 }
+
+const HW_KEY = 'slushay_handwriting';
 
 const STATUS_LABELS: Array<{ value: MasteryStatus; label: string }> = [
   { value: 'New', label: '生词' },
@@ -79,12 +83,37 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
   const [stressBusy, setStressBusy] = useState(false);
   const [localStress, setLocalStress] = useState<StressDetail | null>(null);
   const [stressFeedback, setStressFeedback] = useState('');
+  const [handwriting, setHandwriting] = useState<boolean>(() => {
+    try {
+      return preferences.getItem(HW_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const primary = analysis?.primary;
   const currentStatus: MasteryStatus = analysis?.db_lemma?.mastery_status || 'New';
 
   const lang = language || analysis?.language_code || 'ru';
+  const isRu = lang === 'ru';
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    try {
+      preferences.setItem(HW_KEY, handwriting ? '1' : '0');
+    } catch {
+      // Ignore storage quota or private mode errors
+    }
+  }, [handwriting]);
+
+  useEffect(() => {
+    if (!isRu || !handwriting) return;
+    try {
+      void document.fonts?.load('32px "Slushay Script"', 'абв');
+    } catch {
+      // Ignore Font Loading API errors
+    }
+  }, [isRu, handwriting]);
   const [writing, setWriting] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const speech = useRef<SpeechSynthesisUtterance | null>(null);
@@ -234,10 +263,13 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
           : stressConf === 'PREDICTED'
             ? '仅模型推测（未强标）'
             : '词典未收录';
-  const displayHeadWord =
-    lang === 'ru' && (stressConf === 'VERIFIED' || stressConf === 'HIGH')
-      ? (stressDetail?.stressedForm || analysis?.stressed_form || text)
-      : text;
+  const isStressVerified = isRu && (stressConf === 'VERIFIED' || stressConf === 'HIGH');
+  const displayHeadWord = isStressVerified
+    ? (stressDetail?.stressedForm || analysis?.stressed_form || text)
+    : text;
+  const scriptParts = isRu
+    ? splitStressForScript(displayHeadWord, stressDetail?.stressPositions, isStressVerified)
+    : null;
 
   const submitStressAction = async (action: 'override' | 'reverify' | 'clear') => {
     if (stressBusy) return;
@@ -273,32 +305,61 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
   return (
     <section ref={frame} className="study-word" aria-label="词汇解析">
       <div className="study-word-head">
-        <div className="study-word-title">
-          <strong className="ru-text" lang={lang}>{displayHeadWord}</strong>
-          {phonetic && (
-            <span className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
-              {phonetic}
-            </span>
-          )}
-          {primary && primary.lemma !== text.toLowerCase() && (
-            <span>原形 <b lang={lang}>{lang === 'ru' ? (primary.stressed_lemma || primary.lemma) : primary.lemma}</b></span>
-          )}
+        <div className="study-word-head-main">
+          <div className="study-word-title">
+            <strong className="ru-text" lang={lang}>{displayHeadWord}</strong>
+            {phonetic && (
+              <span className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
+                {phonetic}
+              </span>
+            )}
+            {primary && primary.lemma !== text.toLowerCase() && (
+              <span>原形 <b lang={lang}>{lang === 'ru' ? (primary.stressed_lemma || primary.lemma) : primary.lemma}</b></span>
+            )}
+          </div>
+          <div className="study-word-actions">
+            {isRu && (
+              <button
+                type="button"
+                className="hw-toggle"
+                aria-pressed={handwriting}
+                aria-controls="word-hw"
+                onClick={() => setHandwriting((v) => !v)}
+              >
+                手写体{handwriting && <Check size={12} aria-hidden="true" />}
+              </button>
+            )}
+            <button type="button" onClick={pronounce} aria-pressed={speaking}
+              title={speaking ? '停止朗读' : '朗读选词'} aria-label={speaking ? '停止朗读' : '朗读选词'}>
+              {speaking ? <Square size={14} /> : <Volume2 size={16} />}
+            </button>
+            <button type="button" onClick={onReplaySentence} data-tip="回放当前句" aria-label="回放当前句">
+              <Play size={15} />
+            </button>
+            <button type="button" className="save-word" aria-busy={loading || writing} data-saved={Boolean(savedNotice)} disabled={loading || writing || Boolean(savedNotice)}
+              onClick={() => run(onSaveToCorpus, '收藏失败，请检查本地服务后重试。', true)}>
+              {savedNotice ? <Check size={15} /> : <BookmarkPlus size={15} />}
+              {savedNotice ? '已收藏' : '收藏'}
+            </button>
+            {onClose && <button type="button" onClick={onClose} aria-label="关闭词卡" data-tip="关闭词卡"><X size={17} /></button>}
+          </div>
         </div>
-        <div className="study-word-actions">
-          <button type="button" onClick={pronounce} aria-pressed={speaking}
-            title={speaking ? '停止朗读' : '朗读选词'} aria-label={speaking ? '停止朗读' : '朗读选词'}>
-            {speaking ? <Square size={14} /> : <Volume2 size={16} />}
-          </button>
-          <button type="button" onClick={onReplaySentence} data-tip="回放当前句" aria-label="回放当前句">
-            <Play size={15} />
-          </button>
-          <button type="button" className="save-word" aria-busy={loading || writing} data-saved={Boolean(savedNotice)} disabled={loading || writing || Boolean(savedNotice)}
-            onClick={() => run(onSaveToCorpus, '收藏失败，请检查本地服务后重试。', true)}>
-            {savedNotice ? <Check size={15} /> : <BookmarkPlus size={15} />}
-            {savedNotice ? '已收藏' : '收藏'}
-          </button>
-          {onClose && <button type="button" onClick={onClose} aria-label="关闭词卡" data-tip="关闭词卡"><X size={17} /></button>}
-        </div>
+        {isRu && scriptParts && (
+          <div
+            id="word-hw"
+            className="word-hw"
+            data-open={handwriting ? 'true' : 'false'}
+            inert={!handwriting}
+          >
+            <div className="word-hw-inner">
+              <p lang="ru" aria-hidden="true">
+                {scriptParts.before}
+                {scriptParts.mark && <span className="hw-stress">{scriptParts.mark}</span>}
+                {scriptParts.after}
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="study-gloss" aria-live="polite" aria-busy={loading}>
