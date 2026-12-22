@@ -8,12 +8,12 @@
   width:min(408px,100%); padding:32px; border:var(--line); border-radius:20px;
   color:var(--text-primary); background:var(--bg-panel); box-shadow:var(--shadow);
 }
-.access-box header,.access-box h1,.access-submit,.account-user,.account button,.quota-heading,.quota-item h5 {
+.access-box header,.access-submit,.account-user,.account button,.quota-heading,.quota-item h5 {
   display:flex; align-items:center; gap:10px;
 }
 .access-box header {justify-content:center; margin-bottom:26px}
-.access-box h1 {font-size:27px; font-weight:660; letter-spacing:-1px}
-.access-box h1 svg,.quota-item h5 svg {color:var(--accent)}
+.access-box .brand {font-size:30px}
+.quota-item h5 svg {color:var(--accent)}
 .access-box .studio-tabs {margin:0 0 24px; font-size:15px}
 .access-box .studio-tabs button {min-height:40px}
 .access-box form {display:grid;gap:18px}

@@ -1,0 +1,52 @@
+.brand {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  color:var(--text-primary);
+  font-size:26px;
+  font-weight:900;
+  line-height:1.35;
+  letter-spacing:-.045em;
+  width:fit-content;
+}
+.brand svg {
+  width:1.8em;
+  color:var(--accent);
+  overflow:hidden;
+  mask-image:linear-gradient(90deg,transparent,#000 14% 86%,transparent);
+}
+.wave-echo {stroke:#ec7059;transform:translate(6px,8.1px) scaleY(.55)}
+.brand g {transform-origin:center}
+@media (prefers-reduced-motion:no-preference) {
+  .brand[data-pulse=true] {--cycles:1;--lead:wave;--echo:echo;--group:amplitude}
+  @media (hover:hover) {
+    .brand:hover {--cycles:infinite;--lead:wave;--echo:echo;--group:amplitude}
+  }
+  .brand g {animation:var(--cycles,0) 1.2s ease-in-out var(--group,none)}
+  .wave-lead {animation:var(--cycles,0) 1.2s linear var(--lead,none)}
+  .wave-echo {animation:var(--cycles,0) 1.2s linear var(--echo,none)}
+}
+@keyframes wave {to {transform:translateX(24px)}}
+@keyframes echo {to {transform:translate(-18px,8.1px) scaleY(.55)}}
+@keyframes amplitude {
+  25% {transform:scaleY(.52)}
+  55% {transform:scaleY(1.13)}
+  78% {transform:scaleY(.7)}
+}
+.moscow {
+  color:var(--accent);
+  width:60px;
+  flex:none;
+}
+@media(max-width:760px) {
+  .brand {font-size:24px}
+  .moscow {width:44px}
+}
+@media(max-width:370px) {
+  .brand {font-size:20px}
+  .moscow {width:34px}
+}
+
+.matryoshka {width:44px;flex:none;transition:transform .36s var(--ease)}
+.cover .matryoshka {height:93%;width:auto;position:absolute}
+:is(.sample,.unit):is(:hover,:focus-visible) .matryoshka {transform:rotate(-9deg)}

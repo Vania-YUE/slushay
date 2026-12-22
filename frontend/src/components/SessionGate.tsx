@@ -3,6 +3,7 @@ import { AudioLines, Eye, EyeOff, ArrowRight, RotateCw, WifiOff } from 'lucide-r
 import { api } from '../api/client';
 import { ApiError, accessToken, expiresAt, preferences, signIn, signOut, type Account } from '../api/session';
 import { App } from '../App';
+import { Brand } from './Brand';
 import { StudioTabs } from './Studio';
 import './account.css';
 
@@ -50,7 +51,7 @@ function AccessForm() {
     <main className="access dark">
       <div className="access-box">
         <header>
-          <h1><AudioLines size={29}/>Слушай</h1>
+          <Brand/>
         </header>
         <StudioTabs label="账号操作" index={Number(register)}>
           <button disabled={busy} aria-pressed={!register} onClick={() => switchMode(false)}>登录</button>

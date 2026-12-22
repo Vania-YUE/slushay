@@ -109,6 +109,8 @@ def check(base, profile, db, stop, start):
         paths = p.evaluate("""async () => (await Promise.all((await caches.keys()).map(async k =>
             (await (await caches.open(k)).keys()).map(r=>new URL(r.url).pathname)))).flat()""")
         assert "/" in paths and not any(path.startswith("/api") for path in paths), paths
+        fonts = {f"/assets/{f.name}" for f in (ROOT / "frontend/dist/assets").glob("*.woff2")}
+        assert fonts and fonts.issubset(paths), "Font files missing from offline shell"
         reconnect = p.get_by_role("button", name="重新连接")
 
         # Chromium can report navigator.onLine=true after a service worker reload

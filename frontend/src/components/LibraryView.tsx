@@ -1,6 +1,7 @@
 import { preferences } from '../api/session';
 import './library.css';
-import { Toast } from './Studio';
+import { Brand, Matryoshka, Moscow } from './Brand';
+import { StudioTabs, Toast } from './Studio';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Library, PanelLeft, BookMarked,
@@ -240,11 +241,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       <button aria-label="设置" data-tip="设置" onClick={onOpenSettings}><Settings/><span>设置</span></button>
     </aside>
     <header><div className="shelf-inner topbar">
-      <h1><AudioLines size={25} strokeWidth={2.4}/>Слушай</h1>
-      <nav
-        aria-label="学习语言"
-        className="switcher"
-      >
+      <Brand/>
+      <StudioTabs as="nav" className="switcher" label="学习语言"
+        index={SWITCHER_LANGS.findIndex(l => l.code === activeLanguage)}>
         {SWITCHER_LANGS.map(({ code, native }) => (
           <button
             key={code}
@@ -257,10 +256,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {native}
           </button>
         ))}
-      </nav>
+      </StudioTabs>
       <div className="actions">
         <button className="mobile-action" aria-label="个人语料库与复习" data-tip="个人语料库与复习" onClick={onOpenCorpus}><BookMarked size={17}/><span>个人语料库</span></button>
-        <button aria-label="切换深浅色主题" data-tip="切换深浅色主题" onClick={onToggleDark}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button>
+        <button className="theme-switch" aria-label="切换深浅色主题" data-tip="切换深浅色主题" onClick={onToggleDark}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button>
         <button className="mobile-action" aria-label="设置" data-tip="设置" onClick={onOpenSettings}><Settings size={18}/></button>
         <div className="relative" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setMenu(false)}}>
           <button aria-label="数据管理" data-tip="数据管理" aria-expanded={menu} onClick={()=>setMenu(!menu)}><Ellipsis size={18}/></button>
@@ -297,7 +296,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {error && <p role="alert" className="mt-3" style={{color:'var(--danger)'}}>{error}</p>}
       {notice && <Toast message={notice}/>}
       <div className="library-tools">
-        <h2>视频资料库</h2>
+        <h2>{sampleLang === 'ru' && <Moscow/>}视频资料库</h2>
         <select aria-label="资料库语种筛选" value={libraryFilter}
           onChange={e=>onChangeLibraryFilter(e.target.value as LearningLanguage | 'all')}>
           {LIBRARY_FILTERS.map(({code,label})=><option key={code} value={code}>{code==='all'?'全部语言':label}</option>)}
@@ -317,7 +316,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )}
       {lessons.map(v=><article key={v.id} data-current={recent===v} aria-label={displayTitle(v)}>
         <button className="unit" aria-label={`${v===recent ? '继续学习' : '打开'} ${displayTitle(v)}`} onClick={()=>onOpenVideo(v.id)}>
-          <span className="cover"><AudioLines size={28}/>{v.thumbnail_url && !fixture(v)&&<img loading="lazy" src={v.thumbnail_url} alt="" onError={e=>e.currentTarget.hidden=true}/>}</span>
+          <span className="cover">
+            {fixture(v) && v.language_code === 'ru' ? <Matryoshka/> : <AudioLines size={28}/>}
+            {v.thumbnail_url && !fixture(v) &&
+              <img loading="lazy" src={v.thumbnail_url} alt="" onError={e=>e.currentTarget.hidden=true}/>}
+          </span>
           <span className="min-w-0 flex-1">
             <strong className="truncate block" title={displayTitle(v)}>{displayTitle(v)}</strong>
             <span className="subline">
@@ -333,7 +336,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       </article>)}
       {!filtered.length && search && <p className="blank" role="status">没有匹配的视频</p>}
       {!sampleInList && !search && <button className="sample" disabled={busy} onClick={handleSeedSample}>
-        <BookOpen size={18}/><span>打开字幕示例</span><span>{SAMPLES[sampleLang]}</span>
+        {sampleLang === 'ru' ? <Matryoshka/> : <BookOpen size={18}/>}
+        <span>打开字幕示例</span><span>{SAMPLES[sampleLang]}</span>
       </button>}
     </main>
   </div>;

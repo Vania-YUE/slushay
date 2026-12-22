@@ -16,16 +16,17 @@
 }
 .shelf>header{background:var(--bg-panel)}
 .shelf main{animation:arrive var(--motion) var(--ease)}
-.shelf :is(button,label,h1,.actions,.topbar,.switcher,.library-tools,form,article){display:flex;align-items:center;gap:9px}
-.shelf button{border-radius:8px;justify-content:center;min-height:36px;color:var(--text-secondary);padding:0 9px}
+.shelf :is(button,label,.actions,.topbar,.library-tools,form,article){display:flex;align-items:center;gap:9px}
+.shelf button{border-radius:var(--radius);justify-content:center;min-height:36px;color:var(--text-secondary);padding:0 9px}
 .shelf button:hover:not(:disabled){background:var(--bg-subtle);color:var(--text-primary)}
-.shelf button:active:not(:disabled){transform:scale(.98)}
 .shelf .topbar{min-height:64px;gap:24px}
-.topbar h1{font-size:23px;font-weight:660;letter-spacing:-1px}
-.topbar h1 svg{color:var(--accent)}
 .shelf .actions{margin-left:auto;gap:3px!important}
-.shelf nav.switcher{padding:3px;position:relative;background:var(--bg-subtle);border-radius:10px;gap:0}
-.shelf .switcher [aria-pressed=true]{color:var(--accent);font-weight:600}
+.shelf nav.switcher{margin:0;border-radius:24px}
+.shelf .switcher::before,.shelf .switcher button{border-radius:22px}
+.shelf .switcher button:hover:enabled{background:transparent}
+.shelf .switcher button{font-size:var(--body);font-weight:550;min-width:94px;padding:0 9px}
+.shelf .switcher::before{transition:transform .32s cubic-bezier(.24,1.28,.42,1)}
+.shelf .switcher [aria-pressed=true]{color:var(--accent);font-weight:750}
 .backup-menu{position:absolute;right:0;top:42px;z-index:3;background:var(--bg-panel);border:1px solid var(--border-subtle);box-shadow:var(--shadow);padding:6px;border-radius:var(--radius);white-space:nowrap}
 .import-bar,.finder,.backup-menu{background:var(--bg-panel);border:1px solid var(--border-subtle);border-radius:var(--radius)}
 .shelf .import-bar{padding:9px 10px 9px 18px;color:var(--text-secondary);gap:8px;flex-wrap:wrap;margin-top:32px}
@@ -34,7 +35,7 @@
 .import-bar select option{background:var(--bg-panel)}
 .shelf input::placeholder{color:var(--text-muted)}
 .shelf .library-tools{margin-top:32px;padding-bottom:15px;border-bottom:1px solid var(--border-subtle)}
-.library-tools h2{font-size:19px;font-weight:600}
+.library-tools h2{display:flex;align-items:center;gap:8px;font-size:19px;font-weight:700;white-space:nowrap}
 .library-tools select{color:var(--text-secondary);font-size:var(--small);padding:6px}
 .finder{margin-left:auto;padding:8px 12px;color:var(--text-muted);font-size:13px}
 .finder:focus-within{border-color:var(--accent)}
@@ -43,10 +44,9 @@
 .shelf .import-bar:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .shelf .import-bar button.primary{background:var(--accent);color:var(--on-accent)}
 .shelf .import-bar button.primary:enabled:hover{background:var(--accent);color:var(--on-accent);filter:brightness(1.08)}
-.cover{flex:none}
 .shelf button.unit{flex:1;min-width:0;justify-content:start;text-align:left;gap:18px;padding:8px 10px;color:var(--text-primary)}
-.unit strong{font-weight:550;font-size:16px}
-.cover{width:112px;height:64px;background:var(--accent-soft);color:var(--accent);position:relative;display:grid;place-items:center;overflow:hidden;border-radius:6px}
+.unit strong{font-weight:700;font-size:16px}
+.cover{flex:none;border-radius:var(--radius);width:112px;height:64px;background:var(--accent-soft);color:var(--accent);position:relative;display:grid;place-items:center;overflow:hidden}
 .cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .subline,.blank,.shelf .sample{color:var(--text-muted);font-size:13px}
 .unit progress{display:block;width:140px;height:3px;margin-top:7px;appearance:none}
@@ -55,10 +55,12 @@
 .shelf .remove:hover{color:var(--danger)!important}
 .blank{padding:32px 0;text-align:center}
 .shelf .sample{margin-top:18px}
-@media(max-width:760px){
+@media(max-width:860px){
  .actions span{display:none}
+}
+@media(max-width:760px){
  .shelf .library-tools{margin-top:25px;gap:4px;flex-wrap:wrap}
- .library-tools h2{font-size:16px}
+ .library-tools h2{font-size:16px;gap:5px}
  .shelf .finder{flex:1;min-width:0;max-width:45%}
  .shelf .finder input,.shelf .finder input:focus{min-width:0;width:100%}
  .shelf button.unit{padding:4px;gap:10px}
@@ -66,12 +68,10 @@
  .subline{font-size:12px}
 }
 
-.shelf .switcher button{font-size:var(--small);min-width:80px}
-.shelf .switcher [aria-pressed=true]{background:var(--bg-panel);box-shadow:var(--lift)}
 .import-bar label svg{width:18px;color:var(--accent);flex:none}
 .import-bar input:focus{outline:none}
 .import-bar button[aria-expanded=true],.shelf .needs-retry{color:var(--accent)}
-.shelf .import-bar .primary{padding:0 16px;min-height:40px;font-weight:600}
+.shelf .import-bar .primary{padding:0 16px;min-height:40px;font-weight:700}
 #import-options:not([hidden]){display:flex;flex-basis:100%;gap:20px;padding:8px 0}
 #import-options :is(input,select){border-bottom:var(--line)}
 #import-options :is(input,select):focus{border-color:var(--accent)}
@@ -86,7 +86,7 @@
 @media(max-width:760px){
  .shelf .topbar{padding-block:10px;flex-wrap:wrap;gap:8px}
  .shelf .switcher{order:3;width:100%}
- .shelf .switcher button{flex:1;min-width:0}
+ .shelf .switcher button{min-width:0}
  .shelf .actions button{min-width:34px;padding-inline:6px}
  .shelf .import-bar{padding:8px;gap:3px;margin-top:18px}
  .shelf .import-bar .primary{padding-inline:9px;font-size:var(--small)}
@@ -95,4 +95,26 @@
  .shelf .unit strong{font-size:15px}
  .import-bar .primary svg{display:none}
  #import-options:not([hidden]){flex-direction:column;gap:8px}
+}
+
+@media(max-width:370px){
+ .shelf .library-tools{gap:3px}
+ .library-tools select{padding-inline:0}
+ .shelf .finder{gap:4px;padding-inline:6px}
+ .shelf .import-bar label{gap:4px}
+ .shelf .import-bar input::placeholder{font-size:13px}
+}
+.unit progress{border-radius:8px;overflow:hidden}
+.unit progress::-webkit-progress-value{border-radius:8px}
+.shelf .unit:hover .play-unit,.shelf .unit:focus-visible .play-unit{color:var(--accent)}
+.shelf .unit:is(:hover,:focus-visible) .play-unit svg{fill:currentColor}
+.shelf .theme-switch{border-radius:50%;color:var(--accent);background:var(--accent-soft)}
+.dark .shelf .theme-switch{color:#ffd58c;background:#ffd58c12}
+@media (prefers-reduced-motion:no-preference){
+ .theme-switch svg{animation:daybreak .42s var(--ease)}
+ @keyframes daybreak{from{opacity:0;transform:rotate(-85deg) scale(.5)}}
+ .cover img,.play-unit svg,.rail svg,.actions svg{transition:transform .32s var(--ease)}
+ .unit:is(:hover,:focus-visible) .cover img{transform:scale(1.055)}
+ .unit:is(:hover,:focus-visible) .play-unit svg{transform:translateX(2px)}
+ .rail button:hover svg,.actions .mobile-action:hover svg{transform:rotate(-10deg)}
 }

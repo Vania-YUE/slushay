@@ -11,7 +11,7 @@ export default defineConfig({
     enforce: 'post',
     generateBundle(_, bundle) {
       const worker = readFileSync('sw.js', 'utf8');
-      const assets = Object.keys(bundle).filter(name => /\.(js|css)$/.test(name));
+      const assets = Object.keys(bundle).filter(name => /\.(js|css|woff2)$/.test(name));
       const icons = ['manifest.webmanifest', 'apple-touch-icon.png', 'slushay-192.png',
         'slushay-512.png', 'slushay-maskable.png'];
       const files = ['/', ...assets.concat(icons).map(name => '/' + name)];

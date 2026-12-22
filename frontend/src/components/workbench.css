@@ -163,12 +163,11 @@
 .study-copy > div {line-height:var(--reading-leading);cursor:text}
 .study-copy .ru-text {color:var(--text-primary);font-weight:475;letter-spacing:.005em;padding-top:2px;overflow:visible}
 .study-copy .ru-text[lang="en"] {
-  font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif;
+  font-family:var(--font-reading);
   font-weight:460;
   line-height:clamp(1.58, var(--reading-leading, 1.62), 2.25);
   letter-spacing:-0.005em;
   word-spacing:0.04em;
-  font-feature-settings:"cv02","cv03","cv04","cv11";
 }
 .study .study-cue[aria-current] .ru-text[lang="en"] {font-weight:530}
 .study-cue:has(.ru-text[lang="en"]) .study-zh {margin-top:8px;line-height:1.68}

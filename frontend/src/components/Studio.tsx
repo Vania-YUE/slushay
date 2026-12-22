@@ -89,11 +89,12 @@ export function Tooltips(){
   return null;
 }
 
-export function StudioTabs({index, label, children}:{
+export function StudioTabs({index, label, children, as: Tag='div', className=''}:{
+  as?:'div'|'nav'; className?:string;
   index:number; label:string; children:React.ReactNode;
 }) {
-  return <div className="studio-tabs" role="group" aria-label={label}
+  return <Tag className={('studio-tabs '+className).trim()} role={Tag==='nav'?undefined:'group'} aria-label={label}
     style={{'--selected':index,'--count':React.Children.count(children)} as React.CSSProperties}>
     {children}
-  </div>
+  </Tag>
 }

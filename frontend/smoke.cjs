@@ -21,7 +21,7 @@ const assert = require('node:assert/strict');
     const cues = p.getByRole('group', {name: /^字幕 \d/});
     const word = p.getByRole('region', {name: '词汇解析'});
     const mode = p.getByRole('combobox', {name: '字幕显示模式'});
-    const widths = [[1920,1080], [1440,900], [1366,768], [1024,768], [768,1024], [390,844]];
+    const widths = [[1920,1080], [1440,900], [1366,768], [1024,768], [768,1024], [639,672], [390,844]];
     async function audit(stage, controls = []) {
       for (const [width,height] of widths) {
         await p.setViewportSize({width,height});
@@ -41,8 +41,40 @@ const assert = require('node:assert/strict');
       console.log(stage, 'OK');
     }
 
+    const desktop = await browser.newPage({serviceWorkers:'block', viewport:{width:639,height:672}});
+    await desktop.route('https://**/*', r => r.abort());
+    await desktop.goto(url);
+    const logo = page => page.getByRole('heading', {name:'Слушай', exact:true});
+    const moving = el => el.getAnimations({subtree:true}).some(a => a.playState === 'running');
+    const brand = logo(desktop);
+    await brand.waitFor();
+    assert(await desktop.evaluate(async () => {
+      const faces = await Promise.all([
+        document.fonts.load('900 24px Nunito', 'Слу́шай Español'),
+        document.fonts.load('400 14px "Slushay UI"', '语言'),
+        document.fonts.load('700 16px "Slushay UI"', '视频资料库'),
+      ]);
+      return faces.every(group => group.length && group.every(f => f.status === 'loaded'));
+    }));
+    const resting = await brand.boundingBox();
+    assert.equal(await brand.evaluate(moving), false);
+    await brand.hover();
+    assert.equal(await brand.evaluate(moving), true);
+    assert.deepEqual(await brand.boundingBox(), resting);
+    await desktop.getByLabel('搜索视频').hover();
+    assert.equal(await brand.evaluate(moving), false);
+    await desktop.emulateMedia({reducedMotion:'reduce'});
+    await brand.hover();
+    assert.equal(await brand.evaluate(moving), false);
+    await desktop.close();
+
     await p.goto(url);
     await sample.waitFor();
+    await logo(p).tap();
+    assert.equal(await logo(p).evaluate(moving), true);
+    await logo(p).evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
+    assert.equal(await logo(p).evaluate(moving), false);
+    console.log('Brand fonts, hover, tap and reduced motion OK');
     await audit('library', [button('开始精听'), sample]);
     await press('切换深浅色主题');
     await press('标题与语言');
