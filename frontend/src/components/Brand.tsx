@@ -65,9 +65,10 @@ export interface BrandProps {
   as?: 'h1' | 'span';
   anchorId?: string;
   dockHidden?: boolean;
+  dockLanded?: boolean;
 }
 
-export function Brand({ compact = false, as = 'h1', anchorId, dockHidden = false }: BrandProps = {}) {
+export function Brand({ compact = false, as = 'h1', anchorId, dockHidden = false, dockLanded = false }: BrandProps = {}) {
   const [writing, setWriting] = useState(false);
   const start = () => {
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setWriting(true);
@@ -90,6 +91,7 @@ export function Brand({ compact = false, as = 'h1', anchorId, dockHidden = false
       data-writing={writing}
       data-slushay-brand-anchor={anchorId}
       data-dock-hidden={dockHidden || undefined}
+      data-dock-landed={dockLanded || undefined}
       onPointerEnter={event => { if (event.pointerType !== 'touch') start(); }}
       onPointerUp={event => { if (event.pointerType === 'touch') start(); }}>
       <Signature onFinish={() => setWriting(false)}/>

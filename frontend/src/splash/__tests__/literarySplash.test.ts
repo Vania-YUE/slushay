@@ -52,13 +52,11 @@ describe('16-bit Russian literary splash themes', () => {
     }
   });
 
-  it('keeps total splash timing strictly within 2.2s - 2.6s with ~0.25s pause and 0.55s-0.70s FLIP dock', () => {
-    expect(SPLASH_TOTAL_MS).toBeGreaterThanOrEqual(2200);
-    expect(SPLASH_TOTAL_MS).toBeLessThanOrEqual(2600);
-    expect(SPLASH_PAUSE_MS).toBeGreaterThanOrEqual(220);
-    expect(SPLASH_PAUSE_MS).toBeLessThanOrEqual(280);
-    expect(SPLASH_DOCK_MS).toBeGreaterThanOrEqual(550);
-    expect(SPLASH_DOCK_MS).toBeLessThanOrEqual(700);
+  it('uses an unhurried splash cadence with full writing, appreciation pause, and expressive FLIP dock', () => {
+    expect(SPLASH_WRITE_MS).toBe(2800);
+    expect(SPLASH_PAUSE_MS).toBeGreaterThanOrEqual(800);
+    expect(SPLASH_DOCK_MS).toBeGreaterThanOrEqual(850);
+    expect(SPLASH_TOTAL_MS).toBeGreaterThanOrEqual(4200);
     expect(SPLASH_WRITE_MS + SPLASH_PAUSE_MS + SPLASH_DOCK_MS).toBe(SPLASH_TOTAL_MS);
   });
 });

@@ -60,6 +60,20 @@ export function App({ user }: { user: Account }) {
   const [splashSound, setSplashSound] = useState<boolean>(isSplashSoundEnabled);
   const [activeSplash, setActiveSplash] = useState<{ key: number; theme: LiteraryTheme } | null>(null);
   const [splashBrandHidden, setSplashBrandHidden] = useState(false);
+  const [splashBrandLanded, setSplashBrandLanded] = useState(false);
+  const settleTimerRef = React.useRef<number | null>(null);
+
+  const revealWorkbenchBrand = useCallback((withSettlePulse = false) => {
+    setSplashBrandHidden(false);
+    if (withSettlePulse) {
+      setSplashBrandLanded(true);
+      if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = window.setTimeout(() => {
+        setSplashBrandLanded(false);
+        settleTimerRef.current = null;
+      }, 450);
+    }
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -145,11 +159,13 @@ export function App({ user }: { user: Account }) {
     if (shouldPlayVideoSplash(splashEnabled)) {
       primeSplashAudio(splashSound);
       const nextTheme = selectNextSplashTheme();
+      setSplashBrandLanded(false);
       setSplashBrandHidden(true);
       setActiveSplash({ key: Date.now(), theme: nextTheme });
     } else {
       setActiveSplash(null);
       setSplashBrandHidden(false);
+      setSplashBrandLanded(false);
     }
     if (routeVideo() !== id) history.pushState(null, '', '#study/' + id);
     setNavigation(n => n + 1);
@@ -189,6 +205,7 @@ export function App({ user }: { user: Account }) {
           dark={dark}
           pauseOnLookup={pauseOnLookup}
           splashDocking={splashBrandHidden}
+          splashLanded={splashBrandLanded}
           onSyncLanguage={setActiveLanguage}
           onToggleDark={() => setDark((v) => !v)}
           onBack={() => {
@@ -196,6 +213,7 @@ export function App({ user }: { user: Account }) {
             history.replaceState(null,'',location.pathname);
             setActiveSplash(null);
             setSplashBrandHidden(false);
+            setSplashBrandLanded(false);
             setActiveVideoId(null);
             refreshVideos();
           }}
@@ -210,7 +228,7 @@ export function App({ user }: { user: Account }) {
           theme={activeSplash.theme}
           soundEnabled={splashSound}
           dark={dark}
-          onRevealTargetBrand={() => setSplashBrandHidden(false)}
+          onRevealTargetBrand={revealWorkbenchBrand}
           onFinish={() => {
             setSplashBrandHidden(false);
             setActiveSplash(null);

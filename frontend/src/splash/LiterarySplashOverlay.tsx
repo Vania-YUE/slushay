@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { SIGNATURE_VIEWBOX } from '../components/Brand';
 import './literarySplash.css';
 import type { LiteraryTheme } from './literaryThemes';
 import { playPenTick, playSignatureCompleteChord, stopSplashAudio } from './pixelAudio';
 import { PixelSceneCanvas } from './PixelSceneCanvas';
-import { SIGNATURE_VIEWBOX } from '../components/Brand';
 import {
   PIXEL_SIG_PAD_BOTTOM,
   PIXEL_SIG_PAD_LEFT,
@@ -12,30 +12,26 @@ import {
   PixelSignatureCanvas,
 } from './PixelSignatureCanvas';
 
-export const SPLASH_WRITE_MS = 1480;
-export const SPLASH_PAUSE_MS = 250;
-export const SPLASH_DOCK_MS = 640;
-export const SPLASH_TOTAL_MS = SPLASH_WRITE_MS + SPLASH_PAUSE_MS + SPLASH_DOCK_MS; // 2370ms (within 2.2s–2.6s)
+// Unhurried, atmospheric timing; user can close at any millisecond via click or Esc.
+export const SPLASH_WRITE_MS = 2800; // Matches original 1:1 natural Cyrillic dip-pen speed
+export const SPLASH_PAUSE_MS = 950;  // Calm appreciation beat after completion chime
+export const SPLASH_DOCK_MS = 1050;  // Silky curved FLIP flight back to top-left logo
+export const SPLASH_TOTAL_MS = SPLASH_WRITE_MS + SPLASH_PAUSE_MS + SPLASH_DOCK_MS; // 4800ms
 
 type SplashPhase = 'writing' | 'paused' | 'docking';
 
-interface DockTransform {
+interface LockedBox {
   left: number;
   top: number;
   width: number;
   height: number;
-  dx: number;
-  dy: number;
-  sx: number;
-  sy: number;
-  active: boolean;
 }
 
 export interface LiterarySplashOverlayProps {
   theme: LiteraryTheme;
   soundEnabled: boolean;
   dark: boolean;
-  onRevealTargetBrand: () => void;
+  onRevealTargetBrand: (withSettlePulse?: boolean) => void;
   onFinish: () => void;
 }
 
@@ -61,7 +57,7 @@ function measureTargetBrandRect(): DOMRect {
     }
   }
   // Safe fallback matching Workbench top-left compact Brand geometry
-  return new DOMRect(20, 12, 82, 30);
+  return new DOMRect(18, 6, 86, 36);
 }
 
 export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
@@ -72,10 +68,15 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
   onFinish,
 }) => {
   const [phase, setPhase] = useState<SplashPhase>('writing');
-  const [dock, setDock] = useState<DockTransform | null>(null);
+  const [lockedBox, setLockedBox] = useState<LockedBox | null>(null);
   const sigBoxRef = useRef<HTMLDivElement>(null);
+  const dockAnimRef = useRef<Animation | null>(null);
   const finishedRef = useRef(false);
   const timersRef = useRef<number[]>([]);
+  const onRevealRef = useRef(onRevealTargetBrand);
+  const onFinishRef = useRef(onFinish);
+  onRevealRef.current = onRevealTargetBrand;
+  onFinishRef.current = onFinish;
 
   const clearTimers = useCallback(() => {
     for (const id of timersRef.current) {
@@ -84,20 +85,26 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
     timersRef.current = [];
   }, []);
 
-  const finishNow = useCallback(() => {
+  const finishNow = useCallback((withSettlePulse = false) => {
     if (finishedRef.current) return;
     finishedRef.current = true;
     clearTimers();
+    try {
+      dockAnimRef.current?.cancel();
+    } catch {
+      // ignore
+    }
+    dockAnimRef.current = null;
     stopSplashAudio();
-    onRevealTargetBrand();
-    onFinish();
-  }, [clearTimers, onFinish, onRevealTargetBrand]);
+    onRevealRef.current(withSettlePulse);
+    onFinishRef.current();
+  }, [clearTimers]);
 
   const handleSkip = useCallback(() => {
-    finishNow();
+    finishNow(false);
   }, [finishNow]);
 
-  // Esc key immediately skips the splash
+  // Esc key immediately closes the splash at any phase (writing, pause, or mid-flight)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -110,14 +117,19 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [handleSkip]);
 
-  // Hard safety net so the splash can never stall even if RAF is throttled in a background tab
+  // Safety net so the splash can never stall even if RAF is throttled in a background tab
   useEffect(() => {
     const safetyId = window.setTimeout(() => {
-      finishNow();
-    }, SPLASH_TOTAL_MS + 900);
+      finishNow(false);
+    }, SPLASH_TOTAL_MS + 1400);
     return () => {
       window.clearTimeout(safetyId);
       clearTimers();
+      try {
+        dockAnimRef.current?.cancel();
+      } catch {
+        // ignore
+      }
       stopSplashAudio();
     };
   }, [clearTimers, finishNow]);
@@ -130,47 +142,97 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
 
     setPhase('docking');
 
-    if (fromRect && fromRect.width > 10 && fromRect.height > 10) {
+    if (sigEl && fromRect && fromRect.width > 10 && fromRect.height > 10) {
       const dx = toRect.left - fromRect.left;
       const dy = toRect.top - fromRect.top;
       const sx = toRect.width / fromRect.width;
       const sy = toRect.height / fromRect.height;
 
-      // Step 1: Lock at exact current viewport coordinates with zero visual jump
-      setDock({
+      // Lock to exact viewport coordinates before launching the curved FLIP flight
+      setLockedBox({
         left: fromRect.left,
         top: fromRect.top,
         width: fromRect.width,
         height: fromRect.height,
-        dx,
-        dy,
-        sx,
-        sy,
-        active: false,
       });
 
-      // Step 2: Trigger GPU-composited FLIP glide on next paint frame
+      // Curved arc control point: gently lifts and arcs left-upward so the eye clearly
+      // tracks Слушай gliding back to its top-left navbar home.
+      const arcX = dx * 0.42;
+      const arcY = Math.min(dy * 0.62, dy * 0.5 - 38);
+      const midSx = 1 + (sx - 1) * 0.48;
+      const midSy = 1 + (sy - 1) * 0.48;
+
       requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (finishedRef.current) return;
-          setDock((prev) => (prev ? { ...prev, active: true } : prev));
-        });
+        if (finishedRef.current || !sigBoxRef.current) return;
+        const el = sigBoxRef.current;
+
+        if (typeof el.animate === 'function') {
+          const lightFilterStart = 'none';
+          const darkFilterMid = 'brightness(1.75) saturate(0.55)';
+          const darkFilterEnd = 'brightness(2.5) saturate(0.25)';
+
+          const anim = el.animate(
+            [
+              {
+                transform: 'translate3d(0px, 0px, 0) scale(1, 1)',
+                opacity: 1,
+                filter: lightFilterStart,
+                offset: 0,
+              },
+              {
+                // Brief graceful anticipation lift before gliding
+                transform: 'translate3d(0px, -10px, 0) scale(1.045, 1.045)',
+                opacity: 1,
+                filter: lightFilterStart,
+                offset: 0.14,
+              },
+              {
+                // Smooth curved mid-flight arc toward top-left
+                transform: `translate3d(${arcX.toFixed(1)}px, ${arcY.toFixed(1)}px, 0) scale(${midSx.toFixed(4)}, ${midSy.toFixed(4)})`,
+                opacity: 1,
+                filter: dark ? darkFilterMid : lightFilterStart,
+                offset: 0.56,
+              },
+              {
+                // Arrive crisply at the exact target logo coordinates
+                transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
+                opacity: 1,
+                filter: dark ? darkFilterEnd : lightFilterStart,
+                offset: 0.86,
+              },
+              {
+                // Seamless crossfade into the real crisp SVG Brand underneath
+                transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
+                opacity: 0,
+                filter: dark ? darkFilterEnd : lightFilterStart,
+                offset: 1,
+              },
+            ],
+            {
+              duration: SPLASH_DOCK_MS,
+              easing: 'cubic-bezier(0.37, 0, 0.22, 1)',
+              fill: 'forwards',
+            },
+          );
+          dockAnimRef.current = anim;
+        }
       });
     }
 
-    // Reveal the real top-left Brand slightly before FLIP finishes for a zero-flash crossfade handoff
+    // Reveal the real top-left Brand right as the flying pixel Слушай arrives (~82%)
     const revealTimer = window.setTimeout(() => {
       if (!finishedRef.current) {
-        onRevealTargetBrand();
+        onRevealRef.current(true);
       }
-    }, Math.max(0, SPLASH_DOCK_MS - 150));
+    }, Math.round(SPLASH_DOCK_MS * 0.80));
 
     const doneTimer = window.setTimeout(() => {
-      finishNow();
-    }, SPLASH_DOCK_MS + 30);
+      finishNow(true);
+    }, SPLASH_DOCK_MS + 40);
 
     timersRef.current.push(revealTimer, doneTimer);
-  }, [finishNow, onRevealTargetBrand]);
+  }, [dark, finishNow]);
 
   const handleSignatureComplete = useCallback(() => {
     if (finishedRef.current) return;
@@ -192,18 +254,15 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
     [soundEnabled],
   );
 
-  const dockStyle: React.CSSProperties | undefined = dock
+  const dockStyle: React.CSSProperties | undefined = lockedBox
     ? {
         position: 'fixed',
-        left: `${dock.left}px`,
-        top: `${dock.top}px`,
-        width: `${dock.width}px`,
-        height: `${dock.height}px`,
+        left: `${lockedBox.left}px`,
+        top: `${lockedBox.top}px`,
+        width: `${lockedBox.width}px`,
+        height: `${lockedBox.height}px`,
         margin: 0,
         transformOrigin: 'top left',
-        transform: dock.active
-          ? `translate3d(${dock.dx}px, ${dock.dy}px, 0) scale(${dock.sx}, ${dock.sy})`
-          : 'translate3d(0, 0, 0) scale(1, 1)',
       }
     : undefined;
 
@@ -214,7 +273,7 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
       data-theme={theme.id}
       data-dark-target={dark ? 'true' : 'false'}
       role="presentation"
-      aria-label={`正在进入课程，${theme.authorZh}像素开屏，点击或按 Esc 跳过`}
+      aria-label={`正在进入课程，${theme.authorZh}像素开屏，点击任意处或按 Esc 随时关闭`}
       onClick={handleSkip}
     >
       <div className="literary-splash-backdrop" aria-hidden="true" />
@@ -223,7 +282,7 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
         <div
           ref={sigBoxRef}
           className="literary-splash-signature-wrap"
-          data-docking={dock?.active ? 'active' : dock ? 'locked' : 'center'}
+          data-phase={phase}
           style={dockStyle}
         >
           <PixelSignatureCanvas
@@ -249,12 +308,13 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
       <button
         type="button"
         className="literary-splash-skip"
+        aria-label="关闭开屏动画"
         onClick={(e) => {
           e.stopPropagation();
           handleSkip();
         }}
       >
-        跳过 · Esc
+        点击任意处或按 Esc 关闭
       </button>
     </div>
   );

@@ -72,6 +72,7 @@ interface WorkbenchViewProps {
   dark: boolean;
   pauseOnLookup: boolean;
   splashDocking?: boolean;
+  splashLanded?: boolean;
   onSyncLanguage: (lang: LearningLanguage) => void;
   onToggleDark: () => void;
   onBack: () => void;
@@ -182,6 +183,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   dark,
   pauseOnLookup,
   splashDocking = false,
+  splashLanded = false,
   onSyncLanguage,
   onToggleDark,
   onBack,
@@ -2274,7 +2276,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               onClick={onBack}
               className="study-brand-home shrink-0"
             >
-              <Brand compact as="span" anchorId="workbench" dockHidden={splashDocking} />
+              <Brand compact as="span" anchorId="workbench" dockHidden={splashDocking} dockLanded={splashLanded} />
             </button>
             <button
               aria-label="返回资料库" onClick={onBack}
@@ -2317,7 +2319,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             onClick={async () => { await flush(); onBack(); }}
             className="study-brand-home shrink-0"
           >
-            <Brand compact as="span" anchorId="workbench" dockHidden={splashDocking} />
+            <Brand compact as="span" anchorId="workbench" dockHidden={splashDocking} dockLanded={splashLanded} />
           </button>
           <button
             aria-label="返回资料库" onClick={async () => { await flush(); onBack(); }}

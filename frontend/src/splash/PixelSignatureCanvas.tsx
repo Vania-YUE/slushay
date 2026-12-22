@@ -404,7 +404,7 @@ export const PixelSignatureCanvas: React.FC<PixelSignatureCanvasProps> = ({
 
       // Subtle rhythmic 8-bit fountain pen ticks while pen is moving on paper
       if (activeStrokeIndex >= 0 && !completed) {
-        const tickSlot = Math.floor(elapsed / 135);
+        const tickSlot = Math.floor(elapsed / 185);
         if (tickSlot > lastTickSlot) {
           lastTickSlot = tickSlot;
           onPenTickRef.current?.(tickSlot);

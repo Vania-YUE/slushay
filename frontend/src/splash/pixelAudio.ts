@@ -104,10 +104,10 @@ export function playSignatureCompleteChord(enabled: boolean): void {
   const now = ctx.currentTime;
   // Warm emerald major-9th arpeggio: E5 -> G#5 -> B5 -> E6
   const notes = [
-    { freq: 659.25, offset: 0.0, dur: 0.36, peak: 0.032, type: 'triangle' as OscillatorType },
-    { freq: 830.61, offset: 0.045, dur: 0.36, peak: 0.028, type: 'triangle' as OscillatorType },
-    { freq: 987.77, offset: 0.09, dur: 0.38, peak: 0.026, type: 'triangle' as OscillatorType },
-    { freq: 1318.51, offset: 0.135, dur: 0.42, peak: 0.018, type: 'square' as OscillatorType },
+    { freq: 659.25, offset: 0.0, dur: 0.52, peak: 0.032, type: 'triangle' as OscillatorType },
+    { freq: 830.61, offset: 0.06, dur: 0.54, peak: 0.028, type: 'triangle' as OscillatorType },
+    { freq: 987.77, offset: 0.12, dur: 0.56, peak: 0.026, type: 'triangle' as OscillatorType },
+    { freq: 1318.51, offset: 0.18, dur: 0.62, peak: 0.018, type: 'square' as OscillatorType },
   ];
 
   for (const n of notes) {
