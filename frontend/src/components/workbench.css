@@ -425,3 +425,93 @@
  .study-tools:not(:has(.study-menu)) :is(.caption-actions,button[aria-label="只看笔记"]:not([aria-pressed=true])) {display:none}
  .study-tools:has(.study-menu) .study-menu {order:0}
 }
+
+/* ===== Workbench v2 ===== */
+.study{overflow-x:clip;--study-media-w:clamp(360px,var(--left,42%),min(46vw,760px))}
+@media (min-width:851px){
+  .study .study-media{width:var(--study-media-w)!important;min-width:0}
+  .study > header{min-height:48px}
+}
+@media (max-width:1279px){
+  .study > header > div:last-child > button:not(.mode){font-size:0;gap:0;padding:6px 7px}
+}
+@media (min-width:851px) and (max-height:820px){
+  .study .study-media .study-screen{max-height:34dvh;margin-top:10px}
+}
+@media (min-width:851px) and (min-height:681px){
+  .study .study-inspector.is-open{padding:10px var(--study-gap) var(--study-gap);overscroll-behavior:contain}
+  .study .study-inspector.is-open .study-word-head{top:-10px}
+}
+
+/* 右栏顶部降噪：位置条压成细线，排到工具栏下面 */
+.study .study-tools{order:1;border-bottom:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:8px var(--study-gap);gap:6px}
+.study .study-tools:has(.study-menu){flex-wrap:wrap;overflow:visible}
+.study .study-tools > *{flex-shrink:0}
+.study .study-tools > div:first-child{flex:0 1 200px;min-width:120px}
+.study .reading-position{order:2;height:18px;padding:0 var(--study-gap);gap:8px;border-bottom:var(--line)}
+.study .reading-position > span:first-child,.study .reading-position .reader-lang-badge{display:none}
+.study .reading-position > span:last-child{font-size:11px;color:var(--text-muted)}
+.study .reader > :not(.reading-position):not(.study-tools){order:3}
+@container (max-width:999px){.study-tools > button[title="中文翻译"],.study-tools > button[title="英文翻译"]{display:none}}
+@container (max-width:760px){.study-tools > button.study-options{font-size:0;gap:0;min-width:34px;justify-content:center}}
+.study .study-fixture[data-idle=true]{background:transparent;color:var(--text-muted);font-size:11px;padding-block:3px;border-bottom:var(--line)}
+
+/* 字幕流：字重固定，只用颜色区分当前句 */
+.study .study-transcript{padding:8px var(--study-gap) 30vh}
+.study .study-cue{padding:12px 16px 14px;margin-block:2px}
+.study .study-cue > div:first-child{margin-bottom:2px;min-height:24px}
+.study .study-cue .study-copy{margin-top:4px}
+.study-copy > div{line-height:max(1.6,var(--reading-leading,1.62))}
+.study .study-copy .ru-text,
+.study[data-focus] .study-copy .ru-text,
+.study .study-cue[aria-current] .ru-text,
+.study .study-cue[aria-current] .ru-text[lang="en"]{font-weight:480}
+.study .study-cue:not([aria-current]) .study-copy .ru-text{color:color-mix(in srgb,var(--text-primary) 80%,var(--bg-page))}
+.study .study-cue[aria-current] .word-token.is-speaking{text-decoration:none}
+.study .study-copy .study-zh{margin-top:6px;line-height:1.6}
+.study .study-copy .study-en{margin-top:2px;line-height:1.5}
+@media (hover:hover){
+  .study .study-cue:not([aria-current]):not(:hover):not(:focus-within)>div:first-child>div:nth-child(2){opacity:1}
+  .study .study-cue:not([aria-current]):not(:hover):not(:focus-within)>div:first-child>div:nth-child(2) button:not([aria-pressed=true]){opacity:0}
+}
+@container (min-width:820px){
+  .study .study-cue{display:grid;grid-template-columns:94px minmax(0,1fr) auto;column-gap:14px;align-items:start;padding-left:10px}
+  .study .study-cue > div:first-child{display:contents}
+  .study .study-cue > div:first-child > div:first-child{grid-column:1;grid-row:1;flex-direction:column;align-items:flex-start;gap:4px;padding-top:.45em}
+  .study .study-cue > div:first-child > div:first-child > button{white-space:nowrap}
+  .study .study-cue > div:first-child > div:nth-child(2){grid-column:3;grid-row:1;padding-top:.3em}
+  .study .study-cue > :not(:first-child){grid-column:2}
+  .study .study-cue .study-copy{margin-top:0}
+}
+
+/* 触屏 */
+@media (hover:none){.study-hover{display:none!important}}
+@media (pointer:coarse){
+  .study .study-cue>div:first-child>div:nth-child(2) button{min-width:36px;min-height:36px;display:inline-grid;place-items:center}
+  .study .study-tools :is(button,select),.study .study-transport button{min-height:40px}
+  .word-drill-bar button{min-height:34px}
+}
+
+/* 移动端 */
+@media (max-width:850px){
+  .study .study-screen{min-height:96px;max-height:min(29dvh,56.25vw);transition:max-height var(--motion)}
+  .study .study-tools{padding:6px 10px;max-height:none}
+  .study .study-tools > div:first-child{flex:0 0 40px;min-width:40px;transition:flex-basis var(--motion)}
+  .study .study-tools > div:first-child:focus-within{flex-basis:min(100%,260px)}
+  .study .study-tools > div:first-child input::placeholder{color:transparent}
+  .study .study-tools > div:first-child:focus-within input::placeholder{color:var(--text-muted)}
+  .study .study-cue{padding:10px 12px 12px}
+  .word-drill-bar{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .word-drill-bar > *{flex-shrink:0}
+  .study .study-inspector.is-open{left:0;right:0;bottom:0;width:100%;max-height:min(46dvh,420px);
+    border-radius:var(--sheet) var(--sheet) 0 0;border-width:1px 0 0;
+    padding:14px 14px calc(12px + env(safe-area-inset-bottom));box-shadow:0 -12px 40px #0006}
+  .study .study-inspector.is-open::before{content:"";display:block;width:36px;height:4px;border-radius:2px;background:var(--border-subtle);margin:-6px auto 8px}
+  .study .study-inspector.is-open .study-word-head{top:-14px}
+  .study:has(.study-inspector.is-open) .study-screen{max-height:16dvh}
+  .study:has(.study-inspector.is-open) .study-transport:not(:has(.study-options[aria-expanded=true])) > div:last-child{display:none}
+  .study:has(.study-inspector.is-open) .study-fixture[data-idle=true]{display:none}
+  .study:has(.study-inspector.is-open) .study-transcript{padding-bottom:50dvh;scroll-padding-bottom:48dvh}
+  .study:has(.study-inspector.is-open) .study-return{bottom:calc(min(46dvh,420px) + 12px)}
+  .study .study-fixture[data-idle=true] > span{display:none}
+}

@@ -329,6 +329,16 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
           </>
         )}
       </div>
+      {mode === 'word' && analysis?.db_lemma && (
+        <div className="study-word-actions" role="group" aria-label="掌握程度">
+          {STATUS_LABELS.map(st => (
+            <button key={st.value} type="button" aria-pressed={currentStatus === st.value}
+              disabled={writing} onClick={() => run(() => onUpdateMastery(st.value), '未能更新掌握程度，请重试。', true)}>
+              {st.label}
+            </button>
+          ))}
+        </div>
+      )}
       {error && <p role="alert" className="study-alert">{error}</p>}
       {savedNotice && <div role="status" className="sr-only">{savedNotice}</div>}
       {tags.length > 0 && <div className="study-tags">
@@ -500,17 +510,6 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
           )}
         </div>
         </details>
-      )}
-
-      {mode === 'word' && analysis?.db_lemma && (
-        <div className="study-word-actions" role="group" aria-label="掌握程度">
-          {STATUS_LABELS.map(st => (
-            <button key={st.value} type="button" aria-pressed={currentStatus === st.value}
-              disabled={writing} onClick={() => run(() => onUpdateMastery(st.value), '未能更新掌握程度，请重试。', true)}>
-              {st.label}
-            </button>
-          ))}
-        </div>
       )}
 
       {analysis && analysis.candidates.length > 1 && (

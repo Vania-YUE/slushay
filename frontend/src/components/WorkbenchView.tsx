@@ -2344,10 +2344,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         <section
           className="study-media h-full flex flex-col border-r"
           style={{
-            width: `${leftPct}%`,
+            '--left': `${leftPct}%`,
             backgroundColor: 'var(--bg-panel)',
             borderColor: 'var(--border-subtle)',
-          }}
+          } as React.CSSProperties}
         >
           {/* YouTube Player Area */}
           <div className="study-screen relative w-full aspect-video bg-black shrink-0">
@@ -2921,7 +2921,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </div>
 
             <select aria-label="字幕行距" value={lineHeight} onChange={e => setLineHeight(Number(e.target.value))}>
-              {[1.35,1.6,1.9,2.2].map(v => <option key={v} value={v}>行距 {v}</option>)}
+              {[1.6,1.8,2.0,2.2].map(v => <option key={v} value={v}>行距 {v}</option>)}
             </select>
 
             {/* Subtitle offset fine calibration (±0.1s) */}
@@ -3053,7 +3053,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
             return (
             <>
-              <div role="status" className="study-fixture flex items-center gap-2 justify-between relative">
+              <div role="status" data-idle={!working && !enhancing && !transitionWatching && !hasMissingTranslation} className="study-fixture flex items-center gap-2 justify-between relative">
                 <span className="truncate" title={statusTitle}>
                   {statusText}
                 </span>
@@ -3250,7 +3250,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 setUserScrolledAway(false);
                 setAutoFollow(true);
               }}
-              className="absolute bottom-5 right-6 px-3 py-1.5 rounded-full shadow-md text-xs text-white flex items-center gap-1.5 cursor-pointer"
+              className="study-return absolute bottom-5 right-6 px-3 py-1.5 rounded-full shadow-md text-xs text-white flex items-center gap-1.5 cursor-pointer"
               style={{ backgroundColor: 'var(--accent)' }}
             >
               <Target size={13} />

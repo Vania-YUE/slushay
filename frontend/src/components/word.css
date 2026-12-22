@@ -255,3 +255,24 @@
   }
 }
 @keyframes word-in { from { opacity: 0; transform: translateY(3px); } }
+
+/* ===== Word card v2 ===== */
+.study-word{container-type:inline-size;gap:10px}
+.study-word-head{position:sticky;top:0;z-index:1;align-items:flex-start}
+.study-word-title strong{font-size:clamp(20px,6cqi,26px);line-height:1.45;padding-top:.08em}
+.study-word-head .study-word-actions button{min-width:32px;padding-inline:7px}
+.study-word-actions .save-word{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
+.study-word-actions .save-word[data-saved=true]{background:var(--accent-soft);color:var(--accent);opacity:1}
+.study-word .study-zh{font-size:16px;line-height:1.5}
+.study-sense-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px}
+.study-word-actions[aria-label="掌握程度"]{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;border:var(--line);border-radius:8px;overflow:hidden}
+.study-word-actions[aria-label="掌握程度"] button{border:0;border-radius:0;min-height:34px}
+.study-word-actions[aria-label="掌握程度"] button + button{border-left:var(--line)}
+.study-paradigm-table{table-layout:fixed}
+.study-paradigm-table th:first-child,.study-paradigm-table td:first-child{width:4.2em}
+.study-paradigm-table td.ru-text,.study-paradigm-cell strong{line-height:1.5}
+@container (max-width:340px){.study-paradigm-grid{grid-template-columns:minmax(0,1fr)}}
+.study-word > blockquote{font-size:13px;color:var(--text-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;padding-top:.15em}
+@media (max-width:850px){.study-word > blockquote{display:none}}
+.study-hover{max-width:min(288px,calc(100vw - 16px));line-height:1.5}
+.study-hover .ru-text{font-size:15px;line-height:1.5;display:inline-block;padding-top:.1em}
