@@ -530,6 +530,25 @@ def _migrate(conn):
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
+FK_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_raw_cues_video_fk ON raw_cues(video_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sentences_video_fk ON sentences(video_id)",
+    "CREATE INDEX IF NOT EXISTS idx_tokens_sentence_fk ON token_occurrences(sentence_id)",
+    "CREATE INDEX IF NOT EXISTS idx_tokens_video_fk ON token_occurrences(video_id)",
+    "CREATE INDEX IF NOT EXISTS idx_phrases_video_fk ON phrases(video_id)",
+    "CREATE INDEX IF NOT EXISTS idx_phrases_sentence_fk ON phrases(context_sentence_id)",
+    "CREATE INDEX IF NOT EXISTS idx_corpus_video_fk ON corpus_items(video_id)",
+    "CREATE INDEX IF NOT EXISTS idx_corpus_sentence_fk ON corpus_items(sentence_id)",
+)
+
+
+def _ensure_fk_indexes(conn: sqlite3.Connection) -> None:
+    """Ensure leading-column foreign-key indexes exist so ON DELETE CASCADE / SET NULL
+    never degrades into O(sentences * tokens) full table scans when deleting a video."""
+    for sql in FK_INDEX_SQL:
+        conn.execute(sql)
+
+
 def init_db(db_path: Path | None = None) -> None:
     path = db_path or get_db_path()
     with get_conn(path, system=True) as conn:
@@ -537,6 +556,7 @@ def init_db(db_path: Path | None = None) -> None:
         if version > SCHEMA_VERSION:
             raise RuntimeError("Unsupported database version")
         if version == SCHEMA_VERSION:
+            _ensure_fk_indexes(conn)
             return
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
             folder = path.parent / "backups"
@@ -554,6 +574,7 @@ def init_db(db_path: Path | None = None) -> None:
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
             _migrate(conn)
+        _ensure_fk_indexes(conn)
 
 def export_backup(db_path: Path | None = None) -> dict[str, Any]:
     with get_conn(db_path) as conn:

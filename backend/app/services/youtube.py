@@ -1812,6 +1812,36 @@ def retrieve_asr_word_stream(
     return []
 
 
+def _probe_auto_lang_from_yta(
+    yt_id: str,
+    *,
+    proxy: str | None = None,
+    allow_in_pytest: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """Fast, locale-neutral spoken-language probe via Innertube track metadata.
+    Prevents watch-page `hl=en` defaults from selecting a translated English subtitle
+    on Russian/Spanish videos when `lang == 'auto'`."""
+    if os.environ.get("PYTEST_CURRENT_TEST") and not allow_in_pytest:
+        # Still run when a unit test explicitly monkeypatches YouTubeTranscriptApi.
+        if getattr(YouTubeTranscriptApi, "__module__", "").startswith("youtube_transcript_api"):
+            return "", {}
+    eff_proxy = get_effective_youtube_proxy() if proxy is None else (proxy or "").strip()
+    try:
+        with TimedSession(proxy=eff_proxy) as session:
+            tracks = list(YouTubeTranscriptApi(http_client=session).list(yt_id))
+            if session.actual_id and session.actual_id != yt_id:
+                return "", {}
+            detected = _detect_auto_lang_from_yta(tracks, title=session.title)
+            meta = {
+                "title": session.title or "",
+                "channel": session.channel or "",
+                "duration_ms": session.duration or 0,
+            }
+            return detected, meta
+    except Exception:
+        return "", {}
+
+
 def retrieve(yt: str, lang: str):
     """Unified multi-provider YouTube caption retriever:
     Public watch-page transcript (whole-second starts and inferred ends), then:
@@ -1829,9 +1859,28 @@ def retrieve(yt: str, lang: str):
 
     if is_cancelled(job_id):
         raise JobCancelled("cancelled")
+    eff_proxy = get_effective_youtube_proxy()
+    probed_meta: dict[str, Any] = {}
+    if lang == "auto":
+        if update_cb:
+            update_cb("FETCHING_METADATA", 8, "正在识别视频原语言轨道…")
+        probed_lang, probed_meta = _probe_auto_lang_from_yta(yt, proxy=eff_proxy)
+        if probed_lang in SUPPORTED_LANGS:
+            lang = probed_lang
+            lang_label = _lang_label(lang)
+            if tracer:
+                tracer.detected_language = probed_lang
+                tracer.record(
+                    "FETCHING_METADATA",
+                    provider="youtube-transcript-api",
+                    status="ok",
+                    language_code=probed_lang,
+                    detail=f"自动识别视频原语言为 {probed_lang}（按原语言界面读取字幕）",
+                )
+    if is_cancelled(job_id):
+        raise JobCancelled("cancelled")
     if update_cb:
         update_cb("FETCHING_METADATA", 10, f"正在读取 YouTube 公开的{lang_label}文字记录…")
-    eff_proxy = get_effective_youtube_proxy()
     try:
         def _call_read_panel(target_lang: str):
             if eff_proxy:
@@ -1861,6 +1910,9 @@ def retrieve(yt: str, lang: str):
                 raise
         if is_cancelled(job_id):
             raise JobCancelled("cancelled")
+        title = title or str(probed_meta.get("title") or "")
+        channel = channel or str(probed_meta.get("channel") or "")
+        duration = duration or int(probed_meta.get("duration_ms") or 0)
         track, generated, _ = panel_track
         effective_lang = base(track) if lang == "auto" else lang
         if effective_lang not in SUPPORTED_LANGS:
@@ -2431,6 +2483,9 @@ def load_caption_cache(
     except sqlite3.OperationalError:
         return None
     if not row:
+        return None
+    # Self-heal legacy poisoned cache rows where an hl=en panel cached English captions for a Russian-titled video.
+    if lang == "auto" and row["language_code"] == "en" and is_russian_track(row["title"] or ""):
         return None
     raw_cues = _deserialize_cues(row["raw_cues_json"])
     if not raw_cues:

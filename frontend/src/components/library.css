@@ -53,6 +53,11 @@
 .unit progress::-webkit-progress-bar{background:var(--border-subtle)}
 .unit progress::-webkit-progress-value{background:var(--accent)}
 .shelf .remove:hover{color:var(--danger)!important}
+.shelf .remove-actions{display:flex;align-items:center;gap:6px;flex:none}
+.shelf .remove-confirm{background:var(--danger);color:#fff;font-size:var(--small);font-weight:600;padding:0 12px;min-height:32px;white-space:nowrap}
+.shelf .remove-confirm:hover:not(:disabled){background:var(--danger);color:#fff;filter:brightness(1.08)}
+.shelf .remove-cancel{background:var(--bg-subtle);color:var(--text-secondary);font-size:var(--small);padding:0 10px;min-height:32px;white-space:nowrap}
+.shelf .remove-actions button:disabled{opacity:.65;cursor:wait}
 .blank{padding:32px 0;text-align:center}
 .shelf .sample{margin-top:18px}
 @media(max-width:860px){

@@ -469,6 +469,11 @@ def update_video(video_id: int, payload: VideoUpdate):
 @router.delete("/{video_id}")
 def delete_video(video_id: int):
     with get_conn() as conn:
+        row = conn.execute("SELECT id, caption_job FROM videos WHERE id = ?", (video_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="视频学习单元不存在")
+        if row["caption_job"]:
+            cancel_job(conn, video_id, row["caption_job"])
         cur = conn.execute("DELETE FROM main.videos WHERE user_id=current_user_id() AND id = ?", (video_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")

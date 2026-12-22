@@ -74,6 +74,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [newVideoLang, setNewVideoLang] = useState<LearningLanguage | 'auto'>('auto');
   const [busy, setBusy] = useState(false);
   const [batchAligning, setBatchAligning] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const restoreInputRef = useRef<HTMLInputElement>(null);
@@ -150,11 +152,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
-  const handleDelete = async (e: React.MouseEvent, id: number) => {
+  const handleRequestDelete = (e: React.MouseEvent, id: number) => {
     e.stopPropagation();
-    if (!window.confirm('确定删除该视频学习单元及其字幕吗？')) return;
-    await api.deleteVideo(id);
-    await onRefresh();
+    if (deletingId !== null) return;
+    setError('');
+    setConfirmDeleteId((prev) => (prev === id ? null : id));
+  };
+
+  const handleConfirmDelete = async (e: React.MouseEvent, id: number) => {
+    e.stopPropagation();
+    if (deletingId !== null) return;
+    setDeletingId(id);
+    setError('');
+    try {
+      await api.deleteVideo(id);
+      setConfirmDeleteId(null);
+      await onRefresh();
+      setNotice('已删除学习单元');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除失败，请稍后重试');
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   const handleExport = async () => {
@@ -200,7 +219,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const message = (reason:unknown) => setError(reason instanceof Error ? reason.message : '请求失败，请检查本地服务');
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if(e.key === 'Escape') setMenu(false);
+      if(e.key === 'Escape') {
+        setMenu(false);
+        setConfirmDeleteId(null);
+      }
       if((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k' && !document.querySelector('[aria-modal="true"]')) {
         e.preventDefault();
         searchInput.current?.focus();
@@ -332,7 +354,41 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </span>
           <span className="play-unit"><Play size={17}/>{v===recent && <span className="max-sm:sr-only">继续学习</span>}</span>
         </button>
-        <button className="remove" aria-label={`删除学习单元 ${displayTitle(v)}`} data-tip="删除学习单元" onClick={e=>handleDelete(e,v.id).catch(message)}><Trash2 size={16}/></button>
+        {confirmDeleteId === v.id ? (
+          <div className="remove-actions" role="group" aria-label={`确认删除 ${displayTitle(v)}`}>
+            <button
+              type="button"
+              className="remove-confirm"
+              aria-busy={deletingId === v.id}
+              disabled={deletingId !== null}
+              onClick={e => void handleConfirmDelete(e, v.id)}
+            >
+              {deletingId === v.id ? '删除中…' : '确认删除'}
+            </button>
+            <button
+              type="button"
+              className="remove-cancel"
+              disabled={deletingId !== null}
+              onClick={e => {
+                e.stopPropagation();
+                setConfirmDeleteId(null);
+              }}
+            >
+              取消
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="remove"
+            aria-label={`删除学习单元 ${displayTitle(v)}`}
+            data-tip="删除学习单元"
+            disabled={deletingId !== null}
+            onClick={e => handleRequestDelete(e, v.id)}
+          >
+            <Trash2 size={16}/>
+          </button>
+        )}
       </article>)}
       {!filtered.length && search && <p className="blank" role="status">没有匹配的视频</p>}
       {!sampleInList && !search && <button className="sample" disabled={busy} onClick={handleSeedSample}>

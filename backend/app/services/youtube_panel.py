@@ -481,6 +481,65 @@ def _detect_auto_lang(metadata: list, title: str = "", sample_text: str = "") ->
     raise PanelInvalid("未能自动识别视频原语言（仅支持英语/俄语/西语）")
 
 
+def _resolve_panel_auto_lang(
+    raw_tracks: list,
+    current_lang: str,
+    title: str = "",
+    sample_text: str = "",
+) -> str:
+    """Resolve effective language in auto mode without letting an hl=en default panel
+    override an unambiguous non-English spoken language from track metadata."""
+    supported = ("en", "ru", "es")
+    asr_codes: list[str] = []
+    for t in raw_tracks:
+        if t[1] and not t[2]:
+            code = t[0].lower().replace("_", "-").split("-")[0]
+            if code in supported and code not in asr_codes:
+                asr_codes.append(code)
+    # Single ASR track is YouTube's ground-truth spoken language (never override with an hl=en translated manual track).
+    if len(asr_codes) == 1:
+        return asr_codes[0]
+
+    guessed_sample = _guess_text_language(sample_text) if sample_text else ""
+    guessed_title = _guess_text_language(title) if title else ""
+
+    if len(asr_codes) > 1:
+        # Multi-ASR (auto-dubbed): prefer non-English Cyrillic/Spanish title when present,
+        # otherwise accept sample_text only if it belongs to one of the ASR tracks.
+        if guessed_title in ("ru", "es") and guessed_title in asr_codes:
+            return guessed_title
+        if guessed_sample in asr_codes:
+            return guessed_sample
+        if guessed_title in asr_codes:
+            return guessed_title
+        return asr_codes[0]
+
+    if raw_tracks:
+        manual_codes: list[str] = []
+        for t in raw_tracks:
+            if not t[1] and not t[2]:
+                code = t[0].lower().replace("_", "-").split("-")[0]
+                if code in supported and code not in manual_codes:
+                    manual_codes.append(code)
+        if guessed_title in ("ru", "es") and guessed_title in manual_codes:
+            return guessed_title
+        if current_lang in manual_codes and guessed_title == current_lang:
+            return current_lang
+        if guessed_sample in manual_codes:
+            return guessed_sample
+        if current_lang in supported:
+            return current_lang
+        return _detect_auto_lang(raw_tracks, title=title, sample_text=sample_text)
+
+    if guessed_title in ("ru", "es") and guessed_sample == "en":
+        return guessed_title
+    if guessed_sample in supported:
+        return guessed_sample
+    if current_lang in supported:
+        return current_lang
+    return _detect_auto_lang(raw_tracks, title=title, sample_text=sample_text)
+
+
 def _unlabelled_track(metadata, lang):
     # Without a visible footer selector, native manual and ASR tracks may be indistinguishable.
     # Never invent provenance or accept translated tracks; block close-script siblings when unlabelled.
@@ -642,21 +701,26 @@ def _read_page(page, video_id: str, lang: str, cancelled):
                 return [ts, txt];
             })""")
 
-        # For lang='auto', inspect a sample of the opened panel text to resolve multi-ASR/auto-dubbed ambiguity
+        # For lang='auto', disambiguate multi-ASR/auto-dubbed or empty-metadata pages
+        # without letting an hl=en default translated subtitle override a known spoken language.
         if lang == "auto":
             sample_rows = _extract_rows()[:30]
             sample_text = " ".join(r[1] for r in sample_rows if r and len(r) > 1 and r[1])
-            guessed = _guess_text_language(sample_text)
-            if guessed in ("ru", "en", "es"):
-                effective_lang = guessed
-                if raw_tracks:
-                    matched = [t for t in raw_tracks if not t[2] and t[0].lower().replace("_", "-").split("-")[0] == effective_lang]
-                    if matched:
-                        tracks = matched
-            if not effective_lang:
-                effective_lang = _detect_auto_lang(raw_tracks, title=meta.get("title") or "", sample_text=sample_text)
+            effective_lang = _resolve_panel_auto_lang(
+                raw_tracks,
+                effective_lang,
+                title=meta.get("title") or "",
+                sample_text=sample_text,
+            )
+            if raw_tracks:
+                matched = [
+                    t for t in raw_tracks
+                    if not t[2] and t[0].lower().replace("_", "-").split("-")[0] == effective_lang
+                ]
+                if matched:
+                    tracks = matched
 
-        if len(raw_tracks) > 1:
+        if len(raw_tracks) > 1 or (not raw_tracks and effective_lang):
             # Confirm the visible menu choice when footer selector is shown.
             menu = page.locator(
                 "ytd-transcript-footer-renderer button:visible, "
@@ -665,8 +729,9 @@ def _read_page(page, video_id: str, lang: str, cancelled):
             ).first
             if menu.is_visible():
                 label = menu.inner_text().strip() or menu.get_attribute("aria-label") or ""
-                tracks = _select_language(page, menu, segments, tracks, label, effective_lang)
-            elif len(tracks) != 1 or effective_lang == "es":
+                menu_tracks = tracks or [[effective_lang, False, False], [effective_lang, True, False]]
+                tracks = _select_language(page, menu, segments, menu_tracks, label, effective_lang)
+            elif len(raw_tracks) > 1 and (len(tracks) != 1 or effective_lang == "es"):
                 tracks = [_unlabelled_track(raw_tracks, effective_lang)]
 
         if not tracks:

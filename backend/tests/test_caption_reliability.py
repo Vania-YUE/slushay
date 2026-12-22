@@ -494,3 +494,138 @@ def test_nonempty_lesson_never_silently_switches_language_on_mismatch(
     assert detail["video"]["language_code"] == "ru"
     assert len(detail["sentences"]) == 1
     assert detail["sentences"][0]["text_ru"] == "Привет мир."
+
+
+def test_panel_auto_lang_never_overridden_by_hl_en_translated_manual_track():
+    from app.services import youtube_panel as yp
+
+    # Russian video with single ASR track (ru) plus creator-uploaded en-US/fr/ru/es manual tracks.
+    raw_tracks = [
+        ["en-US", False, False],
+        ["fr", False, False],
+        ["ru", False, False],
+        ["es", False, False],
+        ["ru", True, False],
+    ]
+    resolved = yp._resolve_panel_auto_lang(
+        raw_tracks,
+        current_lang="ru",
+        title="Пересадка в Пекине: два отдельных билета",
+        sample_text="My first flight departs from Moscow in the morning.",
+    )
+    assert resolved == "ru"
+
+    # Multi-ASR auto-dubbed video with Russian title must also keep Russian over hl=en panel sample.
+    dubbed_tracks = [["en", True, False], ["ru", True, False]]
+    assert yp._resolve_panel_auto_lang(
+        dubbed_tracks,
+        current_lang="ru",
+        title="Как устроены пересадки в Азии",
+        sample_text="Hello everyone, welcome to today's episode about flights.",
+    ) == "ru"
+
+
+def test_retrieve_auto_preprobes_spoken_lang_before_watch_panel(monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace as Obj
+
+    seen_panel_langs: list[str] = []
+
+    class FakeYtaApi:
+        def __init__(self, http_client=None):
+            self.http_client = http_client
+
+        def list(self, vid: str):
+            if self.http_client is not None:
+                self.http_client.title = "Путешествие через два аэропорта"
+                self.http_client.channel = "Travel Vlog"
+                self.http_client.duration = 120000
+                self.http_client.actual_id = vid
+            return [
+                Obj(language_code="en-US", is_generated=False),
+                Obj(language_code="ru", is_generated=False),
+                Obj(language_code="ru", is_generated=True),
+            ]
+
+    def fake_panel(vid: str, lang: str, _cancelled):
+        seen_panel_langs.append(lang)
+        cues = [
+            ParsedCue(0, 400, 4000, "Здравствуйте, дорогие зрители и подписчики.", inferred_end=True),
+            ParsedCue(1, 4000, 8200, "Сегодня мы летим через Пекин с пересадкой.", inferred_end=True),
+        ]
+        # Simulate LOGIN_REQUIRED watch page returning empty title/channel/duration
+        return cues, "", "", 0, ["ru", None, False]
+
+    monkeypatch.setattr(yt, "YouTubeTranscriptApi", FakeYtaApi)
+    monkeypatch.setattr(yt.youtube_panel, "read_panel", fake_panel)
+    monkeypatch.setattr(yt, "retrieve_asr_word_stream", lambda *a, **kw: [])
+
+    bundle = yt.retrieve("multiSub123", "auto")
+    assert seen_panel_langs == ["ru"]
+    assert bundle.course_lang == "ru"
+    assert bundle.title == "Путешествие через два аэропорта"
+    assert bundle.channel == "Travel Vlog"
+    assert bundle.duration_ms == 120000
+
+
+def test_auto_caption_cache_skips_poisoned_english_row_for_russian_title(isolated_db: Path):
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO main.caption_cache (
+                   youtube_id, language_code, track_lang, is_generated, extractor_level,
+                   title, channel, duration_ms, raw_cues_json, words_json,
+                   aux_zh_json, aux_en_json, created_at, updated_at
+               ) VALUES (?, 'en', 'en-US', 0, 'youtube_panel', ?, 'Ch', 10000, ?, '[]', '[]', '[]', ?, ?)""",
+            (
+                "ruPoison123",
+                "Полёт в Сеул через Пекин: два билета",
+                '[[0, 0, 3000, "My first flight departs from Moscow.", 1]]',
+                now,
+                now,
+            ),
+        )
+        # In auto mode, suspect Russian-titled English cache must be bypassed.
+        assert yt.load_caption_cache(conn, "ruPoison123", "auto", "job1") is None
+        # Explicit language_code='en' still honors explicit English cache lookup.
+        explicit = yt.load_caption_cache(conn, "ruPoison123", "en", "job2")
+        assert explicit is not None and explicit.course_lang == "en"
+
+
+def test_delete_video_has_fk_indexes_and_cancels_active_job(isolated_db: Path):
+    with get_conn() as conn:
+        idx_names = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
+        }
+        assert "idx_tokens_sentence_fk" in idx_names
+        assert "idx_tokens_video_fk" in idx_names
+        assert "idx_sentences_video_fk" in idx_names
+        assert "idx_raw_cues_video_fk" in idx_names
+
+        now = utc_now()
+        vid = conn.execute(
+            """INSERT INTO main.videos (youtube_id, url, title, language_code, caption_state, caption_job, created_at, updated_at)
+               VALUES ('delFast1234', 'https://www.youtube.com/watch?v=delFast1234', 'Test Delete', 'ru', 'fetching', 'job_del_1', ?, ?)""",
+            (now, now),
+        ).lastrowid
+        sid = conn.execute(
+            """INSERT INTO main.sentences (video_id, seq_index, start_ms, end_ms, text_ru, original_text_ru, original_start_ms, original_end_ms)
+               VALUES (?, 0, 0, 2000, 'Привет мир.', 'Привет мир.', 0, 2000)""",
+            (vid,),
+        ).lastrowid
+        conn.execute(
+            """INSERT INTO main.token_occurrences (sentence_id, video_id, token_index, surface, normalized, start_char, end_char)
+               VALUES (?, ?, 0, 'Привет', 'привет', 0, 6)""",
+            (sid, vid),
+        )
+
+    client = TestClient(app)
+    resp = client.delete(f"/api/videos/{vid}")
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] is True
+    assert yt.is_cancelled("job_del_1") is True
+
+    with get_conn() as conn:
+        assert conn.execute("SELECT 1 FROM videos WHERE id = ?", (vid,)).fetchone() is None
+        assert conn.execute("SELECT 1 FROM sentences WHERE video_id = ?", (vid,)).fetchone() is None
+        assert conn.execute("SELECT 1 FROM token_occurrences WHERE video_id = ?", (vid,)).fetchone() is None
