@@ -1,13 +1,21 @@
+@font-face {
+  font-family:"Slushay Signature";
+  src:url("../fonts/Signature.woff2") format("woff2");
+  font-weight:400;
+  font-display:swap;
+}
+
 .brand {
   display:flex;
   align-items:center;
   gap:8px;
   color:var(--text-primary);
   font-size:26px;
-  font-weight:900;
-  line-height:1.35;
-  letter-spacing:-.045em;
   width:fit-content;
+}
+.brand span {
+  font:400 1.42em/1 "Slushay Signature",cursive;
+  -webkit-text-stroke:.012em;
 }
 .brand svg {
   width:1.8em;
@@ -34,10 +42,38 @@
   78% {transform:scaleY(.7)}
 }
 .moscow {
+  overflow:visible;
   color:var(--accent);
   width:60px;
   flex:none;
 }
+@media (prefers-reduced-motion:no-preference) {
+  .moscow .twinkle {
+    transform-box:fill-box;
+    transform-origin:center;
+  }
+  .library-tools h2:hover .twinkle {
+    animation:twinkle 1.8s ease-in-out both;
+  }
+  .library-tools h2:hover .twinkle:nth-child(2) {animation-delay:.32s}
+  .library-tools h2:hover .twinkle:last-child {animation-delay:.16s}
+  .moscow-window {transition:fill .32s ease}
+  @media (hover:hover) {
+    .library-tools h2:hover .moscow-window {fill:#ffe49b}
+    .library-tools h2:hover .twinkle {animation-iteration-count:infinite}
+  }
+}
+@keyframes twinkle {
+  10% {transform:scale(.62);opacity:.55}
+  25% {
+    transform:rotate(45deg) scale(1.65);
+    fill:#ffca46;
+    opacity:1;
+    filter:drop-shadow(0 0 3px #ffad19);
+  }
+  44%,100% {transform:none;filter:none}
+}
+
 @media(max-width:760px) {
   .brand {font-size:24px}
   .moscow {width:44px}

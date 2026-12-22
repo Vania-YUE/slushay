@@ -21,7 +21,7 @@ export function Brand() {
           <path className="wave-lead" d={trace}/>
         </g>
       </svg>
-      Слушай
+      <span>Слушай</span>
     </h1>
   );
 }
@@ -40,11 +40,15 @@ export function Moscow() {
       <path stroke="#e25c43" strokeWidth="2.4" d="M49 25q4 4 9 5m-5-9q4 4 10 6"/>
       <path fill="#1c8476" d="M28 44V25h20v19z"/>
       <path fill="#ffda91" d="M33 44v-8q5-11 10 0v8Z"/>
-      <path fill="#19473f" d="M36 44v-7q2-5 4 0v7Z"/>
+      <path className="moscow-window" fill="#19473f" d="M36 44v-7q2-5 4 0v7Z"/>
       <path fill="#eb5947" d="M30 26C20 16 34 14 38 6c4 8 18 10 8 20Z"/>
       <path stroke="#ffe8bb" strokeWidth="2.5" d="M28 21q9-5 11-12m-7 16q9-5 12-12m-4 13 9-8"/>
       <path stroke="currentColor" strokeLinecap="round" strokeWidth="2.5" d="M5 44h66M30 27h16"/>
-      <path fill="#ebb14c" d="m6 14 1.5 4L11 19.5 7.5 21 6 25l-1.5-4L1 19.5 4.5 18ZM68 3l1.5 4L73 8.5 69.5 10 68 14l-1.5-4L63 8.5 66.5 7Z"/>
+      <g fill="#ebb14c">
+        <path className="twinkle" d="m6 14 1.5 4L11 19.5 7.5 21 6 25l-1.5-4L1 19.5 4.5 18Z"/>
+        <path className="twinkle" d="M68 3l1.5 4L73 8.5 69.5 10 68 14l-1.5-4L63 8.5 66.5 7Z"/>
+        <path className="twinkle" opacity="0" d="M38 -3l1.5 4.5L44 3l-4.5 1.5L38 9l-1.5-4.5L32 3l4.5-1.5Z"/>
+      </g>
     </svg>
   );
 }

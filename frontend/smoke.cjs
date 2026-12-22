@@ -50,6 +50,7 @@ const assert = require('node:assert/strict');
     await brand.waitFor();
     assert(await desktop.evaluate(async () => {
       const faces = await Promise.all([
+        document.fonts.load('400 34px "Slushay Signature"', 'Слушай'),
         document.fonts.load('900 24px Nunito', 'Слу́шай Español'),
         document.fonts.load('400 14px "Slushay UI"', '语言'),
         document.fonts.load('700 16px "Slushay UI"', '视频资料库'),
@@ -63,7 +64,21 @@ const assert = require('node:assert/strict');
     assert.deepEqual(await brand.boundingBox(), resting);
     await desktop.getByLabel('搜索视频').hover();
     assert.equal(await brand.evaluate(moving), false);
+    const libraryTitle = desktop.getByRole('heading', {name:'视频资料库'});
+    const titleBox = await libraryTitle.boundingBox();
+    assert.equal(await libraryTitle.evaluate(moving), false);
+    await libraryTitle.hover();
+    const starDelays = await libraryTitle.evaluate(el => el.getAnimations({subtree:true})
+      .filter(a => a.animationName === 'twinkle').map(a => a.effect.getTiming().delay));
+    assert.equal(new Set(starDelays).size, 3);
+    assert.deepEqual(await libraryTitle.boundingBox(), titleBox);
+    await desktop.getByLabel('搜索视频').hover();
+    await libraryTitle.evaluate(el => Promise.all(el.getAnimations({subtree:true})
+      .filter(a => a instanceof CSSTransition).map(a => a.finished)));
+    assert.equal(await libraryTitle.evaluate(moving), false);
     await desktop.emulateMedia({reducedMotion:'reduce'});
+    await libraryTitle.hover();
+    assert.equal(await libraryTitle.evaluate(moving), false);
     await brand.hover();
     assert.equal(await brand.evaluate(moving), false);
     await desktop.close();
@@ -74,7 +89,7 @@ const assert = require('node:assert/strict');
     assert.equal(await logo(p).evaluate(moving), true);
     await logo(p).evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
     assert.equal(await logo(p).evaluate(moving), false);
-    console.log('Brand fonts, hover, tap and reduced motion OK');
+    console.log('Signature, stars, brand fonts, hover, tap and reduced motion OK');
     await audit('library', [button('开始精听'), sample]);
     await press('切换深浅色主题');
     await press('标题与语言');
