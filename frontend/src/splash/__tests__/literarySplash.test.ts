@@ -38,6 +38,18 @@ describe('16-bit Russian literary splash themes', () => {
       expect(theme.workTitleZh).toMatch(/^《.+》/);
       expect(theme.quoteZh.length).toBeGreaterThanOrEqual(6);
       expect(theme.quoteRu).toMatch(/[А-Яа-яЁё]/);
+      expect(theme.works.length, `${theme.id} must have at least 3 verified quotes`).toBeGreaterThanOrEqual(3);
+      const workIds = new Set<string>();
+      const quoteRuSet = new Set<string>();
+      for (const work of theme.works) {
+        expect(work.workTitleZh).toMatch(/^《.+》/);
+        expect(work.quoteZh.length).toBeGreaterThanOrEqual(6);
+        expect(work.quoteRu).toMatch(/[А-Яа-яЁё]/);
+        workIds.add(work.id);
+        quoteRuSet.add(work.quoteRu);
+      }
+      expect(workIds.size).toBe(theme.works.length);
+      expect(quoteRuSet.size).toBe(theme.works.length);
       expect(theme.sprites).toHaveLength(3);
       for (const sprite of theme.sprites) {
         expect(sprite.frameA.length).toBeGreaterThanOrEqual(16);
@@ -107,6 +119,39 @@ describe('anti-repeat theme selector & playback guard', () => {
     // Every 9-draw window covers all 9 Russian literary themes
     for (let start = 0; start < 36; start += 9) {
       expect(new Set(history.slice(start, start + 9)).size).toBe(9);
+    }
+  });
+
+  it('gives Tsvetaeva, Akhmatova, and Mayakovsky 4 distinct works each and rotates all works without repeats', () => {
+    let seed = 4242;
+    const rng = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    for (const poetId of ['tsvetaeva', 'akhmatova', 'mayakovsky'] as const) {
+      const poet = LITERARY_THEMES.find((t) => t.id === poetId)!;
+      expect(poet.works).toHaveLength(4);
+      const distinctTitles = new Set(poet.works.map((w) => w.workTitleZh));
+      expect(distinctTitles.size).toBe(4);
+    }
+
+    // Draw 36 times (4 full cycles of 9 authors) and verify every author rotates works without consecutive repeats
+    const byAuthor = new Map<string, string[]>();
+    for (let i = 0; i < 36; i += 1) {
+      const picked = selectNextSplashTheme(rng);
+      const list = byAuthor.get(picked.id) ?? [];
+      if (list.length > 0) {
+        expect(picked.activeWorkId).not.toBe(list[list.length - 1]);
+      }
+      list.push(picked.activeWorkId ?? '');
+      byAuthor.set(picked.id, list);
+    }
+
+    for (const poetId of ['tsvetaeva', 'akhmatova', 'mayakovsky'] as const) {
+      const seen = byAuthor.get(poetId) ?? [];
+      expect(seen).toHaveLength(4);
+      expect(new Set(seen).size).toBe(4);
     }
   });
 

@@ -1,13 +1,23 @@
 import { preferences } from '../api/session';
-import { LITERARY_THEMES, type LiteraryTheme, type LiteraryThemeId } from './literaryThemes';
+import {
+  LITERARY_THEMES,
+  resolveThemeVariant,
+  type LiteraryTheme,
+  type LiteraryThemeId,
+  type LiteraryWorkVariant,
+} from './literaryThemes';
 
 export const SPLASH_ENABLED_KEY = 'slushay_splash_enabled';
 export const SPLASH_SOUND_KEY = 'slushay_splash_sound';
 export const SPLASH_LAST_THEME_KEY = 'slushay_splash_last_theme';
 const SPLASH_BAG_KEY = 'slushay_splash_bag';
+const SPLASH_WORK_BAGS_KEY = 'slushay_splash_work_bags';
+const SPLASH_LAST_WORKS_KEY = 'slushay_splash_last_works';
 
 let memoryLastTheme: LiteraryThemeId | null = null;
 let memoryBag: LiteraryThemeId[] = [];
+let memoryWorkBags: Partial<Record<LiteraryThemeId, string[]>> = {};
+let memoryLastWorks: Partial<Record<LiteraryThemeId, string>> = {};
 
 function safeGetStorage(key: string): string | null {
   try {
@@ -25,6 +35,24 @@ function safeSetStorage(key: string, value: string): void {
   } catch {
     // Ignore private-mode / sandboxed storage errors.
   }
+}
+
+function clampRng(rng: () => number): number {
+  const raw = rng();
+  return Number.isFinite(raw) ? Math.min(0.999999, Math.max(0, raw)) : 0;
+}
+
+function shuffleWithBoundaryGuard<T>(items: readonly T[], lastItem: T | null | undefined, rng: () => number): T[] {
+  const bag = [...items];
+  for (let i = bag.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(clampRng(rng) * (i + 1));
+    [bag[i], bag[j]] = [bag[j], bag[i]];
+  }
+  if (lastItem !== null && lastItem !== undefined && bag.length > 1 && bag[0] === lastItem) {
+    const swapIdx = 1 + Math.floor(clampRng(rng) * (bag.length - 1));
+    [bag[0], bag[swapIdx]] = [bag[swapIdx], bag[0]];
+  }
+  return bag;
 }
 
 export function isSplashEnabled(): boolean {
@@ -72,9 +100,7 @@ export function pickNextLiteraryTheme(
   const pool = themes.length > 1 && lastId
     ? themes.filter((item) => item.id !== lastId)
     : themes;
-  const raw = rng();
-  const clamped = Number.isFinite(raw) ? Math.min(0.999999, Math.max(0, raw)) : 0;
-  const index = Math.floor(clamped * pool.length);
+  const index = Math.floor(clampRng(rng) * pool.length);
   return pool[index] ?? pool[0];
 }
 
@@ -112,27 +138,112 @@ function writeLastThemeId(id: LiteraryThemeId): void {
   safeSetStorage(SPLASH_LAST_THEME_KEY, id);
 }
 
+function readWorkBags(): Partial<Record<LiteraryThemeId, string[]>> {
+  const raw = safeGetStorage(SPLASH_WORK_BAGS_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Partial<Record<LiteraryThemeId, string[]>>;
+      }
+    } catch {
+      // fall back to memory
+    }
+  }
+  return { ...memoryWorkBags };
+}
+
+function writeWorkBags(bags: Partial<Record<LiteraryThemeId, string[]>>): void {
+  memoryWorkBags = { ...bags };
+  safeSetStorage(SPLASH_WORK_BAGS_KEY, JSON.stringify(bags));
+}
+
+function readLastWorks(): Partial<Record<LiteraryThemeId, string>> {
+  const raw = safeGetStorage(SPLASH_LAST_WORKS_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Partial<Record<LiteraryThemeId, string>>;
+      }
+    } catch {
+      // fall back to memory
+    }
+  }
+  return { ...memoryLastWorks };
+}
+
+function writeLastWorks(lastWorks: Partial<Record<LiteraryThemeId, string>>): void {
+  memoryLastWorks = { ...lastWorks };
+  safeSetStorage(SPLASH_LAST_WORKS_KEY, JSON.stringify(lastWorks));
+}
+
 /**
- * Shuffle-bag selector backed by sessionStorage + memory fallback:
- * - Visits all 6 Russian literature themes before repeating any theme
- * - Guarantees the first draw of a new bag never duplicates the last draw of the previous bag
+ * Per-author shuffle-bag selector for works/quotes:
+ * - Visits every work/quote of an author before repeating
+ * - Never repeats the same work/quote on consecutive visits to that author
+ */
+export function selectNextWorkForTheme(
+  theme: LiteraryTheme,
+  rng: () => number = Math.random,
+): LiteraryWorkVariant {
+  const works = theme.works;
+  if (works.length <= 1) {
+    return works[0] ?? {
+      id: `${theme.id}-default`,
+      workTitleZh: theme.workTitleZh,
+      castZh: theme.castZh,
+      quoteZh: theme.quoteZh,
+      quoteRu: theme.quoteRu,
+      effect: theme.effect,
+    };
+  }
+
+  const validIds = new Set(works.map((w) => w.id));
+  const allBags = readWorkBags();
+  const lastWorks = readLastWorks();
+  const lastWorkId = lastWorks[theme.id] ?? null;
+
+  let bag = (allBags[theme.id] ?? []).filter((id) => validIds.has(id));
+  if (bag.length === 0) {
+    bag = shuffleWithBoundaryGuard(
+      works.map((w) => w.id),
+      lastWorkId,
+      rng,
+    );
+  }
+
+  let nextWorkId = bag.shift();
+  if (!nextWorkId || (lastWorkId && nextWorkId === lastWorkId && works.length > 1)) {
+    const pool = works.filter((w) => w.id !== lastWorkId);
+    const picked = pool[Math.floor(clampRng(rng) * pool.length)] ?? works[0];
+    nextWorkId = picked.id;
+    bag = bag.filter((id) => id !== nextWorkId);
+  }
+
+  allBags[theme.id] = bag;
+  lastWorks[theme.id] = nextWorkId;
+  writeWorkBags(allBags);
+  writeLastWorks(lastWorks);
+
+  return works.find((w) => w.id === nextWorkId) ?? works[0];
+}
+
+/**
+ * Dual-layer shuffle-bag selector backed by sessionStorage + memory fallback:
+ * 1. Outer bag visits all authors before repeating any author (zero consecutive author repeats).
+ * 2. Inner per-author bag rotates all works/quotes of that author without repeats.
  */
 export function selectNextSplashTheme(rng: () => number = Math.random): LiteraryTheme {
   const lastId = readLastThemeId();
   let bag = readBag();
 
   if (bag.length === 0) {
-    bag = LITERARY_THEMES.map((t) => t.id);
-    // Fisher-Yates shuffle
-    for (let i = bag.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(Math.min(0.999999, Math.max(0, rng())) * (i + 1));
-      [bag[i], bag[j]] = [bag[j], bag[i]];
-    }
-    // Guarantee bag boundary never repeats the immediately preceding theme
-    if (lastId && bag.length > 1 && bag[0] === lastId) {
-      const swapIdx = 1 + Math.floor(Math.min(0.999999, Math.max(0, rng())) * (bag.length - 1));
-      [bag[0], bag[swapIdx]] = [bag[swapIdx], bag[0]];
-    }
+    bag = shuffleWithBoundaryGuard(
+      LITERARY_THEMES.map((t) => t.id),
+      lastId,
+      rng,
+    );
   }
 
   let nextId = bag.shift();
@@ -144,16 +255,23 @@ export function selectNextSplashTheme(rng: () => number = Math.random): Literary
 
   writeBag(bag);
   writeLastThemeId(nextId);
-  return LITERARY_THEMES.find((t) => t.id === nextId) ?? LITERARY_THEMES[0];
+
+  const baseTheme = LITERARY_THEMES.find((t) => t.id === nextId) ?? LITERARY_THEMES[0];
+  const variant = selectNextWorkForTheme(baseTheme, rng);
+  return resolveThemeVariant(baseTheme, variant);
 }
 
 export function resetSplashSelectorState(): void {
   memoryLastTheme = null;
   memoryBag = [];
+  memoryWorkBags = {};
+  memoryLastWorks = {};
   try {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(SPLASH_LAST_THEME_KEY);
       sessionStorage.removeItem(SPLASH_BAG_KEY);
+      sessionStorage.removeItem(SPLASH_WORK_BAGS_KEY);
+      sessionStorage.removeItem(SPLASH_LAST_WORKS_KEY);
     }
   } catch {
     // ignore

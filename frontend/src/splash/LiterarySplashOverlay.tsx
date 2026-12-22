@@ -271,6 +271,7 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
       className="literary-splash"
       data-phase={phase}
       data-theme={theme.id}
+      data-work={theme.activeWorkId ?? theme.works[0]?.id}
       data-dark-target={dark ? 'true' : 'false'}
       role="presentation"
       aria-label={`正在进入课程，${theme.authorZh}像素开屏，点击任意处或按 Esc 随时关闭`}

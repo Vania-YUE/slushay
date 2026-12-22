@@ -41,6 +41,15 @@ export interface PixelSpriteSpec {
   continuousAltFrame?: boolean;
 }
 
+export interface LiteraryWorkVariant {
+  id: string;
+  workTitleZh: string;
+  castZh?: string;
+  quoteZh: string;
+  quoteRu: string;
+  effect?: AmbientEffectKind;
+}
+
 export interface LiteraryTheme {
   id: LiteraryThemeId;
   authorZh: string;
@@ -48,6 +57,10 @@ export interface LiteraryTheme {
   castZh: string;
   quoteZh: string;
   quoteRu: string;
+  /** Every author carries at least 3 verified quotes/works rotated via per-author shuffle-bag */
+  works: readonly LiteraryWorkVariant[];
+  /** Set on resolved runtime instances to identify the active rotated work/quote */
+  activeWorkId?: string;
   effect: AmbientEffectKind;
   accentColor: string;
   groundTint: string;
@@ -787,6 +800,26 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
     castZh: '拉斯科尔尼科夫 · 索尼娅',
     quoteZh: '我不是向你下跪，我是向全人类的苦难下跪。',
     quoteRu: 'Я не тебе поклонился, я всему страданию человеческому поклонился.',
+    works: [
+      {
+        id: 'dostoevsky-bow',
+        workTitleZh: '《罪与罚》',
+        quoteZh: '我不是向你下跪，我是向全人类的苦难下跪。',
+        quoteRu: 'Я не тебе поклонился, я всему страданию человеческому поклонился.',
+      },
+      {
+        id: 'dostoevsky-right',
+        workTitleZh: '《罪与罚》',
+        quoteZh: '我究竟是颤抖的蝼蚁，还是有权者……',
+        quoteRu: 'Тварь ли я дрожащая или право имею…',
+      },
+      {
+        id: 'dostoevsky-suffering',
+        workTitleZh: '《罪与罚》',
+        quoteZh: '宽广的意识与深沉的心灵，总是伴随着苦难与痛楚。',
+        quoteRu: 'Страдание и боль всегда обязательны для широкого сознания и глубокого сердца.',
+      },
+    ],
     effect: 'kerosene_lamp',
     accentColor: '#d98a2b',
     groundTint: '#e3e8e4',
@@ -845,6 +878,26 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
     castZh: '奥涅金 · 塔季扬娜',
     quoteZh: '我给您写信——夫复何言？我还能再说些什么呢？',
     quoteRu: 'Я к вам пишу — чего же боле? Что я могу ещё сказать?',
+    works: [
+      {
+        id: 'pushkin-letter',
+        workTitleZh: '《叶甫盖尼·奥涅金》',
+        quoteZh: '我给您写信——夫复何言？我还能再说些什么呢？',
+        quoteRu: 'Я к вам пишу — чего же боле? Что я могу ещё сказать?',
+      },
+      {
+        id: 'pushkin-less-love',
+        workTitleZh: '《叶甫盖尼·奥涅金》',
+        quoteZh: '我们越少爱一个女人，就越容易赢得她的欢心。',
+        quoteRu: 'Чем меньше женщину мы любим, тем легче нравимся мы ей.',
+      },
+      {
+        id: 'pushkin-happiness',
+        workTitleZh: '《叶甫盖尼·奥涅金》',
+        quoteZh: '而幸福曾是那样触手可及，那样近在咫尺！……',
+        quoteRu: 'А счастье было так возможно, так близко!..',
+      },
+    ],
     effect: 'snowflakes',
     accentColor: '#6ea2bd',
     groundTint: '#e3ebee',
@@ -902,6 +955,26 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
     castZh: '安娜·卡列尼娜 · 皮埃尔',
     quoteZh: '有多少颗心，就有多少种爱情。',
     quoteRu: 'Сколько сердец, столько родов любви.',
+    works: [
+      {
+        id: 'tolstoy-hearts',
+        workTitleZh: '《安娜·卡列尼娜》',
+        quoteZh: '有多少颗心，就有多少种爱情。',
+        quoteRu: 'Сколько сердец, столько родов любви.',
+      },
+      {
+        id: 'tolstoy-families',
+        workTitleZh: '《安娜·卡列尼娜》',
+        quoteZh: '幸福的家庭都是相似的，不幸的家庭各有各的不幸。',
+        quoteRu: 'Все счастливые семьи похожи друг на друга, каждая несчастливая семья несчастлива по-своему.',
+      },
+      {
+        id: 'tolstoy-pierre-life',
+        workTitleZh: '《战争与和平》',
+        quoteZh: '只要还有生命，就还有幸福。',
+        quoteRu: 'Пока есть жизнь, есть и счастье.',
+      },
+    ],
     effect: 'autumn_motes',
     accentColor: '#b58d3d',
     groundTint: '#e7e8df',
@@ -958,6 +1031,26 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
     castZh: '黑猫河马 · 玛格丽特',
     quoteZh: '手稿是烧不毁的。',
     quoteRu: 'Рукописи не горят.',
+    works: [
+      {
+        id: 'bulgakov-manuscripts',
+        workTitleZh: '《大师和玛格丽特》',
+        quoteZh: '手稿是烧不毁的。',
+        quoteRu: 'Рукописи не горят.',
+      },
+      {
+        id: 'bulgakov-primus',
+        workTitleZh: '《大师和玛格丽特》',
+        quoteZh: '我没淘气，谁也没惹，只是在修煤油炉。',
+        quoteRu: 'Не шалю, никого не трогаю, починяю примус.',
+      },
+      {
+        id: 'bulgakov-never-ask',
+        workTitleZh: '《大师和玛格丽特》',
+        quoteZh: '永远不要去求什么！他们会自己端上来，自己全部奉上！',
+        quoteRu: 'Никогда и ничего не просите! Сами предложат и сами всё дадут!',
+      },
+    ],
     effect: 'golden_sparks',
     accentColor: '#d79e24',
     groundTint: '#e6e8e4',
@@ -1017,6 +1110,26 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
     castZh: '警官奥楚蔑洛夫 · 白色小灵缇',
     quoteZh: '叶尔德林，快帮我把大衣脱了吧……热得要命！',
     quoteRu: 'Сними-ка, Елдырин, с меня пальто… Ужас как жарко!',
+    works: [
+      {
+        id: 'chekhov-take-off-coat',
+        workTitleZh: '《变色龙》',
+        quoteZh: '叶尔德林，快帮我把大衣脱了吧……热得要命！',
+        quoteRu: 'Сними-ка, Елдырин, с меня пальто… Ужас как жарко!',
+      },
+      {
+        id: 'chekhov-put-on-coat',
+        workTitleZh: '《变色龙》',
+        quoteZh: '叶尔德林老弟，帮我把大衣穿上吧……起风了……真冷……',
+        quoteRu: 'Надень-ка, брат Елдырин, на меня пальто… Что-то ветром подуло… Знобит…',
+      },
+      {
+        id: 'chekhov-delicate-dog',
+        workTitleZh: '《变色龙》',
+        quoteZh: '狗可是个娇贵的小东西……',
+        quoteRu: 'Собака — нежная тварь…',
+      },
+    ],
     effect: 'sweat_drop',
     accentColor: '#4e8ca8',
     groundTint: '#e3eae8',
@@ -1075,6 +1188,26 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
     castZh: '格里高利 · 阿克西妮娅',
     quoteZh: '克休莎，我始终没法把你从心头割舍……梦里总见到你，至今仍爱着你。',
     quoteRu: 'А я, Ксюша, всё никак тебя от сердца оторвать не могу… Во сне тебя вижу и люблю доныне.',
+    works: [
+      {
+        id: 'sholokhov-heart',
+        workTitleZh: '《静静的顿河》',
+        quoteZh: '克休莎，我始终没法把你从心头割舍……梦里总见到你，至今仍爱着你。',
+        quoteRu: 'А я, Ксюша, всё никак тебя от сердца оторвать не могу… Во сне тебя вижу и люблю доныне.',
+      },
+      {
+        id: 'sholokhov-late-love',
+        workTitleZh: '《静静的顿河》',
+        quoteZh: '女人迟来的爱情，开的不是蔚蓝鲜红的花，而是路边野生的曼陀罗。',
+        quoteRu: 'Не лазоревым алым цветом, а собачьей бесилой, дурнопьяном придорожным цветёт поздняя бабья любовь.',
+      },
+      {
+        id: 'sholokhov-by-the-don',
+        workTitleZh: '《静静的顿河》',
+        quoteZh: '你好啊，亲爱的阿克西妮娅！——咱俩好久没说说话了。',
+        quoteRu: 'Здравствуй, Аксинья дорогая! — Давно мы с тобой не гутарили.',
+      },
+    ],
     effect: 'don_river_smoke',
     accentColor: '#2d7b8c',
     groundTint: '#dbe9ec',
@@ -1133,6 +1266,40 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
     castZh: '执瓶少年 · 百年读者',
     quoteZh: '我的诗，正如珍藏的美酒，终将迎来自己的时代。',
     quoteRu: 'Моим стихам, как драгоценным винам, настанет свой черёд.',
+    works: [
+      {
+        id: 'tsvetaeva-to-my-poems',
+        workTitleZh: '《致我的诗》',
+        castZh: '执瓶少年 · 百年读者',
+        quoteZh: '我的诗，正如珍藏的美酒，终将迎来自己的时代。',
+        quoteRu: 'Моим стихам, как драгоценным винам, настанет свой черёд.',
+        effect: 'ruby_embers',
+      },
+      {
+        id: 'tsvetaeva-i-like',
+        workTitleZh: '《我喜欢您不是为我而害相思》',
+        castZh: '暮色同行者 · 远方倾听者',
+        quoteZh: '我喜欢您不是为我而害相思，我也喜欢我不是为您而害相思……',
+        quoteRu: 'Мне нравится, что Вы больны не мной, мне нравится, что я больна не Вами…',
+        effect: 'autumn_motes',
+      },
+      {
+        id: 'tsvetaeva-to-blok',
+        workTitleZh: '《致布洛克》',
+        castZh: '掌中飞鸟 · 雪夜读诗人',
+        quoteZh: '你的名字——是掌中的飞鸟，你的名字——是舌尖的冰晶。',
+        quoteRu: 'Имя твоё — птица в руке, имя твоё — льдинка на языке.',
+        effect: 'snowflakes',
+      },
+      {
+        id: 'tsvetaeva-sea-foam',
+        workTitleZh: '《有人生自石头》',
+        castZh: '海沫少年 · 浪间倾听者',
+        quoteZh: '有人生自石头，有人生自黏土——而我闪耀银光，熠熠生辉！',
+        quoteRu: 'Кто создан из камня, кто создан из глины, — а я серебрюсь и сверкаю!',
+        effect: 'don_river_smoke',
+      },
+    ],
     effect: 'ruby_embers',
     accentColor: '#a63446',
     groundTint: '#eae3e5',
@@ -1191,6 +1358,40 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
     castZh: '白手套女子 · 枫下告别者',
     quoteZh: '我把左手的白手套，戴到了右手上。',
     quoteRu: 'Я на правую руку надела перчатку с левой руки.',
+    works: [
+      {
+        id: 'akhmatova-last-meeting',
+        workTitleZh: '《最后一次相会的歌》',
+        castZh: '白手套女子 · 枫下告别者',
+        quoteZh: '我把左手的白手套，戴到了右手上。',
+        quoteRu: 'Я на правую руку надела перчатку с левой руки.',
+        effect: 'autumn_maple',
+      },
+      {
+        id: 'akhmatova-dark-veil',
+        workTitleZh: '《在黑色面纱下紧握双手》',
+        castZh: '面纱女子 · 门廊回望者',
+        quoteZh: '在黑色面纱下紧握双手……“你今天为何如此苍白？”',
+        quoteRu: 'Сжала руки под тёмной вуалью… «Отчего ты сегодня бледна?»',
+        effect: 'snowflakes',
+      },
+      {
+        id: 'akhmatova-tenderness',
+        workTitleZh: '《真正的温柔》',
+        castZh: '静默倾听者 · 披裘赠语人',
+        quoteZh: '真正的温柔不会与任何事物混淆，它总是静悄悄的。',
+        quoteRu: 'Настоящую нежность не спутаешь ни с чем, и она тиха.',
+        effect: 'autumn_motes',
+      },
+      {
+        id: 'akhmatova-courage',
+        workTitleZh: '《勇气》',
+        castZh: '守语者 · 传灯人',
+        quoteZh: '我们将守护你，俄罗斯的语言，伟大的俄罗斯词句。',
+        quoteRu: 'И мы сохраним тебя, русская речь, великое русское слово.',
+        effect: 'starlight_ignite',
+      },
+    ],
     effect: 'autumn_maple',
     accentColor: '#c95b38',
     groundTint: '#ece5df',
@@ -1247,6 +1448,40 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
     castZh: '点星人 · 仰望星空的旅人',
     quoteZh: '听吧！既然星星被点亮——那就意味着，这对某个人是需要的吧？',
     quoteRu: 'Послушайте! Ведь, если звёзды зажигают — значит — это кому-нибудь нужно?',
+    works: [
+      {
+        id: 'mayakovsky-listen',
+        workTitleZh: '《听吧！》',
+        castZh: '点星人 · 仰望星空的旅人',
+        quoteZh: '听吧！既然星星被点亮——那就意味着，这对某个人是需要的吧？',
+        quoteRu: 'Послушайте! Ведь, если звёзды зажигают — значит — это кому-нибудь нужно?',
+        effect: 'starlight_ignite',
+      },
+      {
+        id: 'mayakovsky-cloud',
+        workTitleZh: '《穿裤子的云》',
+        castZh: '云端来客 · 城市倾听者',
+        quoteZh: '若您愿意——我可以温柔得无可挑剔，不是男人，而是一朵穿裤子的云！',
+        quoteRu: 'Хотите — буду безукоризненно нежный, не мужчина, а — облако в штанах!',
+        effect: 'golden_sparks',
+      },
+      {
+        id: 'mayakovsky-lilichka',
+        workTitleZh: '《致莉莉娅！》',
+        castZh: '秋叶信使 · 远行之人',
+        quoteZh: '至少让我用最后的温柔，铺平你离去的脚步。',
+        quoteRu: 'Дай хоть последней нежностью выстелить твой уходящий шаг.',
+        effect: 'autumn_maple',
+      },
+      {
+        id: 'mayakovsky-to-yesenin',
+        workTitleZh: '《给谢尔盖·叶赛宁》',
+        castZh: '星夜诗人 · 未来行者',
+        quoteZh: '在这一生中死去并不难，而创造生活要难得多。',
+        quoteRu: 'В этой жизни помереть не трудно. Сделать жизнь значительно трудней.',
+        effect: 'ruby_embers',
+      },
+    ],
     effect: 'starlight_ignite',
     accentColor: '#d99e26',
     groundTint: '#e3e7ec',
@@ -1300,4 +1535,19 @@ export const LITERARY_THEMES: readonly LiteraryTheme[] = [
 
 export function getLiteraryThemeById(id: LiteraryThemeId): LiteraryTheme {
   return LITERARY_THEMES.find((t) => t.id === id) ?? LITERARY_THEMES[0];
+}
+
+export function resolveThemeVariant(
+  theme: LiteraryTheme,
+  variant: LiteraryWorkVariant,
+): LiteraryTheme {
+  return {
+    ...theme,
+    workTitleZh: variant.workTitleZh,
+    castZh: variant.castZh ?? theme.castZh,
+    quoteZh: variant.quoteZh,
+    quoteRu: variant.quoteRu,
+    effect: variant.effect ?? theme.effect,
+    activeWorkId: variant.id,
+  };
 }
