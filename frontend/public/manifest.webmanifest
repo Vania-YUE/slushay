@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "Слушай · 多语精听",
+  "short_name": "Слушай",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111616",
+  "theme_color": "#111616",
+  "icons": [
+    { "src": "/slushay-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/slushay-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/slushay-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

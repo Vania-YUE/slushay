@@ -25,25 +25,20 @@ import type {
   YouTubeSettingsResponse,
 } from '../types';
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
-    ...init,
-  });
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      const err = await res.json();
-      msg = err.detail || err.message || msg;
-    } catch {
-      // ignore json parse error
-    }
-    throw new Error(msg);
-  }
-  return res.json() as Promise<T>;
-}
+import { request, type Account, type Quota } from './session';
 
 export const api = {
+  me: (signal?: AbortSignal) => request<Account>('/api/auth/me', { signal }),
+  login: (username: string, password: string) =>
+    request<{ access_token: string; expires_in: number }>('/api/auth/login', {
+      method: 'POST', body: JSON.stringify({ username, password }),
+    }),
+  register: (username: string, password: string, invite_code?: string) =>
+    request<Account>('/api/auth/register', {
+      method: 'POST', body: JSON.stringify({ username, password, invite_code }),
+    }),
+  quota: (signal?: AbortSignal) => request<Quota>('/api/quota/me', { signal }),
+
   // Languages
   listLanguages: () => request<LanguageConfig[]>('/api/languages'),
 
@@ -91,6 +86,8 @@ export const api = {
     ),
   updateVideo: (id: number, payload: Partial<VideoItem>) =>
     request<VideoItem>(`/api/videos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  saveProgress: (id: number, body: string) =>
+    request<VideoItem>(`/api/videos/${id}`, { method: 'PATCH', body, keepalive: true }),
   deleteVideo: (id: number) => request<{ deleted: boolean }>(`/api/videos/${id}`, { method: 'DELETE' }),
 
   // Captions & sentences
@@ -141,40 +138,16 @@ export const api = {
   alignLocalAudio: async (videoId: number, file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    const res = await fetch(`/api/videos/${videoId}/captions/align-local-audio`, {
-      method: 'POST',
-      body: fd,
+    return request<{ state: string; pipeline_stage: string; job_id: string; device: string }>(`/api/videos/${videoId}/captions/align-local-audio`, {
+      method: 'POST', body: fd,
     });
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try {
-        const err = await res.json();
-        msg = err.detail || err.message || msg;
-      } catch {
-        // ignore
-      }
-      throw new Error(msg);
-    }
-    return res.json() as Promise<{ state: string; pipeline_stage: string; job_id: string; device: string }>;
   },
   transcribeLocalAudio: async (videoId: number, file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    const res = await fetch(`/api/videos/${videoId}/captions/transcribe-local`, {
-      method: 'POST',
-      body: fd,
+    return request<{ state: string; pipeline_stage: string; job_id: string; device: string }>(`/api/videos/${videoId}/captions/transcribe-local`, {
+      method: 'POST', body: fd,
     });
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try {
-        const err = await res.json();
-        msg = err.detail || err.message || msg;
-      } catch {
-        // ignore
-      }
-      throw new Error(msg);
-    }
-    return res.json() as Promise<{ state: string; pipeline_stage: string; job_id: string; device: string }>;
   },
   updateSentence: (id: number, payload: Partial<SentenceItem>) =>
     request<SentenceItem>(`/api/sentences/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),

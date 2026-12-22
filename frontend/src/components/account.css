@@ -1,0 +1,68 @@
+.access {
+  --line:1px solid var(--border-subtle);
+  min-height:100dvh; display:grid; place-items:center; padding:28px 18px;
+  background:radial-gradient(ellipse at 50% 20%,#1b322c,transparent 70%),var(--bg-page);
+  color:var(--accent);
+}
+.access-box {
+  width:min(408px,100%); padding:32px; border:var(--line); border-radius:20px;
+  color:var(--text-primary); background:var(--bg-panel); box-shadow:var(--shadow);
+}
+.access-box header,.access-box h1,.access-submit,.account-user,.account button,.quota-heading,.quota-item h5 {
+  display:flex; align-items:center; gap:10px;
+}
+.access-box header {justify-content:space-between; margin-bottom:26px}
+.access-box h1 {font-size:27px; font-weight:660; letter-spacing:-1px}
+.access-box h1 svg,.access-box header>svg,.quota-item h5 svg {color:var(--accent)}
+.access-box header>svg {width:39%}
+.access-box .studio-tabs {margin:0 0 24px; font-size:15px}
+.access-box .studio-tabs button {min-height:40px}
+.access-box form {display:grid;gap:18px}
+.access-box label {display:block;font-size:14px;font-weight:500;color:var(--text-secondary)}
+.access-box input {
+  display:block; width:100%; height:46px; border:var(--line); border-radius:9px;
+  margin-top:7px; padding:0 13px; color:var(--text-primary); background:var(--bg-page);
+  font-size:16px; font-weight:400;
+}
+.access-password {position:relative}
+.access-password input {padding-right:46px}
+.access-password button {position:absolute;inset:0 0 0 auto;width:44px;display:grid;place-items:center;color:var(--text-muted)}
+.access-submit {background:var(--accent);color:var(--on-accent);height:46px;justify-content:center;
+  font-size:15px;font-weight:600;border-radius:9px;margin-top:6px;padding:0 22px}
+.access-submit:hover {filter:brightness(1.07)}
+.access-offline {display:grid;justify-items:center;gap:14px}
+.access-offline h1 {font-size:19px;color:var(--text-primary)}
+.access [role=alert],.account [role=alert] {color:var(--danger);font-size:14px}
+.account {font-size:14px; padding:0 0 4px}
+.account-user {flex-wrap:wrap}
+.account-avatar {display:grid;place-items:center;color:var(--accent);background:var(--accent-soft);
+  width:38px;height:38px;border-radius:50%;font-size:18px;font-weight:600}
+.account-user strong {font-size:16px;font-weight:600;overflow-wrap:anywhere;max-width:47%}
+.account-role {color:var(--text-secondary);font-size:13px}
+.account button {color:var(--text-secondary);padding:0 9px;gap:7px}
+.account button:hover {color:var(--accent)}
+.account-user button {margin-left:auto}
+.quota-heading {justify-content:space-between;margin:20px 0 10px;padding-top:15px;border-top:var(--line);font-weight:500}
+.quota-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.quota-item {padding:18px 20px;background:var(--bg-page);border:var(--line);border-radius:var(--radius)}
+.quota-item h5 {gap:8px;color:var(--text-secondary)}
+.quota-value {display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:13px 0 10px;font-variant-numeric:tabular-nums}
+.quota-value strong {font-weight:600;font-size:24px;line-height:1.4}
+.quota-value span,.quota-detail {color:var(--text-secondary);font-size:13px}
+.quota-detail {margin-top:8px}
+.quota-item progress {display:block;appearance:none;width:100%;height:5px;border:none;border-radius:6px;overflow:hidden;background:var(--bg-subtle)}
+.quota-item progress::-webkit-progress-bar {background:var(--bg-subtle)}
+.quota-item progress::-webkit-progress-value {background:var(--accent)}
+.quota-item progress::-moz-progress-bar {background:var(--accent)}
+.account .account-install,.account details {margin-top:18px;color:var(--accent)}
+.account .account-install {border:var(--line);min-height:38px;padding:0 13px}
+.account summary {cursor:pointer}
+@media(max-width:620px) {
+  .access-box {padding:24px 20px}
+  .quota-grid {grid-template-columns:1fr;gap:10px}
+  .quota-item {padding:14px 16px}
+  .quota-value {margin:8px 0}
+  .account-user {gap:7px}
+  .account-user button {padding:0 5px}
+  dialog[aria-label="设置"] .studio-tabs button {text-wrap:balance}
+}

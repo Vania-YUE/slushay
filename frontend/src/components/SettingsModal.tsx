@@ -1,3 +1,5 @@
+import type { Account } from '../api/session';
+import { AccountPanel } from './AccountPanel';
 import {StudioTabs} from './Studio';
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Plus, Trash2, X } from 'lucide-react';
@@ -11,6 +13,8 @@ import type {
 } from '../types';
 
 interface SettingsModalProps {
+  initialTab: 'account' | 'sync';
+  user: Account;
   activeLanguage: LearningLanguage;
   pauseOnLookup: boolean;
   onChangePauseOnLookup: (v: boolean) => void;
@@ -18,12 +22,22 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
+  initialTab,
+  user,
   activeLanguage,
   pauseOnLookup,
   onChangePauseOnLookup,
   onClose,
 }) => {
-  const [tab, setTab] = useState<'ai' | 'dict' | 'sync' | 'prefs'>('ai');
+  const admin = user.role === 'admin';
+  const tabs = [
+    ['account', '账号与额度', '账号'],
+    ['ai', 'AI 翻译接口', '翻译'],
+    ['dict', '专业词典配置', '词典'],
+    ['sync', '字幕代理与逐词', '字幕'],
+    ['prefs', '精听与查词偏好', '偏好'],
+  ].filter(([key]) => admin || key !== 'sync');
+  const [tab, setTab] = useState<string>(initialTab);
   const [dictLang, setDictLang] = useState<LearningLanguage>(activeLanguage);
   const [providers, setProviders] = useState<AIProviderItem[]>([]);
   const [dicts, setDicts] = useState<DictionarySourceItem[]>([]);
@@ -55,9 +69,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const [p, d, yt] = await Promise.all([
       api.listProviders(),
       api.listDictionaries(dictLang),
-      api.getYouTubeSettings().catch(() => null),
+      admin && tab === 'sync' ? api.getYouTubeSettings().catch(() => null) : null,
     ]);
-    setProviders(p);
+    setProviders(p.filter(provider => provider.service !== 'asr'));
     setDicts(d);
     if (yt) {
       setYtSettings(yt);
@@ -115,8 +129,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   useEffect(() => {
-    load().catch(report);
-  }, [dictLang]);
+    setError('');
+    if (tab === 'ai' || tab === 'dict' || tab === 'sync') load().catch(report);
+  }, [dictLang, tab]);
 
   const handleAddProvider = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,33 +180,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <StudioTabs label="设置栏目" index={['ai', 'dict', 'sync', 'prefs'].indexOf(tab)}>
-
-          {[
-            ['ai', 'AI 翻译接口'],
-            ['dict', '专业词典配置'],
-            ['sync', '字幕代理与逐词'],
-            ['prefs', '精听与查词偏好'],
-          ].map(([k, label]) => (
-            <button
-              key={k}
-              aria-pressed={tab === k} onClick={() => setTab(k as typeof tab)}
-              className="cursor-pointer"
-
-            >
-              {label}
+        <StudioTabs label="设置栏目" index={tabs.findIndex(([key]) => key === tab)}>
+          {tabs.map(([key, label, short]) => (
+            <button key={key} aria-label={label} aria-pressed={tab === key} onClick={() => setTab(key)}>
+              <span className="hidden sm:inline">{label}</span><span className="sm:hidden">{short}</span>
             </button>
           ))}
         </StudioTabs>
 
         <div className="p-5 overflow-y-auto flex-1 space-y-5">
           {error&&<p role="alert" style={{color:'var(--danger)'}}>{error}</p>}
+          {tab === 'account' && <AccountPanel user={user}/>}
           {tab === 'ai' && (
             <>
               <div className="space-y-2">
                 {providers.length === 0 ? (
                   <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    尚未配置 AI Provider。无 API Key 时，本地俄语、英语和西语基础词形分析、离线词表与精听播放均正常可用；配置兼容接口（OpenAI / DeepSeek / Ollama / LM Studio）后可解锁上下文批量翻译与 AI 深度解析。
+                    尚未添加个人翻译接口
                   </p>
                 ) : (
                   providers.map((p) => (

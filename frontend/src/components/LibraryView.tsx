@@ -1,3 +1,4 @@
+import { preferences } from '../api/session';
 import './library.css';
 import { Toast } from './Studio';
 import React, { useEffect, useRef, useState } from 'react';
@@ -19,6 +20,7 @@ import { formatMs } from '../utils/time';
 import { parseYouTubeUrl } from '../utils/youtubeUrl';
 
 interface LibraryViewProps {
+  onOpenProxy?: () => void;
   videos: VideoItem[];
   activeLanguage: LearningLanguage;
   libraryFilter: LearningLanguage | 'all';
@@ -71,6 +73,7 @@ const LANG_META: Record<
 };
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
+  onOpenProxy,
   videos,
   activeLanguage,
   libraryFilter,
@@ -233,7 +236,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const timer = setTimeout(()=>setNotice(''),2600);
     return ()=>clearTimeout(timer);
   },[notice]);
-  const [compact, setCompact] = useState(()=>localStorage.getItem('studio_compact')==='1');
+  const [compact, setCompact] = useState(()=>preferences.getItem('studio_compact')==='1');
   const captionLabel = (v: VideoItem) => {
     if (v.sentence_count) {
       const readyTag =
@@ -252,7 +255,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   return <div className="shelf" data-compact={compact}>
     <aside className="rail" aria-label="学习导航">
       <button className="rail-toggle" title={compact?'展开导航':'收起导航'} aria-expanded={!compact}
-        onClick={()=>{localStorage.setItem('studio_compact',compact?'0':'1');setCompact(!compact)}}>
+        onClick={()=>{preferences.setItem('studio_compact',compact?'0':'1');setCompact(!compact)}}>
         <PanelLeft/><span>导航</span>
       </button>
       <button aria-current="page" aria-label="视频资料库" data-tip="视频资料库" onClick={()=>window.scrollTo({top:0})}><Library/><span>视频资料库</span></button>
@@ -352,7 +355,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-panel)', color: 'var(--text-secondary)' }}
         >
           <span>
-            当前有 <strong style={{ color: 'var(--text-primary)' }}>{lowPrecisionVideos.length}</strong> 门课程为段级估算词轴（后台温和自愈已开启）
+            当前有 <strong style={{ color: 'var(--text-primary)' }}>{lowPrecisionVideos.length}</strong> 门课程使用估算词轴
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -364,14 +367,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             >
               {batchAligning ? '正在排队…' : '一键批量升级逐词'}
             </button>
-            <button
+            {onOpenProxy && <button
               type="button"
-              onClick={onOpenSettings}
+              onClick={onOpenProxy}
               className="px-2.5 py-1 rounded border cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
             >
               配置独立代理
-            </button>
+            </button>}
           </div>
         </div>
       )}

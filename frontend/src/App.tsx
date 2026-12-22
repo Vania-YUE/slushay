@@ -1,3 +1,4 @@
+import { preferences, type Account } from './api/session';
 import { Skeleton, Tooltips } from './components/Studio';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from './api/client';
@@ -21,14 +22,14 @@ function parseLibraryFilter(value: string | null, fallback: LearningLanguage | '
   return fallback;
 }
 
-export const App: React.FC = () => {
+export function App({ user }: { user: Account }) {
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [languages, setLanguages] = useState<LanguageConfig[]>([]);
   const [activeLanguage, setActiveLanguage] = useState<LearningLanguage>(() =>
-    parseLearningLanguage(localStorage.getItem('slushay_lang')),
+    parseLearningLanguage(preferences.getItem('slushay_lang')),
   );
   const [libraryFilter, setLibraryFilter] = useState<LearningLanguage | 'all'>(() =>
-    parseLibraryFilter(localStorage.getItem('slushay_library_filter'), 'all'),
+    parseLibraryFilter(preferences.getItem('slushay_library_filter'), 'all'),
   );
 
   const [activeVideoId, setActiveVideoId] = useState<number | null>(routeVideo);
@@ -37,29 +38,29 @@ export const App: React.FC = () => {
   const [networkError,setNetworkError] = useState(false);
   const [booting,setBooting] = useState(true);
   const pending = React.useRef(0);
-  const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'account' | 'sync' | null>(null);
   const [showCorpus, setShowCorpus] = useState(false);
 
-  const [dark, setDark] = useState<boolean>(() => localStorage.getItem('slushay_dark') !== '0');
+  const [dark, setDark] = useState<boolean>(() => preferences.getItem('slushay_dark') !== '0');
   const [pauseOnLookup, setPauseOnLookup] = useState<boolean>(
-    () => localStorage.getItem('slushay_pause_lookup') !== '0',
+    () => preferences.getItem('slushay_pause_lookup') !== '0',
   );
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('slushay_dark', dark ? '1' : '0');
+    preferences.setItem('slushay_dark', dark ? '1' : '0');
   }, [dark]);
 
   useEffect(() => {
-    localStorage.setItem('slushay_pause_lookup', pauseOnLookup ? '1' : '0');
+    preferences.setItem('slushay_pause_lookup', pauseOnLookup ? '1' : '0');
   }, [pauseOnLookup]);
 
   useEffect(() => {
-    localStorage.setItem('slushay_lang', activeLanguage);
+    preferences.setItem('slushay_lang', activeLanguage);
   }, [activeLanguage]);
 
   useEffect(() => {
-    localStorage.setItem('slushay_library_filter', libraryFilter);
+    preferences.setItem('slushay_library_filter', libraryFilter);
   }, [libraryFilter]);
 
   const refreshLanguages = useCallback(async () => {
@@ -102,7 +103,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const back = () => {
       setShowCorpus(false);
-      setShowSettings(false);
+      setSettingsTab(null);
       setInitialSeekMs(undefined);
       setActiveVideoId(routeVideo());
       if (!routeVideo()) void refreshVideos();
@@ -130,6 +131,7 @@ export const App: React.FC = () => {
       <Tooltips/>
       {activeVideoId === null && booting ? <Skeleton/> : activeVideoId === null ? (
         <LibraryView
+          onOpenProxy={user.role === 'admin' ? () => setSettingsTab('sync') : undefined}
           videos={videos}
           activeLanguage={activeLanguage}
           libraryFilter={libraryFilter}
@@ -140,7 +142,7 @@ export const App: React.FC = () => {
           onToggleDark={() => setDark((v) => !v)}
           onOpenVideo={(id) => handleOpenVideo(id)}
           onRefresh={refreshVideos}
-          onOpenSettings={() => setShowSettings(true)}
+          onOpenSettings={() => setSettingsTab('account')}
           onOpenCorpus={() => setShowCorpus(true)}
         />
       ) : (
@@ -160,17 +162,19 @@ export const App: React.FC = () => {
             setActiveVideoId(null);
             refreshVideos();
           }}
-          onOpenSettings={() => setShowSettings(true)}
+          onOpenSettings={() => setSettingsTab('account')}
           onOpenCorpus={() => setShowCorpus(true)}
         />
       )}
 
-      {showSettings && (
+      {settingsTab && (
         <SettingsModal
+          initialTab={settingsTab}
+          user={user}
           activeLanguage={activeLanguage}
           pauseOnLookup={pauseOnLookup}
           onChangePauseOnLookup={setPauseOnLookup}
-          onClose={() => setShowSettings(false)}
+          onClose={() => setSettingsTab(null)}
         />
       )}
 

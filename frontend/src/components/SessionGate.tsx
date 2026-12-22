@@ -1,0 +1,147 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { AudioLines, Eye, EyeOff, ArrowRight, RotateCw, WifiOff } from 'lucide-react';
+import { api } from '../api/client';
+import { ApiError, accessToken, expiresAt, preferences, signIn, signOut, type Account } from '../api/session';
+import { App } from '../App';
+import { StudioTabs } from './Studio';
+import './account.css';
+
+function AccessForm() {
+  const [register, setRegister] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  function switchMode(next: boolean) {
+    if (register === next) return;
+    setVisible(false);
+    setError('');
+    setRegister(next);
+  }
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    const data = new FormData(e.currentTarget);
+    const name = String(data.get('username')).trim();
+    const password = String(data.get('password'));
+    const invite = String(data.get('invite') || '').trim();
+    if (!/^[a-zA-Z0-9_.-]{3,64}$/.test(name)) {
+      return setError('用户名需为 3–64 位，可使用字母、数字、点、下划线和短横线');
+    }
+    if (password.length < 10) return setError('密码至少需要 10 个字符');
+    setError('');
+    setBusy(true);
+    let created = false;
+    try {
+      if (register) {
+        await api.register(name, password, invite || undefined);
+        created = true;
+      }
+      signIn(await api.login(name, password));
+    } catch (err) {
+      if (created) switchMode(false);
+      setError(created ? '注册成功，请重新登录' : err instanceof ApiError ? err.message : '连接失败，请重试');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="access dark">
+      <div className="access-box">
+        <header>
+          <h1><AudioLines size={29}/>Слушай</h1>
+          <svg viewBox="0 0 143 52" aria-hidden="true">
+            {[5,10,16,10,23,37,25,12,6,15,26,43,33,16,10,18,30,49,41,28,13,7,16,24,18,10,6,11,4].map((h,i) =>
+              <path key={i} d={'M' + (i*5+2) + ' ' + (26-h/2) + 'v' + h} stroke="currentColor"
+                strokeLinecap="round" strokeWidth="2.5" opacity={0.22 + h/75}/>)}
+          </svg>
+        </header>
+        <StudioTabs label="账号操作" index={Number(register)}>
+          <button disabled={busy} aria-pressed={!register} onClick={() => switchMode(false)}>登录</button>
+          <button disabled={busy} aria-pressed={register} onClick={() => switchMode(true)}>注册</button>
+        </StudioTabs>
+        <form onSubmit={submit} onInput={() => setError('')}>
+          <label>用户名
+            <input name="username" required maxLength={64} autoComplete="username" autoCapitalize="none"
+              spellCheck={false} placeholder="输入用户名"/>
+          </label>
+          <div>
+            <label htmlFor="password">密码</label>
+            <div className="access-password">
+              <input key={String(register)} id="password" name="password" type={visible ? 'text' : 'password'}
+                required maxLength={256} autoComplete={register ? 'new-password' : 'current-password'}
+                placeholder={register ? '至少 10 个字符' : '输入密码'}/>
+              <button type="button" aria-label={visible ? '隐藏密码' : '显示密码'} onClick={() => setVisible(v => !v)}>
+                {visible ? <EyeOff size={18}/> : <Eye size={18}/>}
+              </button>
+            </div>
+          </div>
+          {register && <label>邀请码
+            <input name="invite" autoCapitalize="none" autoComplete="off" spellCheck={false} placeholder="开放注册时可留空"/>
+          </label>}
+          {error && <p role="alert">{error}</p>}
+          <button type="submit" className="access-submit" disabled={busy} aria-busy={busy}>
+            {register ? '注册并登录' : '登录'}{!busy && <ArrowRight size={17}/>}
+          </button>
+        </form>
+      </div>
+    </main>
+  );
+}
+
+export function SessionGate() {
+  const [state, setState] = useState<Account | 'checking' | 'offline' | 'login'>('checking');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setState('checking');
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setState('offline');
+    }, 12000);
+    api.me(controller.signal).then(user => {
+      if (controller.signal.aborted) return;
+      if (!user?.id || !user.username) throw new Error('Invalid user');
+      preferences.bind(user);
+      setState(user);
+    }).catch(err => {
+      if (!controller.signal.aborted) setState(err instanceof ApiError && err.status === 401 ? 'login' : 'offline');
+    }).finally(() => clearTimeout(timeout));
+    return () => {
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [retry]);
+
+  useEffect(() => {
+    if (state !== 'offline') return;
+    const reconnect = () => setRetry(v => v + 1);
+    window.addEventListener('online', reconnect);
+    return () => window.removeEventListener('online', reconnect);
+  }, [state]);
+
+  useEffect(() => {
+    if (!accessToken || !expiresAt) return;
+    const check = () => { if (Date.now() >= expiresAt) signOut(); };
+    const timer = window.setTimeout(signOut, Math.max(0, expiresAt - Date.now()));
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, []);
+
+  if (state === 'login') return <AccessForm/>;
+  if (state === 'checking') return <main className="access dark" aria-label="正在连接"><AudioLines size={36}/></main>;
+  if (state === 'offline') return (
+    <main className="access dark">
+      <div className="access-offline">
+        <WifiOff size={32}/>
+        <h1>{navigator.onLine ? '暂时无法连接 Слушай' : '当前处于离线状态'}</h1>
+        <button className="access-submit" onClick={() => setRetry(v => v + 1)}><RotateCw size={16}/>重新连接</button>
+      </div>
+    </main>
+  );
+  return <App user={state}/>;
+}

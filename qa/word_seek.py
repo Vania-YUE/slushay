@@ -32,6 +32,7 @@ def check():
             return route.fulfill(content_type="application/javascript", body="")
         if url.path.startswith("/api/"):
             fixtures = {
+                "/api/auth/me": {"id": 1, "username": "admin", "role": "admin"},
                 "/api/videos": [lesson["video"]],
                 f"/api/videos/{lesson['video']['id']}": lesson,
                 "/api/nlp/analyze": {"candidates": [], "dictionaries": [], "paradigm": []},

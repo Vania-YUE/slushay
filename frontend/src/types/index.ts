@@ -378,6 +378,7 @@ export interface TranslationResponse {
 }
 
 export interface AIProviderItem {
+  service?: 'translation' | 'asr';
   id: number;
   name: string;
   base_url: string;

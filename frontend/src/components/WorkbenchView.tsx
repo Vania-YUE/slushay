@@ -1,3 +1,4 @@
+import { preferences } from '../api/session';
 import { ModeButtons, Skeleton, Toast } from './Studio';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './workbench.css';
@@ -213,7 +214,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const pendingSave = useRef('');
   const loadedId = useRef(0);
   const dataSeq = useRef(0);
-  const [lineHeight, setLineHeight] = useState(() => Number(localStorage.getItem('slushay_leading')) || 1.6);
+  const [lineHeight, setLineHeight] = useState(() => Number(preferences.getItem('slushay_leading')) || 1.6);
   const [notesOnly, setNotesOnly] = useState(false);
   const inspectRef = useRef<HTMLDivElement>(null);
   const [savingFailed, setSavingFailed] = useState(false);
@@ -224,7 +225,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [durationMs, setDurationMs] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [volume, setVolume] = useState<number>(() => {
-    const raw = Number(localStorage.getItem('slushay_volume') ?? '80');
+    const raw = Number(preferences.getItem('slushay_volume') ?? '80');
     return Number.isFinite(raw) && raw >= 0 && raw <= 100 ? raw : 100;
   });
   const [muted, setMuted] = useState<boolean>(false);
@@ -271,7 +272,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   // Right pane display settings (5 trilingual/blind modes persisted in localStorage)
   const [searchText, setSearchText] = useState('');
   const [displayMode, setDisplayMode] = useState<DisplayMode>(() => {
-    const saved = localStorage.getItem('slushay_display_mode');
+    const saved = preferences.getItem('slushay_display_mode');
     if (saved && ['all', 'source_zh', 'source_en', 'source_only', 'blind'].includes(saved)) {
       return saved as DisplayMode;
     }
@@ -284,29 +285,29 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [revealedSentences, setRevealedSentences] = useState<Set<number>>(() => new Set());
   const [collapsedTransIds, setCollapsedTransIds] = useState<Set<number>>(() => new Set());
   const [wordLeadMs, setWordLeadMs] = useState<number>(() => {
-    const raw = Number(localStorage.getItem('slushay_word_lead_ms') ?? '140');
+    const raw = Number(preferences.getItem('slushay_word_lead_ms') ?? '140');
     return Number.isFinite(raw) && raw >= 0 && raw <= 400 ? raw : 140;
   });
   const [stressMode, setStressMode] = useState<StressMode>(() => {
-    const saved = localStorage.getItem('slushay_stress_mode');
+    const saved = preferences.getItem('slushay_stress_mode');
     return saved === 'off' || saved === 'new_only' || saved === 'reliable' ? saved : 'reliable';
   });
-  const [showAmbiguousHint, setShowAmbiguousHint] = useState(() => localStorage.getItem('slushay_stress_hint') === '1');
-  const [copyWithStress, setCopyWithStress] = useState(() => localStorage.getItem('slushay_copy_stress') === '1');
-  const [autoFollow, setAutoFollow] = useState(() => localStorage.getItem('slushay_follow') !== 'off');
-  useEffect(() => { localStorage.setItem('slushay_follow', autoFollow ? 'on' : 'off'); }, [autoFollow]);
+  const [showAmbiguousHint, setShowAmbiguousHint] = useState(() => preferences.getItem('slushay_stress_hint') === '1');
+  const [copyWithStress, setCopyWithStress] = useState(() => preferences.getItem('slushay_copy_stress') === '1');
+  const [autoFollow, setAutoFollow] = useState(() => preferences.getItem('slushay_follow') !== 'off');
+  useEffect(() => { preferences.setItem('slushay_follow', autoFollow ? 'on' : 'off'); }, [autoFollow]);
   const [userScrolledAway, setUserScrolledAway] = useState(false);
-  const [ruFontSize, setRuFontSize] = useState(() => Number(localStorage.getItem("slushay_font")) || 21);
-  const [showMasteryColors, setShowMasteryColors] = useState(() => localStorage.getItem('slushay_word_color') === '1');
+  const [ruFontSize, setRuFontSize] = useState(() => Number(preferences.getItem("slushay_font")) || 21);
+  const [showMasteryColors, setShowMasteryColors] = useState(() => preferences.getItem('slushay_word_color') === '1');
   useEffect(() => {
-    localStorage.setItem('slushay_font', String(ruFontSize));
-    localStorage.setItem('slushay_leading', String(lineHeight));
-    localStorage.setItem('slushay_word_color', showMasteryColors ? '1' : '0');
-    localStorage.setItem('slushay_display_mode', displayMode);
-    localStorage.setItem('slushay_word_lead_ms', String(wordLeadMs));
-    localStorage.setItem('slushay_stress_mode', stressMode);
-    localStorage.setItem('slushay_stress_hint', showAmbiguousHint ? '1' : '0');
-    localStorage.setItem('slushay_copy_stress', copyWithStress ? '1' : '0');
+    preferences.setItem('slushay_font', String(ruFontSize));
+    preferences.setItem('slushay_leading', String(lineHeight));
+    preferences.setItem('slushay_word_color', showMasteryColors ? '1' : '0');
+    preferences.setItem('slushay_display_mode', displayMode);
+    preferences.setItem('slushay_word_lead_ms', String(wordLeadMs));
+    preferences.setItem('slushay_stress_mode', stressMode);
+    preferences.setItem('slushay_stress_hint', showAmbiguousHint ? '1' : '0');
+    preferences.setItem('slushay_copy_stress', copyWithStress ? '1' : '0');
   }, [ruFontSize, lineHeight, showMasteryColors, displayMode, wordLeadMs, stressMode, showAmbiguousHint, copyWithStress]);
 
   // Modals & batch translate & pipeline repair menu
@@ -876,10 +877,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     if (!body || loadedId.current !== videoId) return;
     pendingSave.current = '';
     try {
-      const res = await fetch('/api/videos/' + videoId, {
-        method: 'PATCH', body, keepalive: true, headers: { 'Content-Type': 'application/json' },
-      });
-      if (!res.ok) throw new Error();
+      await api.saveProgress(videoId, body);
       setSavingFailed(false);
     } catch {
       if (!pendingSave.current) pendingSave.current = body;
@@ -1023,7 +1021,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const handleVolumeChange = useCallback((nextVol: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(nextVol)));
     setVolume(clamped);
-    localStorage.setItem('slushay_volume', String(clamped));
+    preferences.setItem('slushay_volume', String(clamped));
     setMuted(clamped === 0);
     setYtReportsMuted(clamped === 0);
     adapterRef.current?.setVolume(clamped);
@@ -1034,7 +1032,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     if (currentlyMuted) {
       const restoreVol = volume > 0 ? volume : 80;
       setVolume(restoreVol);
-      localStorage.setItem('slushay_volume', String(restoreVol));
+      preferences.setItem('slushay_volume', String(restoreVol));
       setMuted(false);
       setYtReportsMuted(false);
       adapterRef.current?.setVolume(restoreVol);
