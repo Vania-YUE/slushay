@@ -238,9 +238,9 @@ def stress_override(payload: StressOverrideRequest):
                 raise HTTPException(422, "请保留原词并标注一个重读元音")
             now = utc_now()
             conn.execute(
-                """INSERT INTO stress_overrides
+                """INSERT INTO main.stress_overrides
                 (normalized_surface,lemma,context_hash,stressed_form,stress_positions_json,note,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(normalized_surface,lemma,context_hash)
+                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id, normalized_surface,lemma,context_hash)
                 DO UPDATE SET stressed_form=excluded.stressed_form, stress_positions_json=excluded.stress_positions_json,
                 note=excluded.note,updated_at=excluded.updated_at""",
                 (
@@ -256,10 +256,10 @@ def stress_override(payload: StressOverrideRequest):
             )
         elif payload.action == "clear":
             conn.execute(
-                "DELETE FROM stress_overrides WHERE normalized_surface=? AND lemma=? AND context_hash=?",
+                "DELETE FROM main.stress_overrides WHERE user_id=current_user_id() AND normalized_surface=? AND lemma=? AND context_hash=?",
                 (word, lemma, ctx),
             )
-        conn.execute("DELETE FROM stress_cache WHERE surface=?", (word,))
+        conn.execute("DELETE FROM main.stress_cache WHERE user_id=current_user_id() AND surface=?", (word,))
         refresh_tokens(conn, word=word)
         return RussianStressResolver(conn).resolve_word(
             payload.surface, payload.sentence, lemma

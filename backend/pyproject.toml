@@ -16,6 +16,8 @@ dependencies = [
     "razdel>=0.5.0",
     "socksio>=1.0.0",
     "PySocks>=1.7.1",
+    "pyjwt>=2.10",
+    "pwdlib[argon2]>=0.2",
 ]
 
 [dependency-groups]

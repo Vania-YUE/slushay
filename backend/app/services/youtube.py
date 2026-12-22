@@ -29,6 +29,7 @@ from youtube_transcript_api._errors import (
     VideoUnavailable,
 )
 
+from app.tenancy import as_user, run_owned, user_id, ADMIN_ID
 from app.db import get_conn, utc_now
 from app.services.study_rows import is_russian_track, missing_count
 from app.services import asr, youtube_panel
@@ -110,7 +111,7 @@ def cancel_job(conn: sqlite3.Connection, video_id: int, job_id: str | None) -> b
     now = utc_now()
     cur = conn.execute(
         """
-        UPDATE videos
+        UPDATE main.videos
         SET caption_state = CASE WHEN caption_state IN ('fetching', 'checking') THEN 'cancelled' ELSE caption_state END,
             pipeline_stage = CASE WHEN caption_state IN ('fetching', 'checking') THEN 'CANCELLED' ELSE pipeline_stage END,
             caption_job = '',
@@ -118,7 +119,7 @@ def cancel_job(conn: sqlite3.Connection, video_id: int, job_id: str | None) -> b
             caption_error_code = CASE WHEN caption_state IN ('fetching', 'checking') THEN 'TASK_INTERRUPTED' ELSE caption_error_code END,
             caption_heartbeat_at = ?,
             updated_at = ?
-        WHERE id = ?
+        WHERE user_id=current_user_id() AND id = ?
         """,
         (now, now, video_id),
     )
@@ -156,10 +157,10 @@ def recover_stale_job(conn: sqlite3.Connection, video_id: int | None = None) -> 
             # A service restart can strand a saved lesson in the translating state.
             if (now_dt - last_dt).total_seconds() > 300:
                 recovered += conn.execute(
-                    """UPDATE videos SET pipeline_stage='partial', caption_job='', pipeline_progress=100,
+                    """UPDATE main.videos SET pipeline_stage='partial', caption_job='', pipeline_progress=100,
                           caption_message='后台翻译已中断，原文和已译内容已保留，可补全缺失翻译。',
                           caption_error_code='TASK_INTERRUPTED', updated_at=?
-                       WHERE id=? AND caption_state='ready' AND caption_job=? AND pipeline_stage=?
+                       WHERE user_id=current_user_id() AND id=? AND caption_state='ready' AND caption_job=? AND pipeline_stage=?
                        AND caption_heartbeat_at IS ?""",
                     (now_iso, r["id"], r["caption_job"], r["pipeline_stage"], r["caption_heartbeat_at"]),
                 ).rowcount
@@ -170,7 +171,7 @@ def recover_stale_job(conn: sqlite3.Connection, video_id: int | None = None) -> 
                     _CANCELLED_JOBS.add(r["caption_job"])
             conn.execute(
                 """
-                UPDATE videos
+                UPDATE main.videos
                 SET caption_state = 'failed',
                     pipeline_stage = 'FAILED',
                     caption_job = '',
@@ -178,7 +179,7 @@ def recover_stale_job(conn: sqlite3.Connection, video_id: int | None = None) -> 
                     caption_message = '任务长时间无心跳响应，已自动释放，请点击「重试获取字幕」',
                     caption_heartbeat_at = ?,
                     updated_at = ?
-                WHERE id = ? AND caption_state IN ('fetching', 'checking')
+                WHERE user_id=current_user_id() AND id = ? AND caption_state IN ('fetching', 'checking')
                 """,
                 (now_iso, now_iso, r["id"]),
             )
@@ -441,10 +442,10 @@ def get_youtube_proxy_settings() -> dict[str, Any]:
     youtube_proxy = ""
     auto_heal_enabled = True
     try:
-        with get_conn() as conn:
+        with get_conn(system=True) as conn:
             row = conn.execute(
-                "SELECT value_json FROM app_settings WHERE key = ?",
-                (_YOUTUBE_PROXY_SETTING_KEY,),
+                "SELECT value_json FROM app_settings WHERE user_id=? AND key = ?",
+                (ADMIN_ID, _YOUTUBE_PROXY_SETTING_KEY),
             ).fetchone()
             if row and row["value_json"]:
                 data = json.loads(row["value_json"])
@@ -475,8 +476,8 @@ def save_youtube_proxy_settings(
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO app_settings (key, value_json) VALUES (?, ?)
-            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+            INSERT INTO main.app_settings (key, value_json) VALUES (?, ?)
+            ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json
             """,
             (_YOUTUBE_PROXY_SETTING_KEY, json.dumps(payload, ensure_ascii=False)),
         )
@@ -2362,12 +2363,12 @@ def save_caption_cache(conn: sqlite3.Connection, bundle: TrackBundle) -> None:
     gen_val = None if bundle.is_generated is None else (1 if bundle.is_generated else 0)
     conn.execute(
         """
-        INSERT INTO caption_cache (
+        INSERT INTO main.caption_cache (
             youtube_id, language_code, track_lang, is_generated, extractor_level,
             title, channel, duration_ms, raw_cues_json, words_json,
             aux_zh_json, aux_en_json, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(youtube_id, language_code) DO UPDATE SET
+        ON CONFLICT(user_id, youtube_id, language_code) DO UPDATE SET
             track_lang = excluded.track_lang,
             is_generated = excluded.is_generated,
             extractor_level = excluded.extractor_level,
@@ -2487,9 +2488,9 @@ def _update_caption_cache_words(conn: sqlite3.Connection, yt_id: str, lang: str,
     try:
         conn.execute(
             """
-            UPDATE caption_cache
+            UPDATE main.caption_cache
             SET words_json = ?, updated_at = ?
-            WHERE youtube_id = ? AND language_code = ?
+            WHERE user_id=current_user_id() AND youtube_id = ? AND language_code = ?
             """,
             (serialized, utc_now(), yt_id, lang),
         )
@@ -2525,12 +2526,12 @@ def _apply_word_stream_to_video(
         for s_row, ps in zip(sents, prepared):
             if s_row.get("is_edited"):
                 conn.execute(
-                    "UPDATE sentences SET timing_source = ? WHERE id = ?",
+                    "UPDATE main.sentences SET timing_source = ? WHERE user_id=current_user_id() AND id = ?",
                     (ps.timing_source, s_row["id"]),
                 )
             else:
                 conn.execute(
-                    "UPDATE sentences SET start_ms = ?, end_ms = ?, timing_source = ? WHERE id = ?",
+                    "UPDATE main.sentences SET start_ms = ?, end_ms = ?, timing_source = ? WHERE user_id=current_user_id() AND id = ?",
                     (ps.start_ms, ps.end_ms, ps.timing_source, s_row["id"]),
                 )
             _upsert_tokens_for_sentence(
@@ -2542,25 +2543,25 @@ def _apply_word_stream_to_video(
         if update_caption_message:
             conn.execute(
                 """
-                UPDATE videos
+                UPDATE main.videos
                 SET word_timing_source = ?,
                     word_timing_coverage = ?,
                     caption_message = ?,
                     verification_level = CASE WHEN verification_level='' THEN 'stageB_dual_track' ELSE verification_level END,
                     updated_at = ?
-                WHERE id = ?
+                WHERE user_id=current_user_id() AND id = ?
                 """,
                 (word_src, round(cov, 3), f"字幕已就绪 · {src_label} {pct}%", now, vid),
             )
         else:
             conn.execute(
                 """
-                UPDATE videos
+                UPDATE main.videos
                 SET word_timing_source = ?,
                     word_timing_coverage = ?,
                     verification_level = CASE WHEN verification_level='' THEN 'stageB_dual_track' ELSE verification_level END,
                     updated_at = ?
-                WHERE id = ?
+                WHERE user_id=current_user_id() AND id = ?
                 """,
                 (word_src, round(cov, 3), now, vid),
             )
@@ -2680,10 +2681,10 @@ class WordTimingHealer:
             "running": running,
             "pending_count": len(pending_ids),
             "pending_video_ids": pending_ids,
-            "upgraded_count": upgraded,
-            "current_video_id": cur_vid,
+            "upgraded_count": upgraded if user_id() == ADMIN_ID else 0,
+            "current_video_id": cur_vid if cur_vid in pending_ids else None,
             "last_error_code": err_code,
-            "last_message": last_msg,
+            "last_message": last_msg if user_id() == ADMIN_ID else "",
             "last_run_at": last_at,
             "cooldown_remaining_sec": rem,
         }
@@ -2782,7 +2783,14 @@ class WordTimingHealer:
             if not cfg["auto_heal_enabled"]:
                 self._wake_event.wait(timeout=180.0)
                 continue
-            res = self.heal_once()
+            with get_conn(system=True) as conn:
+                owners = [r[0] for r in conn.execute("SELECT id FROM users WHERE is_active=1")]
+            res = {"action": "idle"}
+            for uid in owners:
+                with as_user(uid):
+                    res = self.heal_once()
+                if res.get("action") != "idle":
+                    break
             act = res.get("action")
             if act == "upgraded":
                 # Gentle pacing between successful upgrades so we don't burst YouTube
@@ -2812,7 +2820,7 @@ def enqueue(conn, tasks, video, action: str = "full", force: bool = False):
             last = last.replace(tzinfo=timezone.utc)
         remaining = 60 - int((datetime.now(timezone.utc) - last).total_seconds())
         if remaining > 0:
-            conn.execute("UPDATE videos SET caption_message=? WHERE id=?",
+            conn.execute("UPDATE main.videos SET caption_message=? WHERE user_id=current_user_id() AND id=?",
                          (f"YouTube 返回 429 限流，请在 {remaining} 秒后重试。", video["id"]))
             return
     job = uuid4().hex
@@ -2827,7 +2835,7 @@ def enqueue(conn, tasks, video, action: str = "full", force: bool = False):
     now = utc_now()
     conn.execute(
         """
-        UPDATE videos
+        UPDATE main.videos
         SET caption_job = ?,
             caption_state = ?,
             pipeline_stage = ?,
@@ -2837,11 +2845,11 @@ def enqueue(conn, tasks, video, action: str = "full", force: bool = False):
             caption_started_at = ?,
             caption_heartbeat_at = ?,
             caption_attempt_count = COALESCE(caption_attempt_count, 0) + 1
-        WHERE id = ?
+        WHERE user_id=current_user_id() AND id = ?
         """,
         (job, "ready" if action == "retranslate" else "fetching", stage, prog, msg, now, now, video["id"]),
     )
-    tasks.add_task(process, dict(video), job, action, force)
+    tasks.add_task(run_owned, user_id(), process, dict(video), job, action, force)
 
 
 def _retrieve_with_recovery(yt, lang, job, tracer, progress):
@@ -2917,7 +2925,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                 sets.append("caption_job = ''")
             vals.extend([vid, job])
             return conn.execute(
-                f"UPDATE videos SET {', '.join(sets)} WHERE id = ? AND caption_job = ?",
+                f"UPDATE main.videos SET {', '.join(sets)} WHERE user_id=current_user_id() AND id = ? AND caption_job = ?",
                 vals,
             ).rowcount
 
@@ -2969,7 +2977,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                 if meta["title"]:
                     with get_conn() as conn:
                         conn.execute(
-                            "UPDATE videos SET title = ?, channel = COALESCE(NULLIF(channel, ''), ?) WHERE id = ?",
+                            "UPDATE main.videos SET title = ?, channel = COALESCE(NULLIF(channel, ''), ?) WHERE user_id=current_user_id() AND id = ?",
                             (meta["title"], meta["channel"], vid),
                         )
 
@@ -3025,7 +3033,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                         ver = asr.verify_audio_samples(yt, lang, rows_s, vrow["duration_ms"], job)
                         with get_conn() as conn:
                             conn.execute(
-                                "UPDATE videos SET verification_level = ?, caption_message = ?, updated_at = ? WHERE id = ?",
+                                "UPDATE main.videos SET verification_level = ?, caption_message = ?, updated_at = ? WHERE user_id=current_user_id() AND id = ?",
                                 ("stageC_audio_verified" if ver.get("verified") else vrow["verification_level"], ver["message"], utc_now(), vid),
                             )
                     except Exception as exc:
@@ -3068,7 +3076,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                         summary = prev_msg or f"字幕与词轴已更新（词级对齐 {cov_pct}%）"
                     conn.execute(
                         """
-                        UPDATE videos
+                        UPDATE main.videos
                         SET caption_state = 'ready',
                             caption_job = '',
                             pipeline_stage = ?,
@@ -3076,7 +3084,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                             caption_message = ?,
                             caption_diagnostics_json = ?,
                             updated_at = ?
-                        WHERE id = ? AND caption_job = ?
+                        WHERE user_id=current_user_id() AND id = ? AND caption_job = ?
                         """,
                         ("partial" if still_missing else "completed", summary, tracer.to_json(), utc_now(), vid, job),
                     )
@@ -3129,7 +3137,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                 ):
                     with get_conn() as conn:
                         conn.execute(
-                            "UPDATE videos SET language_code = ?, updated_at = ? WHERE id = ? AND caption_job = ?",
+                            "UPDATE main.videos SET language_code = ?, updated_at = ? WHERE user_id=current_user_id() AND id = ? AND caption_job = ?",
                             (det_lang, utc_now(), vid, job),
                         )
                     lang = det_lang
@@ -3160,7 +3168,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             if allow_reconcile or lang == "auto":
                 with get_conn() as conn:
                     conn.execute(
-                        "UPDATE videos SET language_code = ?, updated_at = ? WHERE id = ? AND caption_job = ?",
+                        "UPDATE main.videos SET language_code = ?, updated_at = ? WHERE user_id=current_user_id() AND id = ? AND caption_job = ?",
                         (bundle.course_lang, utc_now(), vid, job),
                     )
             lang = bundle.course_lang
@@ -3226,7 +3234,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             final_msg = f"{bundle.verification_summary}{tr_note}"
             conn.execute(
                 """
-                UPDATE videos
+                UPDATE main.videos
                 SET caption_state = 'ready',
                     caption_job = '',
                     pipeline_stage = ?,
@@ -3235,7 +3243,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                     caption_error_code = '',
                     caption_diagnostics_json = ?,
                     updated_at = ?
-                WHERE id = ? AND caption_job = ?
+                WHERE user_id=current_user_id() AND id = ? AND caption_job = ?
                 """,
                 ("partial" if still_missing else "completed", final_msg, tracer.to_json(), utc_now(), vid, job),
             )
@@ -3267,7 +3275,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                 if basic_saved:
                     conn.execute(
                         """
-                        UPDATE videos
+                        UPDATE main.videos
                         SET caption_state = 'ready',
                             pipeline_stage = 'partial',
                             pipeline_progress = 100,
@@ -3275,14 +3283,14 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                             caption_heartbeat_at = ?,
                             caption_diagnostics_json = ?,
                             updated_at = ?
-                        WHERE id = ? AND caption_job = ?
+                        WHERE user_id=current_user_id() AND id = ? AND caption_job = ?
                         """,
                         (now, tracer.to_json(), now, vid, job),
                     )
                 else:
                     conn.execute(
                         """
-                        UPDATE videos
+                        UPDATE main.videos
                         SET caption_state = 'failed',
                             pipeline_stage = 'FAILED',
                             caption_job = '',
@@ -3291,7 +3299,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                             caption_heartbeat_at = ?,
                             caption_diagnostics_json = ?,
                             updated_at = ?
-                        WHERE id = ? AND caption_job = ?
+                        WHERE user_id=current_user_id() AND id = ? AND caption_job = ?
                         """,
                         (now, tracer.to_json(), now, vid, job),
                     )
@@ -3312,7 +3320,7 @@ def enqueue_local_audio(
     is_align = mode == "align"
     conn.execute(
         """
-        UPDATE videos
+        UPDATE main.videos
         SET caption_job = ?,
             caption_state = ?,
             pipeline_stage = ?,
@@ -3322,7 +3330,7 @@ def enqueue_local_audio(
             caption_started_at = ?,
             caption_heartbeat_at = ?,
             caption_attempt_count = COALESCE(caption_attempt_count, 0) + 1
-        WHERE id = ?
+        WHERE user_id=current_user_id() AND id = ?
         """,
         (
             job,
@@ -3334,7 +3342,7 @@ def enqueue_local_audio(
             video["id"],
         ),
     )
-    tasks.add_task(process_local_audio, dict(video), job, str(audio_path), mode)
+    tasks.add_task(run_owned, user_id(), process_local_audio, dict(video), job, str(audio_path), mode)
     return job
 
 
@@ -3370,7 +3378,7 @@ def process_local_audio(video: dict[str, Any], job: str, audio_path_str: str, mo
             if clear_job:
                 sets.append("caption_job = ''")
             vals.extend([vid, job])
-            return conn.execute(f"UPDATE videos SET {', '.join(sets)} WHERE id = ? AND caption_job = ?", vals).rowcount
+            return conn.execute(f"UPDATE main.videos SET {', '.join(sets)} WHERE user_id=current_user_id() AND id = ? AND caption_job = ?", vals).rowcount
 
     try:
         mark(

@@ -100,7 +100,7 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
                     if f"({yt_id})" in (new_title or ""):
                         new_title = title
                     conn.execute(
-                        "UPDATE videos SET language_code = 'auto', title = ?, caption_error_code = '', updated_at = ? WHERE id = ?",
+                        "UPDATE main.videos SET language_code = 'auto', title = ?, caption_error_code = '', updated_at = ? WHERE user_id=current_user_id() AND id = ?",
                         (new_title, now, old["id"]),
                     )
                     old = conn.execute("SELECT * FROM videos WHERE id = ?", (old["id"],)).fetchone()
@@ -112,7 +112,7 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
             return dict(old)
         cur = conn.execute(
             """
-            INSERT INTO videos (youtube_id, url, title, channel, duration_ms, thumbnail_url, language_code, created_at, updated_at)
+            INSERT INTO main.videos (youtube_id, url, title, channel, duration_ms, thumbnail_url, language_code, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (yt_id, canonical_url, title, payload.channel.strip(), payload.duration_ms, thumb, req_lang, now, now),
@@ -270,7 +270,9 @@ def retry(video_id: int, tasks: BackgroundTasks):
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()
-        if not row or row["channel"] == "Слушай Built-in Fixture":
+        if not row:
+            raise HTTPException(404, "课程不存在")
+        if row["channel"] == "Слушай Built-in Fixture":
             raise HTTPException(400, "仅支持真实视频课程")
         enqueue(conn, tasks, row, action="full", force=True)
         return dict(conn.execute(
@@ -337,7 +339,7 @@ def seed_sample_video(language_code: str = "ru"):
 
         cur = conn.execute(
             """
-            INSERT INTO videos (youtube_id, url, title, channel, duration_ms, thumbnail_url, language_code, created_at, updated_at)
+            INSERT INTO main.videos (youtube_id, url, title, channel, duration_ms, thumbnail_url, language_code, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
@@ -457,7 +459,7 @@ def update_video(video_id: int, payload: VideoUpdate):
                 updates["title"] = f"YouTube {adapter.display_name}学习单元 ({prev['youtube_id']})"
         cols = ", ".join(f"{k} = ?" for k in updates)
         vals = list(updates.values()) + [video_id]
-        cur = conn.execute(f"UPDATE videos SET {cols} WHERE id = ?", vals)
+        cur = conn.execute(f"UPDATE main.videos SET {cols} WHERE user_id=current_user_id() AND id = ?", vals)
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
         row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
@@ -467,7 +469,38 @@ def update_video(video_id: int, payload: VideoUpdate):
 @router.delete("/{video_id}")
 def delete_video(video_id: int):
     with get_conn() as conn:
-        cur = conn.execute("DELETE FROM videos WHERE id = ?", (video_id,))
+        cur = conn.execute("DELETE FROM main.videos WHERE user_id=current_user_id() AND id = ?", (video_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
     return {"deleted": True, "video_id": video_id}
+
+@router.post("/{video_id}/captions/transcribe-cloud")
+def transcribe_cloud(video_id: int, file: UploadFile = File(...), provider_id: int | None = None):
+    from app.services.cloud_asr import MAX_BYTES, transcribe
+
+    if file.size and file.size > MAX_BYTES:
+        raise HTTPException(413, "请上传 24 MB 以内的媒体")
+    job = uuid4().hex
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "课程不存在")
+        if row["caption_job"] or row["caption_state"] in ("fetching", "checking"):
+            raise HTTPException(409, "当前课程已有字幕任务")
+        conn.execute("""UPDATE main.videos SET caption_job=?,caption_state='fetching',pipeline_stage='TRANSCRIBING',
+                     caption_heartbeat_at=? WHERE user_id=current_user_id() AND id=?""", (job, utc_now(), video_id))
+    finished = False
+    try:
+        bundle = transcribe({**dict(row), "caption_job": job}, file.file, provider_id)
+        result = ingest_sentences_for_video(video_id, "", track_lang=bundle.course_lang, bundle=bundle)
+        if not result:
+            raise HTTPException(409, "课程已更改或转写已取消")
+        finished = True
+        return result
+    finally:
+        with get_conn() as conn:
+            conn.execute("""UPDATE main.videos SET caption_job='',caption_state=?,pipeline_stage=?,
+                         pipeline_progress=?,caption_heartbeat_at=? WHERE user_id=current_user_id() AND id=? AND caption_job=?""",
+                         ("ready" if finished else row["caption_state"], "completed" if finished else row["pipeline_stage"],
+                          100 if finished else row["pipeline_progress"], row["caption_heartbeat_at"], video_id, job))

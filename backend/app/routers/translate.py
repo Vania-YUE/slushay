@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from fastapi import APIRouter, HTTPException
 
+from app.services.billing import check_endpoint, quota
 from app.db import get_conn, utc_now
 from app.schemas import (
     AIProviderCreate,
@@ -14,15 +15,18 @@ from app.schemas import (
 )
 from app.services.translation import (
     error_message,
-    get_active_provider,
     mask_api_key,
-    provider_ready,
     test_provider_connection,
     translate_text,
     translate_video_sentences,
 )
 
 router = APIRouter(prefix="/api", tags=["translate"])
+
+
+@router.get("/quota/me")
+def daily_quota():
+    return quota()
 
 
 @router.post("/translate")
@@ -42,6 +46,8 @@ async def translate_single(payload: TranslateRequest):
             allow_mock=payload.allow_mock,
             allow_web_fallback=payload.allow_mock,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=error_message(exc)) from exc
 
@@ -73,11 +79,11 @@ async def _compare_translations(payload: CompareTranslateRequest):
         if payload.provider_ids:
             placeholders = ",".join(["?"] * len(payload.provider_ids))
             prov_rows = conn.execute(
-                f"SELECT id, name, model FROM ai_providers WHERE id IN ({placeholders}) ORDER BY id ASC",
+                f"SELECT id, name, model FROM ai_providers WHERE service='translation' AND id IN ({placeholders}) ORDER BY id ASC",
                 payload.provider_ids,
             ).fetchall()
         else:
-            prov_rows = conn.execute("SELECT id, name, model FROM ai_providers ORDER BY is_default DESC, id ASC").fetchall()
+            prov_rows = conn.execute("SELECT id, name, model FROM ai_providers WHERE service='translation' ORDER BY is_default DESC, id ASC").fetchall()
 
     providers = [dict(r) for r in prov_rows]
 
@@ -145,6 +151,8 @@ async def translate_batch(payload: BatchTranslateRequest):
             provider_id=payload.provider_id,
             force=False,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=error_message(exc)) from exc
 
@@ -164,16 +172,17 @@ def list_providers():
 
 @router.post("/providers")
 def create_provider(payload: AIProviderCreate):
+    check_endpoint(payload.base_url.strip())
     now = utc_now()
     with get_conn() as conn:
         if payload.is_default:
-            conn.execute("UPDATE ai_providers SET is_default = 0")
+            conn.execute("UPDATE main.ai_providers SET is_default = 0 WHERE user_id=current_user_id() AND service=?", (payload.service,))
         cur = conn.execute(
             """
-            INSERT INTO ai_providers (
+            INSERT INTO main.ai_providers (
                 name, base_url, api_key, model, temperature, system_prompt,
-                timeout_sec, max_concurrency, budget_limit_usd, is_default, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                timeout_sec, max_concurrency, budget_limit_usd, is_default, created_at, service
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.name.strip(),
@@ -186,7 +195,7 @@ def create_provider(payload: AIProviderCreate):
                 payload.max_concurrency,
                 payload.budget_limit_usd,
                 1 if payload.is_default else 0,
-                now,
+                now, payload.service,
             ),
         )
         row = dict(conn.execute("SELECT * FROM ai_providers WHERE id = ?", (cur.lastrowid,)).fetchone())
@@ -201,16 +210,17 @@ def update_provider(provider_id: int, payload: AIProviderUpdate):
     if not updates:
         raise HTTPException(status_code=400, detail="无更新字段")
     with get_conn() as conn:
-        current = conn.execute("SELECT base_url, api_key FROM ai_providers WHERE id = ?", (provider_id,)).fetchone()
+        current = conn.execute("SELECT base_url, api_key, service FROM ai_providers WHERE id = ?", (provider_id,)).fetchone()
         if not current:
             raise HTTPException(status_code=404, detail="Provider 不存在")
         if "base_url" in updates:
             updates["base_url"] = updates["base_url"].strip().rstrip("/")
+            check_endpoint(updates["base_url"])
             if (current["api_key"] and updates["base_url"] != current["base_url"].rstrip("/")
                     and not updates.get("api_key", "").strip()):
                 raise HTTPException(status_code=400, detail="更改接口地址时请重新输入密钥，以免将旧密钥发送到新地址。")
         if updates.get("is_default"):
-            conn.execute("UPDATE ai_providers SET is_default = 0")
+            conn.execute("UPDATE main.ai_providers SET is_default = 0 WHERE user_id=current_user_id() AND service=?", (current["service"],))
             updates["is_default"] = 1
         elif "is_default" in updates:
             updates["is_default"] = 0
@@ -219,7 +229,7 @@ def update_provider(provider_id: int, payload: AIProviderUpdate):
             updates.pop("api_key")
         if updates:
             cols = ", ".join(f"{k} = ?" for k in updates)
-            cur = conn.execute(f"UPDATE ai_providers SET {cols} WHERE id = ?", list(updates.values()) + [provider_id])
+            cur = conn.execute(f"UPDATE main.ai_providers SET {cols} WHERE user_id=current_user_id() AND id = ?", list(updates.values()) + [provider_id])
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail="Provider 不存在")
         row = dict(conn.execute("SELECT * FROM ai_providers WHERE id = ?", (provider_id,)).fetchone())
@@ -231,7 +241,7 @@ def update_provider(provider_id: int, payload: AIProviderUpdate):
 @router.delete("/providers/{provider_id}")
 def delete_provider(provider_id: int):
     with get_conn() as conn:
-        cur = conn.execute("DELETE FROM ai_providers WHERE id = ?", (provider_id,))
+        cur = conn.execute("DELETE FROM main.ai_providers WHERE user_id=current_user_id() AND id = ?", (provider_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Provider 不存在")
     return {"deleted": True}
@@ -259,7 +269,7 @@ def list_dictionaries(language_code: str | None = None):
 def create_dictionary(payload: DictionarySourceCreate):
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO dictionary_sources (name, url_template, kind, enabled, sort_order, language_code) VALUES (?, ?, ?, ?, 99, ?)",
+            "INSERT INTO main.dictionary_sources (name, url_template, kind, enabled, sort_order, language_code) VALUES (?, ?, ?, ?, 99, ?)",
             (payload.name.strip(), payload.url_template.strip(), payload.kind, 1 if payload.enabled else 0, payload.language_code),
         )
         row = conn.execute("SELECT * FROM dictionary_sources WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -269,5 +279,9 @@ def create_dictionary(payload: DictionarySourceCreate):
 @router.delete("/dictionaries/{dict_id}")
 def delete_dictionary(dict_id: int):
     with get_conn() as conn:
-        conn.execute("DELETE FROM dictionary_sources WHERE id = ?", (dict_id,))
+        deleted = conn.execute(
+            "DELETE FROM main.dictionary_sources WHERE user_id=current_user_id() AND id = ?", (dict_id,)
+        )
+        if not deleted.rowcount:
+            raise HTTPException(404, "词典不存在")
     return {"deleted": True}

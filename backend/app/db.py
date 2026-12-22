@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from app.tenancy import ADMIN_ID, scope_connection
+
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = ROOT_DIR / "data" / "slushay.db"
 
@@ -24,7 +26,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def connect(db_path: Path | None = None) -> sqlite3.Connection:
+def _open(db_path: Path | None = None) -> sqlite3.Connection:
     path = db_path or get_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
@@ -35,9 +37,19 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+def connect(db_path: Path | None = None) -> sqlite3.Connection:
+    conn = _open(db_path)
+    try:
+        scope_connection(conn, PRIVATE_TABLES)
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
 @contextmanager
-def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
-    conn = connect(db_path)
+def get_conn(db_path: Path | None = None, *, system: bool = False) -> Iterator[sqlite3.Connection]:
+    conn = _open(db_path) if system else connect(db_path)
     try:
         yield conn
         conn.commit()
@@ -49,6 +61,23 @@ def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
 
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT,
+    role TEXT NOT NULL DEFAULT 'user',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_quotas (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    usage_date TEXT NOT NULL,
+    service TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0 CHECK (used >= 0),
+    reserved INTEGER NOT NULL DEFAULT 0 CHECK (reserved >= 0),
+    PRIMARY KEY(user_id, usage_date, service)
+);
+
 CREATE TABLE IF NOT EXISTS videos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     youtube_id TEXT NOT NULL,
@@ -64,7 +93,22 @@ CREATE TABLE IF NOT EXISTS videos (
     lag_ms INTEGER DEFAULT 0,
     embed_status TEXT DEFAULT 'unknown',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    caption_state TEXT NOT NULL DEFAULT '',
+    caption_message TEXT NOT NULL DEFAULT '',
+    caption_job TEXT NOT NULL DEFAULT '',
+    pipeline_stage TEXT NOT NULL DEFAULT '',
+    verification_level TEXT NOT NULL DEFAULT '',
+    word_timing_source TEXT NOT NULL DEFAULT '',
+    caption_error_code TEXT NOT NULL DEFAULT '',
+    caption_started_at TEXT NOT NULL DEFAULT '',
+    caption_heartbeat_at TEXT NOT NULL DEFAULT '',
+    caption_attempt_count INTEGER NOT NULL DEFAULT 0,
+    caption_diagnostics_json TEXT NOT NULL DEFAULT '{}',
+    pipeline_progress INTEGER NOT NULL DEFAULT 0,
+    word_timing_coverage REAL NOT NULL DEFAULT 0,
+    language_code TEXT NOT NULL DEFAULT 'ru',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS raw_cues (
@@ -76,9 +120,11 @@ CREATE TABLE IF NOT EXISTS raw_cues (
     end_ms INTEGER NOT NULL,
     raw_text TEXT NOT NULL,
     source_type TEXT NOT NULL DEFAULT 'srt',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    words_json TEXT NOT NULL DEFAULT '[]',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
 );
-CREATE INDEX IF NOT EXISTS idx_raw_cues_video_lang ON raw_cues(video_id, track_lang, cue_index);
+CREATE INDEX IF NOT EXISTS idx_raw_cues_video_lang ON raw_cues(user_id, video_id, track_lang, cue_index);
 
 CREATE TABLE IF NOT EXISTS sentences (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -96,9 +142,13 @@ CREATE TABLE IF NOT EXISTS sentences (
     original_start_ms INTEGER NOT NULL,
     original_end_ms INTEGER NOT NULL,
     bookmarked INTEGER NOT NULL DEFAULT 0,
-    note TEXT DEFAULT ''
+    note TEXT DEFAULT '',
+    timing_source TEXT NOT NULL DEFAULT '',
+    translation_state TEXT NOT NULL DEFAULT '',
+    segmentation_source TEXT NOT NULL DEFAULT '',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
 );
-CREATE INDEX IF NOT EXISTS idx_sentences_video_seq ON sentences(video_id, seq_index);
+CREATE INDEX IF NOT EXISTS idx_sentences_video_seq ON sentences(user_id, video_id, seq_index);
 
 CREATE TABLE IF NOT EXISTS lemmas (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,9 +165,11 @@ CREATE TABLE IF NOT EXISTS lemmas (
     notes TEXT DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(lemma, pos)
+    language_code TEXT NOT NULL DEFAULT 'ru',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    UNIQUE(user_id, language_code, lemma, pos)
 );
-CREATE INDEX IF NOT EXISTS idx_lemmas_normalized ON lemmas(normalized);
+CREATE INDEX IF NOT EXISTS idx_lemmas_normalized ON lemmas(user_id, normalized);
 
 CREATE TABLE IF NOT EXISTS word_forms (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,10 +189,17 @@ CREATE TABLE IF NOT EXISTS word_forms (
     morph_tags_json TEXT NOT NULL DEFAULT '{}',
     candidates_json TEXT NOT NULL DEFAULT '[]',
     is_ambiguous INTEGER NOT NULL DEFAULT 0,
-    UNIQUE(normalized, lemma_id, pos, case_tag, number_tag, tense_tag, person_tag)
+    language_code TEXT NOT NULL DEFAULT 'ru',
+    stress_source TEXT NOT NULL DEFAULT '',
+    stress_source_ref TEXT NOT NULL DEFAULT '',
+    stress_positions_json TEXT NOT NULL DEFAULT '[]',
+    stress_alternatives_json TEXT NOT NULL DEFAULT '[]',
+    stress_conflict TEXT NOT NULL DEFAULT '',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    UNIQUE(user_id, normalized, lemma_id, pos, case_tag, number_tag, tense_tag, person_tag)
 );
-CREATE INDEX IF NOT EXISTS idx_word_forms_normalized ON word_forms(normalized);
-CREATE INDEX IF NOT EXISTS idx_word_forms_lemma ON word_forms(lemma_id);
+CREATE INDEX IF NOT EXISTS idx_word_forms_normalized ON word_forms(user_id, normalized);
+CREATE INDEX IF NOT EXISTS idx_word_forms_lemma ON word_forms(user_id, lemma_id);
 
 CREATE TABLE IF NOT EXISTS token_occurrences (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,11 +212,23 @@ CREATE TABLE IF NOT EXISTS token_occurrences (
     end_char INTEGER NOT NULL,
     word_form_id INTEGER REFERENCES word_forms(id) ON DELETE SET NULL,
     lemma_id INTEGER REFERENCES lemmas(id) ON DELETE SET NULL,
-    is_punctuation INTEGER NOT NULL DEFAULT 0
+    is_punctuation INTEGER NOT NULL DEFAULT 0,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    timing_source TEXT NOT NULL DEFAULT '',
+    confidence REAL NOT NULL DEFAULT 0,
+    stressed_surface TEXT NOT NULL DEFAULT '',
+    stress_confidence TEXT NOT NULL DEFAULT '',
+    stress_source TEXT NOT NULL DEFAULT '',
+    stress_source_ref TEXT NOT NULL DEFAULT '',
+    stress_positions_json TEXT NOT NULL DEFAULT '[]',
+    stress_alternatives_json TEXT NOT NULL DEFAULT '[]',
+    stress_conflict TEXT NOT NULL DEFAULT '',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
 );
-CREATE INDEX IF NOT EXISTS idx_tokens_sentence ON token_occurrences(sentence_id, token_index);
-CREATE INDEX IF NOT EXISTS idx_tokens_lemma ON token_occurrences(lemma_id);
-CREATE INDEX IF NOT EXISTS idx_tokens_video ON token_occurrences(video_id);
+CREATE INDEX IF NOT EXISTS idx_tokens_sentence ON token_occurrences(user_id, sentence_id, token_index);
+CREATE INDEX IF NOT EXISTS idx_tokens_lemma ON token_occurrences(user_id, lemma_id);
+CREATE INDEX IF NOT EXISTS idx_tokens_video ON token_occurrences(user_id, video_id);
 
 CREATE TABLE IF NOT EXISTS senses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -166,7 +237,8 @@ CREATE TABLE IF NOT EXISTS senses (
     meaning_en TEXT DEFAULT '',
     register TEXT DEFAULT 'neutral',
     example_ru TEXT DEFAULT '',
-    source TEXT DEFAULT 'local'
+    source TEXT DEFAULT 'local',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS phrases (
@@ -180,7 +252,8 @@ CREATE TABLE IF NOT EXISTS phrases (
     video_id INTEGER REFERENCES videos(id) ON DELETE SET NULL,
     start_ms INTEGER DEFAULT 0,
     mastery_status TEXT NOT NULL DEFAULT 'New',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS corpus_items (
@@ -203,10 +276,12 @@ CREATE TABLE IF NOT EXISTS corpus_items (
     mastery_status TEXT NOT NULL DEFAULT 'Learning',
     note TEXT DEFAULT '',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    language_code TEXT NOT NULL DEFAULT 'ru',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
 );
-CREATE INDEX IF NOT EXISTS idx_corpus_lemma ON corpus_items(lemma_id);
-CREATE INDEX IF NOT EXISTS idx_corpus_normalized ON corpus_items(normalized);
+CREATE INDEX IF NOT EXISTS idx_corpus_lemma ON corpus_items(user_id, lemma_id);
+CREATE INDEX IF NOT EXISTS idx_corpus_normalized ON corpus_items(user_id, normalized);
 
 CREATE TABLE IF NOT EXISTS learning_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -217,7 +292,8 @@ CREATE TABLE IF NOT EXISTS learning_records (
     exposure_count INTEGER NOT NULL DEFAULT 0,
     last_seen_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(target_type, target_id)
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    UNIQUE(user_id, target_type, target_id)
 );
 
 CREATE TABLE IF NOT EXISTS review_records (
@@ -226,11 +302,12 @@ CREATE TABLE IF NOT EXISTS review_records (
     rating INTEGER NOT NULL,
     interval_days REAL NOT NULL DEFAULT 1.0,
     ease_factor REAL NOT NULL DEFAULT 2.5,
-    reviewed_at TEXT NOT NULL
+    reviewed_at TEXT NOT NULL,
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS translation_cache (
-    cache_key TEXT PRIMARY KEY,
+    cache_key TEXT NOT NULL,
     source_text TEXT NOT NULL,
     lemma TEXT DEFAULT '',
     context_hash TEXT DEFAULT '',
@@ -241,7 +318,10 @@ CREATE TABLE IF NOT EXISTS translation_cache (
     translation_type TEXT NOT NULL,
     result_json TEXT NOT NULL,
     token_usage_json TEXT DEFAULT '{}',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    source_lang TEXT NOT NULL DEFAULT 'ru',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    PRIMARY KEY (user_id, cache_key)
 );
 
 CREATE TABLE IF NOT EXISTS ai_providers (
@@ -256,31 +336,40 @@ CREATE TABLE IF NOT EXISTS ai_providers (
     max_concurrency INTEGER NOT NULL DEFAULT 3,
     budget_limit_usd REAL NOT NULL DEFAULT 5.0,
     is_default INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    service TEXT NOT NULL DEFAULT 'translation',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS dictionary_sources (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
     url_template TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT 'external',
     enabled INTEGER NOT NULL DEFAULT 1,
-    sort_order INTEGER NOT NULL DEFAULT 0
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    language_code TEXT NOT NULL DEFAULT 'ru',
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    UNIQUE(user_id, language_code, name)
 );
 
 CREATE TABLE IF NOT EXISTS app_settings (
-    key TEXT PRIMARY KEY,
-    value_json TEXT NOT NULL
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    PRIMARY KEY (user_id, key)
 );
 
 CREATE TABLE IF NOT EXISTS stress_cache (
-    cache_key TEXT PRIMARY KEY,
+    cache_key TEXT NOT NULL,
     surface TEXT NOT NULL,
     lemma TEXT DEFAULT '',
     context_hash TEXT DEFAULT '',
     lexicon_version TEXT NOT NULL DEFAULT '',
     result_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    PRIMARY KEY (user_id, cache_key)
 );
 
 CREATE TABLE IF NOT EXISTS stress_overrides (
@@ -293,9 +382,10 @@ CREATE TABLE IF NOT EXISTS stress_overrides (
     note TEXT DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(normalized_surface, lemma, context_hash)
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    UNIQUE(user_id, normalized_surface, lemma, context_hash)
 );
-CREATE INDEX IF NOT EXISTS idx_stress_overrides_norm ON stress_overrides(normalized_surface, lemma);
+CREATE INDEX IF NOT EXISTS idx_stress_overrides_norm ON stress_overrides(user_id, normalized_surface, lemma);
 
 CREATE TABLE IF NOT EXISTS caption_cache (
     youtube_id TEXT NOT NULL,
@@ -312,7 +402,8 @@ CREATE TABLE IF NOT EXISTS caption_cache (
     aux_en_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    PRIMARY KEY (youtube_id, language_code)
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    PRIMARY KEY (user_id, youtube_id, language_code)
 );
 """
 
@@ -358,116 +449,172 @@ OPTIONAL_BACKUP_TABLES = [
 ]
 
 
-def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: str) -> None:
-    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-    if column not in existing:
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+PRIVATE_TABLES = BACKUP_TABLES + OPTIONAL_BACKUP_TABLES + ["ai_providers", "stress_cache", "caption_cache"]
+SCHEMA_VERSION = 2
+
+
+def seed_dictionaries(conn, uid):
+    conn.executemany(
+        """INSERT OR IGNORE INTO main.dictionary_sources
+        (name,url_template,kind,enabled,sort_order,language_code,user_id) VALUES (?,?,?,?,?,?,?)""",
+        [(*row, uid) for row in DEFAULT_DICTIONARIES],
+    )
+
+
+def _owner_constraints(conn):
+    for table in PRIVATE_TABLES:
+        if not any(conn.execute(f"PRAGMA index_info({idx['name']})").fetchone()["name"] == "user_id"
+                   for idx in conn.execute(f"PRAGMA index_list({table})")):
+            conn.execute(f"CREATE INDEX idx_{table}_owner ON {table}(user_id)")
+        # A plain FK only proves existence. Check ownership too, including nullable
+        # references whose ON DELETE SET NULL must leave the child's owner intact.
+        checks = []
+        for fk in conn.execute(f"PRAGMA foreign_key_list({table})"):
+            parent, col = fk["table"], fk["from"]
+            if parent != "users":
+                checks.append(f"(NEW.{col} IS NOT NULL AND NOT EXISTS "
+                              f"(SELECT 1 FROM {parent} WHERE id=NEW.{col} AND user_id=NEW.user_id))")
+        if table == "learning_records":
+            for kind, parent in (("lemma", "lemmas"), ("corpus", "corpus_items")):
+                checks.append(f"(NEW.target_type='{kind}' AND NOT EXISTS "
+                              f"(SELECT 1 FROM {parent} WHERE id=NEW.target_id AND user_id=NEW.user_id))")
+        for event in ("INSERT", "UPDATE"):
+            conditions = checks + (["NEW.user_id<>OLD.user_id"] if event == "UPDATE" else [])
+            if conditions:
+                conn.execute(f"""CREATE TRIGGER {table}_owner_{event} BEFORE {event} ON {table}
+                    WHEN {" OR ".join(conditions)}
+                    BEGIN SELECT RAISE(ABORT, 'Invalid owner reference'); END""")
+    conn.execute("CREATE INDEX idx_videos_source ON videos(user_id,language_code,youtube_id)")
+    conn.execute("CREATE INDEX idx_lemmas_lang_norm ON lemmas(user_id,language_code,normalized)")
+    conn.execute("CREATE INDEX idx_corpus_lang ON corpus_items(user_id,language_code)")
+    conn.execute("CREATE INDEX idx_dict_lang ON dictionary_sources(user_id,language_code,enabled)")
+
+
+def _migrate(conn):
+    existing = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "users" in existing:
+        raise RuntimeError("Unknown users schema, migration stopped")
+    legacy = [t for t in PRIVATE_TABLES if t in existing]
+    high_water = dict(conn.execute("SELECT name,seq FROM sqlite_sequence")) if "sqlite_sequence" in existing else {}
+    for table in legacy:
+        conn.execute(f"ALTER TABLE {table} RENAME TO old_{table}")
+        for idx in conn.execute(f"PRAGMA index_list(old_{table})").fetchall():
+            if idx["origin"] == "c":
+                name = idx["name"].replace('"', '""')
+                conn.execute(f'DROP INDEX "{name}"')
+    # executescript commits an open transaction. Keep all DDL and data copies atomic.
+    for stmt in SCHEMA_SQL.split(";"):
+        if stmt.strip():
+            conn.execute(stmt)
+    conn.execute("INSERT INTO users(id,username,role,created_at) VALUES (?, 'admin','admin',?)",
+                 (ADMIN_ID, utc_now()))
+    for table in legacy:
+        cols = [r["name"] for r in conn.execute(f"PRAGMA table_info(old_{table})")]
+        allowed = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")} - {"user_id"}
+        if not set(cols) <= allowed:
+            raise RuntimeError(f"Unexpected columns in {table}")
+        names = ",".join(cols)
+        conn.execute(f"INSERT INTO {table} ({names},user_id) SELECT {names},? FROM old_{table}", (ADMIN_ID,))
+        if conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != conn.execute(
+            f"SELECT count(*) FROM old_{table}"
+        ).fetchone()[0]:
+            raise RuntimeError(f"Migration count mismatch: {table}")
+        conn.execute(f"DROP TABLE old_{table}")
+        if table in high_water:
+            conn.execute("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name=?", (high_water[table], table))
+    _owner_constraints(conn)
+    if "dictionary_sources" not in existing:
+        seed_dictionaries(conn, ADMIN_ID)
+    if conn.execute("PRAGMA foreign_key_check").fetchone() or conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise RuntimeError("Migration integrity check failed")
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
 def init_db(db_path: Path | None = None) -> None:
-    with get_conn(db_path) as conn:
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.executescript(SCHEMA_SQL)
-        for name in ('caption_state','caption_message','caption_job','pipeline_stage','verification_level','word_timing_source','caption_error_code','caption_started_at','caption_heartbeat_at'):
-            _ensure_column(conn, "videos", name, "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "videos", "caption_attempt_count", "INTEGER NOT NULL DEFAULT 0")
-        _ensure_column(conn, "videos", "caption_diagnostics_json", "TEXT NOT NULL DEFAULT '{}'")
-        _ensure_column(conn, "videos", "pipeline_progress", "INTEGER NOT NULL DEFAULT 0")
-        _ensure_column(conn, "videos", "word_timing_coverage", "REAL NOT NULL DEFAULT 0")
-        _ensure_column(conn, "sentences", "timing_source", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "sentences", "translation_state", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "token_occurrences", "start_ms", "INTEGER")
-        _ensure_column(conn, "token_occurrences", "end_ms", "INTEGER")
-        _ensure_column(conn, "token_occurrences", "timing_source", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "token_occurrences", "confidence", "REAL NOT NULL DEFAULT 0")
-        # Non-destructive incremental V2.1 migrations (existing data defaults safely to 'ru')
-        _ensure_column(conn, "videos", "language_code", "TEXT NOT NULL DEFAULT 'ru'")
-        _ensure_column(conn, "lemmas", "language_code", "TEXT NOT NULL DEFAULT 'ru'")
-        _ensure_column(conn, "word_forms", "language_code", "TEXT NOT NULL DEFAULT 'ru'")
-        _ensure_column(conn, "corpus_items", "language_code", "TEXT NOT NULL DEFAULT 'ru'")
-        _ensure_column(conn, "translation_cache", "source_lang", "TEXT NOT NULL DEFAULT 'ru'")
-        _ensure_column(conn, "dictionary_sources", "language_code", "TEXT NOT NULL DEFAULT 'ru'")
-        # Non-destructive semantic segmentation & dictionary-verified Russian stress columns
-        _ensure_column(conn, "raw_cues", "words_json", "TEXT NOT NULL DEFAULT '[]'")
-        _ensure_column(conn, "sentences", "segmentation_source", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "word_forms", "stress_source", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "word_forms", "stress_source_ref", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "word_forms", "stress_positions_json", "TEXT NOT NULL DEFAULT '[]'")
-        _ensure_column(conn, "word_forms", "stress_alternatives_json", "TEXT NOT NULL DEFAULT '[]'")
-        _ensure_column(conn, "word_forms", "stress_conflict", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "token_occurrences", "stressed_surface", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "token_occurrences", "stress_confidence", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "token_occurrences", "stress_source", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "token_occurrences", "stress_source_ref", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "token_occurrences", "stress_positions_json", "TEXT NOT NULL DEFAULT '[]'")
-        _ensure_column(conn, "token_occurrences", "stress_alternatives_json", "TEXT NOT NULL DEFAULT '[]'")
-        _ensure_column(conn, "token_occurrences", "stress_conflict", "TEXT NOT NULL DEFAULT ''")
-
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_videos_lang ON videos(language_code)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_lemmas_lang_norm ON lemmas(language_code, normalized)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_corpus_lang ON corpus_items(language_code)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_dict_lang ON dictionary_sources(language_code, enabled)")
-
-        conn.execute("UPDATE sentences SET text_zh='' WHERE text_zh='[未配置 AI Key · 本地占位] ' || text_ru")
-        conn.execute("UPDATE sentences SET text_en='' WHERE text_en='[No AI Key · Local Placeholder] ' || text_ru")
-        for name, url_template, kind, enabled, sort_order, lang_code in DEFAULT_DICTIONARIES:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO dictionary_sources (name, url_template, kind, enabled, sort_order, language_code)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (name, url_template, kind, enabled, sort_order, lang_code),
-            )
-
+    path = db_path or get_db_path()
+    with get_conn(path, system=True) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError("Unsupported database version")
+        if version == SCHEMA_VERSION:
+            return
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
+            folder = path.parent / "backups"
+            folder.mkdir(exist_ok=True)
+            dest = folder / f"{path.stem}-pre-v2-{datetime.now():%Y%m%d-%H%M%S-%f}.db"
+            backup = sqlite3.connect(dest)
+            try:
+                conn.backup(backup)
+                if backup.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise RuntimeError("Backup verification failed")
+            finally:
+                backup.close()
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            _migrate(conn)
 
 def export_backup(db_path: Path | None = None) -> dict[str, Any]:
     with get_conn(db_path) as conn:
-        data: dict[str, Any] = {
-            "schema_version": 1,
-            "exported_at": utc_now(),
-            "tables": {},
-        }
+        conn.execute("BEGIN")
+        tables = {}
         for table in BACKUP_TABLES + OPTIONAL_BACKUP_TABLES:
-            rows = conn.execute(f"SELECT * FROM {table}").fetchall()
-            data["tables"][table] = [dict(r) for r in rows]
-        return data
+            # System proxy credentials and private service keys are never portable.
+            rows = [] if table == "app_settings" else conn.execute(f"SELECT * FROM {table}")
+            tables[table] = [{k: row[k] for k in row.keys() if k != "user_id"} for row in rows]
+        return {"schema_version": 1, "exported_at": utc_now(), "tables": tables}
 
 
 def restore_backup(payload: dict[str, Any], db_path: Path | None = None) -> dict[str, int]:
-    if "tables" not in payload or not isinstance(payload["tables"], dict):
-        raise ValueError("Invalid backup payload: missing 'tables'")
-    required_tables = set(BACKUP_TABLES)
-    allowed_tables = required_tables | set(OPTIONAL_BACKUP_TABLES)
-    provided_tables = set(payload["tables"])
-    if payload.get("schema_version") != 1 or not required_tables.issubset(provided_tables) or not provided_tables.issubset(allowed_tables):
+    tables = payload.get("tables")
+    order = BACKUP_TABLES + OPTIONAL_BACKUP_TABLES
+    if (payload.get("schema_version") != 1 or not isinstance(tables, dict)
+            or not set(BACKUP_TABLES) <= set(tables) <= set(order)):
         raise ValueError("备份不完整或版本不兼容，原数据已保留")
-    restore_order = [t for t in (BACKUP_TABLES + OPTIONAL_BACKUP_TABLES) if t in provided_tables]
-    counts: dict[str, int] = {}
+    ids = {}
+    counts = {}
     with get_conn(db_path) as conn:
-        for table in restore_order:
-            rows = payload["tables"][table]
-            allowed = {col["name"] for col in conn.execute(f"PRAGMA table_info({table})")}
-            if not isinstance(rows, list) or any(not isinstance(row, dict) or not row or
-                    not set(row).issubset(allowed) or row.keys() != rows[0].keys() for row in rows):
-                raise ValueError(f"无效的备份表 {table}")
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("PRAGMA defer_foreign_keys = ON;")
-        try:
-            for table in reversed(restore_order):
-                conn.execute(f"DELETE FROM {table}")
-            for table in restore_order:
-                rows = payload["tables"].get(table, [])
-                if not isinstance(rows, list) or not rows:
-                    counts[table] = 0
-                    continue
-                cols = list(rows[0].keys())
-                placeholders = ", ".join(["?"] * len(cols))
-                col_list = ", ".join(cols)
-                sql = f"INSERT INTO {table} ({col_list}) VALUES ({placeholders})"
-                for row in rows:
-                    conn.execute(sql, [row.get(c) for c in cols])
-                counts[table] = len(rows)
-        finally:
-            if conn.execute("PRAGMA foreign_key_check").fetchone():
-                raise ValueError("备份关联数据不完整")
+        for table in reversed(order):
+            if table != "app_settings" and table in tables:
+                conn.execute(f"DELETE FROM main.{table} WHERE user_id=current_user_id()")
+        for table in order:
+            if table not in tables:
+                continue
+            rows = tables[table]
+            if not isinstance(rows, list):
+                raise ValueError(f"无效的备份表 {table}")
+            if table == "app_settings":
+                counts[table] = 0
+                continue
+            allowed = {c["name"] for c in conn.execute(f"PRAGMA main.table_info({table})")}
+            refs = {r["from"]: r["table"] for r in conn.execute(f"PRAGMA main.foreign_key_list({table})")
+                    if r["from"] != "user_id"}
+            ids[table] = {}
+            counts[table] = len(rows)
+            for original in rows:
+                if not isinstance(original, dict) or not original or not set(original) <= allowed:
+                    raise ValueError(f"无效的备份表 {table}")
+                row = original.copy()
+                row.pop("user_id", None)
+                old = row.pop("id", None)
+                if "id" in allowed and (type(old) is not int or old in ids[table]):
+                    raise ValueError("备份主键错误")
+                for key, parent in refs.items():
+                    if row.get(key) is not None:
+                        row[key] = ids[parent][row[key]]
+                if table == "sentences":
+                    cues = json.loads(row.get("raw_cue_ids_json", "[]"))
+                    row["raw_cue_ids_json"] = json.dumps([ids["raw_cues"][i] for i in cues])
+                if table == "learning_records":
+                    parent = {"lemma": "lemmas", "corpus": "corpus_items"}[row["target_type"]]
+                    row["target_id"] = ids[parent][row["target_id"]]
+                if table == "videos":
+                    row["caption_job"] = ""
+                cols = ",".join(row)
+                params = ",".join("?" for _ in row)
+                cur = conn.execute(f"INSERT INTO main.{table} ({cols}) VALUES ({params})", tuple(row.values()))
+                if old is not None:
+                    ids[table][old] = cur.lastrowid
     return counts

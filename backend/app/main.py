@@ -3,21 +3,23 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
 from app.db import ROOT_DIR, init_db
-from app.routers import backup, captions, corpus, nlp, translate, videos
+from app.routers import auth, backup, captions, corpus, nlp, translate, videos
 from app.schemas import YouTubeProxyTestRequest, YouTubeSettingsUpdate
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    auth.bootstrap()
     from app.db import get_conn
-    with get_conn() as conn:
+    with get_conn(system=True) as conn:
         conn.execute(
             """
             UPDATE videos
@@ -74,12 +76,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(videos.router)
-app.include_router(captions.router)
-app.include_router(nlp.router)
-app.include_router(translate.router)
-app.include_router(corpus.router)
-app.include_router(backup.router)
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # Validation errors can echo passwords, invite codes or provider keys.
+    return JSONResponse(status_code=422, content={"detail": [
+        {k: err[k] for k in ("type", "loc", "msg")} for err in exc.errors()
+    ]})
+
+
+app.include_router(auth.router)
+protected = [Depends(auth.current_user)]
+app.include_router(videos.router, dependencies=protected)
+app.include_router(captions.router, dependencies=protected)
+app.include_router(nlp.router, dependencies=protected)
+app.include_router(translate.router, dependencies=protected)
+app.include_router(corpus.router, dependencies=protected)
+app.include_router(backup.router, dependencies=protected)
 
 
 @app.get("/api/health")
@@ -87,14 +99,14 @@ def health():
     return {"status": "ok", "service": "slushay"}
 
 
-@app.get("/api/system/asr-status")
+@app.get("/api/system/asr-status", dependencies=protected)
 def asr_status():
     from app.services.asr import get_asr_capabilities
 
     return get_asr_capabilities()
 
 
-@app.get("/api/system/youtube-settings")
+@app.get("/api/system/youtube-settings", dependencies=[Depends(auth.admin)])
 def get_youtube_settings():
     from app.services.youtube import get_youtube_proxy_settings, word_timing_healer
 
@@ -104,7 +116,7 @@ def get_youtube_settings():
     }
 
 
-@app.put("/api/system/youtube-settings")
+@app.put("/api/system/youtube-settings", dependencies=[Depends(auth.admin)])
 def update_youtube_settings(payload: YouTubeSettingsUpdate):
     from app.services.youtube import save_youtube_proxy_settings, word_timing_healer
 
@@ -121,7 +133,7 @@ def update_youtube_settings(payload: YouTubeSettingsUpdate):
     }
 
 
-@app.post("/api/system/youtube-proxy/test")
+@app.post("/api/system/youtube-proxy/test", dependencies=[Depends(auth.admin)])
 def probe_youtube_proxy(payload: YouTubeProxyTestRequest):
     from app.services.youtube import test_youtube_proxy
 

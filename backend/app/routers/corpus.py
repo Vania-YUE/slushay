@@ -58,6 +58,14 @@ def create_corpus_item(payload: CorpusItemCreate):
             lemma_text = analysis["primary"]["lemma"]
 
     with get_conn() as conn:
+        if payload.video_id is not None and not conn.execute(
+            "SELECT 1 FROM videos WHERE id=?", (payload.video_id,)
+        ).fetchone():
+            raise HTTPException(404, "课程不存在")
+        if payload.sentence_id is not None:
+            sentence = conn.execute("SELECT video_id FROM sentences WHERE id=?", (payload.sentence_id,)).fetchone()
+            if not sentence or (payload.video_id is not None and sentence["video_id"] != payload.video_id):
+                raise HTTPException(404, "句子不存在")
         if lemma_text:
             row = conn.execute(
                 "SELECT id FROM lemmas WHERE language_code = ? AND normalized = ? ORDER BY id ASC LIMIT 1",
@@ -67,12 +75,12 @@ def create_corpus_item(payload: CorpusItemCreate):
                 lemma_id = row["id"]
                 conn.execute(
                     """
-                    UPDATE lemmas
+                    UPDATE main.lemmas
                     SET mastery_status = ?,
                         gloss_zh = CASE WHEN ? != '' THEN ? ELSE gloss_zh END,
                         gloss_en = CASE WHEN ? != '' THEN ? ELSE gloss_en END,
                         updated_at = ?
-                    WHERE id = ?
+                    WHERE user_id=current_user_id() AND id = ?
                     """,
                     (
                         payload.mastery_status,
@@ -95,11 +103,11 @@ def create_corpus_item(payload: CorpusItemCreate):
                 raise HTTPException(404, "原句不存在")
             note = source["note"] or note
             if note and not source["note"]:
-                conn.execute("UPDATE sentences SET note=? WHERE id=?", (note, payload.sentence_id))
+                conn.execute("UPDATE main.sentences SET note=? WHERE user_id=current_user_id() AND id=?", (note, payload.sentence_id))
 
         cur = conn.execute(
             """
-            INSERT INTO corpus_items (
+            INSERT INTO main.corpus_items (
                 language_code, item_type, text_ru, normalized, lemma_id, lemma_text, word_form_text,
                 meaning_zh, meaning_en, sentence_id, sentence_text, context_before, context_after,
                 video_id, video_title, timestamp_ms, mastery_status, note, created_at, updated_at
@@ -140,19 +148,19 @@ def update_corpus_item(item_id: int, payload: CorpusItemUpdate):
     updates["updated_at"] = utc_now()
     cols = ", ".join(f"{k} = ?" for k in updates)
     with get_conn() as conn:
-        cur = conn.execute(f"UPDATE corpus_items SET {cols} WHERE id = ?", list(updates.values()) + [item_id])
+        cur = conn.execute(f"UPDATE main.corpus_items SET {cols} WHERE user_id=current_user_id() AND id = ?", list(updates.values()) + [item_id])
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="语料条目不存在")
         row = conn.execute("SELECT * FROM corpus_items WHERE id = ?", (item_id,)).fetchone()
         if "note" in updates and row["item_type"] == "sentence" and row["sentence_id"]:
-            conn.execute("UPDATE sentences SET note=? WHERE id=?", (updates["note"], row["sentence_id"]))
+            conn.execute("UPDATE main.sentences SET note=? WHERE user_id=current_user_id() AND id=?", (updates["note"], row["sentence_id"]))
             conn.execute(
-                "UPDATE corpus_items SET note=? WHERE sentence_id=? AND item_type='sentence'",
+                "UPDATE main.corpus_items SET note=? WHERE user_id=current_user_id() AND sentence_id=? AND item_type='sentence'",
                 (updates["note"], row["sentence_id"]),
             )
         if row and row["lemma_id"] and "mastery_status" in updates:
             conn.execute(
-                "UPDATE lemmas SET mastery_status = ?, updated_at = ? WHERE id = ?",
+                "UPDATE main.lemmas SET mastery_status = ?, updated_at = ? WHERE user_id=current_user_id() AND id = ?",
                 (updates["mastery_status"], updates["updated_at"], row["lemma_id"]),
             )
     return dict(row)
@@ -162,17 +170,17 @@ def update_corpus_item(item_id: int, payload: CorpusItemUpdate):
 def delete_corpus_item(item_id: int):
     with get_conn() as conn:
         removed = conn.execute(
-            "DELETE FROM corpus_items WHERE id=? RETURNING sentence_id,item_type", (item_id,)
+            "DELETE FROM main.corpus_items WHERE user_id=current_user_id() AND id=? RETURNING sentence_id,item_type", (item_id,)
         ).fetchone()
         if not removed:
             raise HTTPException(status_code=404, detail="语料条目不存在")
         if removed["item_type"] == "sentence" and removed["sentence_id"]:
             conn.execute(
-                """UPDATE sentences SET bookmarked=0 WHERE id=?
+                """UPDATE main.sentences SET bookmarked=0 WHERE user_id=current_user_id() AND id=?
                    AND NOT EXISTS (SELECT 1 FROM corpus_items WHERE sentence_id=? AND item_type='sentence')""",
                 (removed["sentence_id"], removed["sentence_id"]),
             )
-        conn.execute("DELETE FROM learning_records WHERE target_type='corpus' AND target_id=?", (item_id,))
+        conn.execute("DELETE FROM main.learning_records WHERE user_id=current_user_id() AND target_type='corpus' AND target_id=?", (item_id,))
     return {"deleted": True}
 
 
@@ -183,14 +191,14 @@ def update_lemma_status(lemma_id: int, payload: LemmaStatusUpdate):
     updates["updated_at"] = now
     cols = ", ".join(f"{k} = ?" for k in updates)
     with get_conn() as conn:
-        cur = conn.execute(f"UPDATE lemmas SET {cols} WHERE id = ?", list(updates.values()) + [lemma_id])
+        cur = conn.execute(f"UPDATE main.lemmas SET {cols} WHERE user_id=current_user_id() AND id = ?", list(updates.values()) + [lemma_id])
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="词元不存在")
         conn.execute(
             """
-            INSERT INTO learning_records (target_type, target_id, status, confidence, exposure_count, last_seen_at, updated_at)
+            INSERT INTO main.learning_records (target_type, target_id, status, confidence, exposure_count, last_seen_at, updated_at)
             VALUES ('lemma', ?, ?, 1, 1, ?, ?)
-            ON CONFLICT(target_type, target_id) DO UPDATE SET status = excluded.status, exposure_count = exposure_count + 1, updated_at = excluded.updated_at
+            ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET status = excluded.status, exposure_count = exposure_count + 1, updated_at = excluded.updated_at
             """,
             (lemma_id, payload.mastery_status, now, now),
         )
@@ -346,8 +354,8 @@ def rate_item(item_id: int, language_code: Literal["ru", "es"], rating: int = Qu
     with get_conn() as conn:
         updated = conn.execute(
             """
-            UPDATE corpus_items SET mastery_status=?, updated_at=?
-            WHERE id=? AND language_code=? AND item_type IN ('word','phrase','expression')
+            UPDATE main.corpus_items SET mastery_status=?, updated_at=?
+            WHERE user_id=current_user_id() AND id=? AND language_code=? AND item_type IN ('word','phrase','expression')
               AND mastery_status NOT IN ('Ignored', 'Known')
             RETURNING lemma_id
             """,
@@ -356,20 +364,20 @@ def rate_item(item_id: int, language_code: Literal["ru", "es"], rating: int = Qu
         if not updated:
             raise HTTPException(404, "条目不在当前语言的复习范围中")
         if updated["lemma_id"]:
-            conn.execute("UPDATE lemmas SET mastery_status=?, updated_at=? WHERE id=? AND language_code=?",
+            conn.execute("UPDATE main.lemmas SET mastery_status=?, updated_at=? WHERE user_id=current_user_id() AND id=? AND language_code=?",
                          (status, now, updated["lemma_id"], language_code))
         record = conn.execute(
             """
-            INSERT INTO learning_records (target_type, target_id, status, confidence, exposure_count, last_seen_at, updated_at)
+            INSERT INTO main.learning_records (target_type, target_id, status, confidence, exposure_count, last_seen_at, updated_at)
             VALUES ('corpus', ?, ?, ?, 1, ?, ?)
-            ON CONFLICT(target_type, target_id) DO UPDATE SET
+            ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET
               status=excluded.status, confidence=excluded.confidence, exposure_count=exposure_count+1,
               last_seen_at=excluded.last_seen_at, updated_at=excluded.updated_at
             RETURNING id
             """, (item_id, status, rating, now, now),
         ).fetchone()
         conn.execute(
-            "INSERT INTO review_records (learning_record_id,rating,interval_days,reviewed_at) VALUES (?,?,?,?)",
+            "INSERT INTO main.review_records (learning_record_id,rating,interval_days,reviewed_at) VALUES (?,?,?,?)",
             (record["id"], rating, days, now),
         )
     return {"interval_days": days}

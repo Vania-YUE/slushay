@@ -262,7 +262,7 @@ def _upsert_tokens_for_sentence(
         aligned_words = [TimedWord(*r) for r in conn.execute(
             """SELECT surface,start_ms,end_ms,timing_source,confidence FROM token_occurrences
                WHERE sentence_id=? AND timing_source IN ('caption','aligned','asr') ORDER BY token_index""",(sentence_id,))]
-    conn.execute("DELETE FROM token_occurrences WHERE sentence_id = ?", (sentence_id,))
+    conn.execute("DELETE FROM main.token_occurrences WHERE user_id=current_user_id() AND sentence_id = ?", (sentence_id,))
     adapter = get_adapter(language_code)
     tokens, word_map = _timed_tokens_for_text(adapter, text, aligned_words)
     now = utc_now()
@@ -284,36 +284,27 @@ def _upsert_tokens_for_sentence(
                 if row:
                     lemma_id = row["id"]
                 else:
-                    # Guard against legacy UNIQUE(lemma, pos) if identical Latin string exists across languages
-                    try:
-                        cur = conn.execute(
-                            """
-                            INSERT INTO lemmas (language_code, lemma, normalized, pos, gender, aspect, animacy, stressed_form, gloss_zh, gloss_en, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                adapter.language_code,
-                                lemma_str,
-                                adapter.normalize(lemma_str),
-                                pos,
-                                primary.get("gender", ""),
-                                primary.get("aspect", ""),
-                                primary.get("animacy", ""),
-                                primary.get("stressed_lemma", ""),
-                                primary.get("gloss_zh", ""),
-                                primary.get("gloss_en", ""),
-                                now,
-                                now,
-                            ),
-                        )
-                        lemma_id = cur.lastrowid
-                    except sqlite3.IntegrityError:
-                        fallback = conn.execute(
-                            "SELECT id FROM lemmas WHERE lemma = ? AND pos = ?",
-                            (lemma_str, pos),
-                        ).fetchone()
-                        if fallback:
-                            lemma_id = fallback["id"]
+                    cur = conn.execute(
+                        """
+                        INSERT INTO main.lemmas (language_code, lemma, normalized, pos, gender, aspect, animacy, stressed_form, gloss_zh, gloss_en, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            adapter.language_code,
+                            lemma_str,
+                            adapter.normalize(lemma_str),
+                            pos,
+                            primary.get("gender", ""),
+                            primary.get("aspect", ""),
+                            primary.get("animacy", ""),
+                            primary.get("stressed_lemma", ""),
+                            primary.get("gloss_zh", ""),
+                            primary.get("gloss_en", ""),
+                            now,
+                            now,
+                        ),
+                    )
+                    lemma_id = cur.lastrowid
 
                 if lemma_id is not None:
                     wf_row = conn.execute(
@@ -337,7 +328,7 @@ def _upsert_tokens_for_sentence(
                     else:
                         cur = conn.execute(
                             """
-                            INSERT INTO word_forms (
+                            INSERT INTO main.word_forms (
                                 language_code, lemma_id, surface, normalized, stressed_form, stress_confidence,
                                 pos, case_tag, number_tag, gender_tag, tense_tag, person_tag,
                                 aspect_tag, reflexive, morph_tags_json, candidates_json, is_ambiguous
@@ -368,7 +359,7 @@ def _upsert_tokens_for_sentence(
         tw = word_map.get(tok_pos)
         token = conn.execute(
             """
-            INSERT INTO token_occurrences (
+            INSERT INTO main.token_occurrences (
                 sentence_id, video_id, token_index, surface, normalized,
                 start_char, end_char, word_form_id, lemma_id, is_punctuation,
                 start_ms, end_ms, timing_source, confidence
@@ -467,7 +458,7 @@ def _relink(conn, video_id, saved, merged_id=None):
             ):
                 kind = "sentence" if old["bookmarked"] and not has_bookmark else "note"
                 conn.execute(
-                    """INSERT INTO corpus_items(language_code,item_type,text_ru,normalized,sentence_text,
+                    """INSERT INTO main.corpus_items(language_code,item_type,text_ru,normalized,sentence_text,
                        video_id,video_title,timestamp_ms,meaning_zh,meaning_en,note,created_at,updated_at)
                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (lang,kind,old["text_ru"],adapter.normalize(old["text_ru"]),old["text_ru"],video_id,
@@ -490,21 +481,21 @@ def _relink(conn, video_id, saved, merged_id=None):
             previous = " ".join(s[col] for s,_ in group if s[col])
             return (previous if unchanged else "") or row[col] or ""
         zh, en = translation("text_zh"), translation("text_en")
-        conn.execute("UPDATE sentences SET note=?,bookmarked=?,text_zh=?,text_en=? WHERE id=?",
+        conn.execute("UPDATE main.sentences SET note=?,bookmarked=?,text_zh=?,text_en=? WHERE user_id=current_user_id() AND id=?",
                      (note,marked,zh,en,row["id"]))
         for item in entries:
-            conn.execute("UPDATE corpus_items SET sentence_id=?,sentence_text=?,timestamp_ms=? WHERE id=?",
+            conn.execute("UPDATE main.corpus_items SET sentence_id=?,sentence_text=?,timestamp_ms=? WHERE user_id=current_user_id() AND id=?",
                          (row["id"],text,row["start_ms"],item["id"]))
         if marked:
             if bookmarks:
                 conn.execute(
-                    """UPDATE corpus_items SET text_ru=?,normalized=?,note=?
-                       WHERE sentence_id=? AND item_type='sentence'""",
+                    """UPDATE main.corpus_items SET text_ru=?,normalized=?,note=?
+                       WHERE user_id=current_user_id() AND sentence_id=? AND item_type='sentence'""",
                     (text,adapter.normalize(text),note,row["id"]),
                 )
             else:
                 conn.execute(
-                    """INSERT INTO corpus_items(language_code,item_type,text_ru,normalized,sentence_text,
+                    """INSERT INTO main.corpus_items(language_code,item_type,text_ru,normalized,sentence_text,
                        video_id,video_title,sentence_id,timestamp_ms,meaning_zh,meaning_en,note,created_at,updated_at)
                        VALUES (?,'sentence',?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (lang,text,adapter.normalize(text),text,video_id,video["title"],row["id"],
@@ -551,21 +542,21 @@ def ingest_sentences_for_video(
         video_lang = vid["language_code"] or "ru"
         if bundle is not None and video_lang == "auto" and bundle.course_lang in ("ru", "en", "es"):
             video_lang = bundle.course_lang
-            conn.execute("UPDATE videos SET language_code = ? WHERE id = ?", (video_lang, video_id))
+            conn.execute("UPDATE main.videos SET language_code = ? WHERE user_id=current_user_id() AND id = ?", (video_lang, video_id))
         effective_track = video_lang if track_lang in ("source", "auto") else track_lang
         is_primary_track = _is_primary_track(track_lang, video_lang)
 
         if replace_existing:
             if is_primary_track:
-                conn.execute(f"DELETE FROM raw_cues WHERE video_id = ? AND {_primary_raw_filter(video_lang)}", (video_id,))
+                conn.execute(f"DELETE FROM main.raw_cues WHERE user_id=current_user_id() AND video_id = ? AND {_primary_raw_filter(video_lang)}", (video_id,))
             else:
-                conn.execute("DELETE FROM raw_cues WHERE video_id = ? AND track_lang = ?", (video_id, effective_track))
+                conn.execute("DELETE FROM main.raw_cues WHERE user_id=current_user_id() AND video_id = ? AND track_lang = ?", (video_id, effective_track))
 
         cue_ids: list[int] = []
         for cue in cues:
             cur = conn.execute(
                 """
-                INSERT INTO raw_cues (video_id, track_lang, cue_index, start_ms, end_ms, raw_text, source_type, created_at)
+                INSERT INTO main.raw_cues (video_id, track_lang, cue_index, start_ms, end_ms, raw_text, source_type, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (video_id, effective_track, cue.cue_index, cue.start_ms, cue.end_ms, cue.text, resolved_fmt, now),
@@ -576,11 +567,11 @@ def ingest_sentences_for_video(
             aux_tracks = (("zh", bundle.aux_zh_cues),) if video_lang == "en" else (("zh", bundle.aux_zh_cues), ("en", bundle.aux_en_cues))
             for aux_lang, aux_cues in aux_tracks:
                 if aux_cues:
-                    conn.execute("DELETE FROM raw_cues WHERE video_id = ? AND track_lang = ?", (video_id, aux_lang))
+                    conn.execute("DELETE FROM main.raw_cues WHERE user_id=current_user_id() AND video_id = ? AND track_lang = ?", (video_id, aux_lang))
                     for ac in aux_cues:
                         conn.execute(
                             """
-                            INSERT INTO raw_cues (video_id, track_lang, cue_index, start_ms, end_ms, raw_text, source_type, created_at)
+                            INSERT INTO main.raw_cues (video_id, track_lang, cue_index, start_ms, end_ms, raw_text, source_type, created_at)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (video_id, aux_lang, ac.cue_index, ac.start_ms, ac.end_ms, ac.text, "youtube_manual_aux", now),
@@ -589,7 +580,7 @@ def ingest_sentences_for_video(
         if is_primary_track:
             if replace_existing:
                 saved = _snapshot(conn, video_id)
-                conn.execute("DELETE FROM sentences WHERE video_id = ?", (video_id,))
+                conn.execute("DELETE FROM main.sentences WHERE user_id=current_user_id() AND video_id = ?", (video_id,))
             created_sentences = 0
             if bundle is not None:
                 for idx, sent in enumerate(bundle.sentences):
@@ -598,7 +589,7 @@ def ingest_sentences_for_video(
                         mapped_cue_ids = [cue_ids[min(idx, len(cue_ids) - 1)]]
                     cur = conn.execute(
                         """
-                        INSERT INTO sentences (
+                        INSERT INTO main.sentences (
                             video_id, seq_index, start_ms, end_ms, text_ru, timing_source,
                             raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
@@ -627,7 +618,7 @@ def ingest_sentences_for_video(
                         mapped_cue_ids = [cue_ids[min(idx, len(cue_ids) - 1)]]
                     cur = conn.execute(
                         """
-                        INSERT INTO sentences (
+                        INSERT INTO main.sentences (
                             video_id, seq_index, start_ms, end_ms, text_ru, timing_source,
                             raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms,
                             segmentation_source
@@ -652,7 +643,7 @@ def ingest_sentences_for_video(
                 for idx, (cue, cid) in enumerate(zip(cues, cue_ids)):
                     cur = conn.execute(
                         """
-                        INSERT INTO sentences (
+                        INSERT INTO main.sentences (
                             video_id, seq_index, start_ms, end_ms, text_ru, timing_source,
                             raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
@@ -680,7 +671,7 @@ def ingest_sentences_for_video(
                 if not report["ok"] or (replace_existing and time_signature(stored)!=time_signature(originals)):
                     raise HTTPException(422,report["issues"] or ["word timing mismatch on import"])
                 save_raw_words(conn,video_id,originals)
-                conn.execute("UPDATE sentences SET segmentation_source='semantic' WHERE video_id=?", (video_id,))
+                conn.execute("UPDATE main.sentences SET segmentation_source='semantic' WHERE user_id=current_user_id() AND video_id=?", (video_id,))
             if replace_existing:
                 _realign_secondary_tracks(conn, video_id)
                 _relink(conn, video_id, saved)
@@ -691,7 +682,7 @@ def ingest_sentences_for_video(
                 new_channel = bundle.channel or vid["channel"]
                 conn.execute(
                     """
-                    UPDATE videos
+                    UPDATE main.videos
                     SET title = ?,
                         channel = ?,
                         duration_ms = CASE WHEN ? > 0 THEN MAX(duration_ms, ?) ELSE MAX(duration_ms, ?) END,
@@ -703,7 +694,7 @@ def ingest_sentences_for_video(
                         pipeline_stage = 'translating_zh',
                         pipeline_progress = 74,
                         updated_at = ?
-                    WHERE id = ?
+                    WHERE user_id=current_user_id() AND id = ?
                     """,
                     (
                         new_title,
@@ -721,14 +712,14 @@ def ingest_sentences_for_video(
                 )
             else:
                 conn.execute(
-                    "UPDATE videos SET duration_ms = MAX(duration_ms, ?), updated_at = ? WHERE id = ?",
+                    "UPDATE main.videos SET duration_ms = MAX(duration_ms, ?), updated_at = ? WHERE user_id=current_user_id() AND id = ?",
                     (max_end, now, video_id),
                 )
                 if verified:
                     conn.execute(
-                        """UPDATE videos SET caption_state='ready',caption_message=?,caption_job='',
+                        """UPDATE main.videos SET caption_state='ready',caption_message=?,caption_job='',
                            pipeline_stage='completed', pipeline_progress=100,
-                           duration_ms=CASE WHEN ?>0 THEN ? ELSE duration_ms END WHERE id=?""",
+                           duration_ms=CASE WHEN ?>0 THEN ? ELSE duration_ms END WHERE user_id=current_user_id() AND id=?""",
                         (reason, duration, duration, video_id),
                     )
                 else:
@@ -746,7 +737,7 @@ def ingest_sentences_for_video(
                         timing_src = "estimated"
                     conn.execute(
                         """
-                        UPDATE videos
+                        UPDATE main.videos
                         SET caption_state = ?,
                             caption_message = ?,
                             caption_error_code = '',
@@ -755,7 +746,7 @@ def ingest_sentences_for_video(
                             caption_diagnostics_json = '{}',
                             pipeline_stage = 'completed',
                             pipeline_progress = 100
-                        WHERE id = ?
+                        WHERE user_id=current_user_id() AND id = ?
                         """,
                         (state_val, msg, timing_src, video_id),
                     )
@@ -779,8 +770,8 @@ def ingest_sentences_for_video(
         aligned = align_translation_by_interval([dict(r) for r in sent_rows], cues)
         col = "text_zh" if effective_track == "zh" else "text_en"
         for sid, text in aligned.items():
-            conn.execute(f"UPDATE sentences SET {col} = ? WHERE id = ?", (text, sid))
-        conn.execute("UPDATE videos SET updated_at = ? WHERE id = ?", (now, video_id))
+            conn.execute(f"UPDATE main.sentences SET {col} = ? WHERE user_id=current_user_id() AND id = ?", (text, sid))
+        conn.execute("UPDATE main.videos SET updated_at = ? WHERE user_id=current_user_id() AND id = ?", (now, video_id))
         return {"format": resolved_fmt, "track_lang": effective_track, "is_primary": False, "imported_cues": len(cues), "aligned_sentences": len(aligned)}
 
 
@@ -836,26 +827,26 @@ def update_sentence(sentence_id: int, payload: SentenceUpdate):
         if any(k in updates for k in ("text_ru", "start_ms", "end_ms", "text_zh", "text_en")):
             updates["is_edited"] = 1
         cols = ", ".join(f"{k} = ?" for k in updates)
-        conn.execute(f"UPDATE sentences SET {cols} WHERE id = ?", list(updates.values()) + [sentence_id])
+        conn.execute(f"UPDATE main.sentences SET {cols} WHERE user_id=current_user_id() AND id = ?", list(updates.values()) + [sentence_id])
         if "text_ru" in updates:
             _upsert_tokens_for_sentence(conn, row["video_id"], sentence_id, updates["text_ru"], _get_video_lang(conn, row["video_id"]))
         updated = conn.execute("SELECT * FROM sentences WHERE id = ?", (sentence_id,)).fetchone()
         # Bookmark and its corpus entry are one transaction.
         now = utc_now()
         if updates.get("bookmarked") == 0:
-            conn.execute("""DELETE FROM learning_records WHERE target_type='corpus' AND target_id IN
+            conn.execute("""DELETE FROM main.learning_records WHERE user_id=current_user_id() AND target_type='corpus' AND target_id IN
                          (SELECT id FROM corpus_items WHERE sentence_id=? AND item_type='sentence')""",(sentence_id,))
-            conn.execute("DELETE FROM corpus_items WHERE sentence_id=? AND item_type='sentence'", (sentence_id,))
+            conn.execute("DELETE FROM main.corpus_items WHERE user_id=current_user_id() AND sentence_id=? AND item_type='sentence'", (sentence_id,))
         elif updated["bookmarked"]:
             vid = conn.execute("SELECT title,language_code FROM videos WHERE id=?", (updated["video_id"],)).fetchone()
             lang = vid["language_code"]
             text = updated["text_ru"]
             norm = get_adapter(lang).normalize(text)
-            cur = conn.execute("""UPDATE corpus_items SET text_ru=?,normalized=?,sentence_text=?,timestamp_ms=?,
-                note=CASE WHEN ? THEN ? ELSE note END, updated_at=? WHERE item_type='sentence' AND sentence_id=?""",
+            cur = conn.execute("""UPDATE main.corpus_items SET text_ru=?,normalized=?,sentence_text=?,timestamp_ms=?,
+                note=CASE WHEN ? THEN ? ELSE note END, updated_at=? WHERE user_id=current_user_id() AND item_type='sentence' AND sentence_id=?""",
                 (text,norm,text,updated["start_ms"],"note" in updates,updated["note"],now,sentence_id))
             if not cur.rowcount:
-                conn.execute("""INSERT INTO corpus_items(language_code,item_type,text_ru,normalized,sentence_text,
+                conn.execute("""INSERT INTO main.corpus_items(language_code,item_type,text_ru,normalized,sentence_text,
                     video_id,video_title,sentence_id,timestamp_ms,meaning_zh,meaning_en,note,created_at,updated_at)
                     VALUES (?,'sentence',?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (lang,text,norm,text,updated["video_id"],vid["title"],sentence_id,updated["start_ms"],
@@ -871,9 +862,9 @@ def restore_sentence(sentence_id: int):
             raise HTTPException(status_code=404, detail="句子不存在")
         conn.execute(
             """
-            UPDATE sentences
+            UPDATE main.sentences
             SET text_ru = original_text_ru, start_ms = original_start_ms, end_ms = original_end_ms, is_edited = 0
-            WHERE id = ?
+            WHERE user_id=current_user_id() AND id = ?
             """,
             (sentence_id,),
         )
@@ -904,21 +895,21 @@ def merge_sentences(sentence_id: int, payload: SentenceMergeRequest):
 
         conn.execute(
             """
-            UPDATE sentences
+            UPDATE main.sentences
             SET text_ru = ?, text_zh = ?, text_en = ?,
                 start_ms = MIN(start_ms, ?), end_ms = MAX(end_ms, ?),
                 raw_cue_ids_json = ?, is_edited = 1
-            WHERE id = ?
+            WHERE user_id=current_user_id() AND id = ?
             """,
             (merged_ru, merged_zh, merged_en, second["start_ms"], second["end_ms"], json.dumps(merged_cues), sentence_id),
         )
-        conn.execute("DELETE FROM sentences WHERE id = ?", (payload.next_sentence_id,))
+        conn.execute("DELETE FROM main.sentences WHERE user_id=current_user_id() AND id = ?", (payload.next_sentence_id,))
         _upsert_tokens_for_sentence(conn, first["video_id"], sentence_id, merged_ru, _get_video_lang(conn, first["video_id"]),merged_words)
         _relink(conn, first["video_id"], saved, sentence_id)
         # Reindex seq_index
         rows = conn.execute("SELECT id FROM sentences WHERE video_id = ? ORDER BY seq_index ASC, id ASC", (first["video_id"],)).fetchall()
         for idx, r in enumerate(rows):
-            conn.execute("UPDATE sentences SET seq_index = ? WHERE id = ?", (idx, r["id"]))
+            conn.execute("UPDATE main.sentences SET seq_index = ? WHERE user_id=current_user_id() AND id = ?", (idx, r["id"]))
     return {"merged_id": sentence_id}
 
 
@@ -949,14 +940,14 @@ def split_sentence(sentence_id: int, payload: SentenceSplitRequest):
         if left and right and row["start_ms"]<right[0].start_ms<row["end_ms"]:
             mid_ms = right[0].start_ms
         conn.execute(
-            "UPDATE sentences SET text_ru = ?, end_ms = ?, is_edited = 1 WHERE id = ?",
+            "UPDATE main.sentences SET text_ru = ?, end_ms = ?, is_edited = 1 WHERE user_id=current_user_id() AND id = ?",
             (part1, mid_ms, sentence_id),
         )
         _upsert_tokens_for_sentence(conn, row["video_id"], sentence_id, part1, v_lang,left)
 
         cur = conn.execute(
             """
-            INSERT INTO sentences (
+            INSERT INTO main.sentences (
                 video_id, seq_index, start_ms, end_ms, text_ru,
                 raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms
             ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
@@ -981,7 +972,7 @@ def split_sentence(sentence_id: int, payload: SentenceSplitRequest):
             (row["video_id"],),
         ).fetchall()
         for idx, r in enumerate(rows):
-            conn.execute("UPDATE sentences SET seq_index = ? WHERE id = ?", (idx, r["id"]))
+            conn.execute("UPDATE main.sentences SET seq_index = ? WHERE user_id=current_user_id() AND id = ?", (idx, r["id"]))
     return {"first_id": sentence_id, "second_id": new_id}
 
 
@@ -1015,7 +1006,7 @@ def _realign_secondary_tracks(conn: sqlite3.Connection, video_id: int) -> None:
         ]
         aligned = align_translation_by_interval(sent_rows, cues)
         for sid, text in aligned.items():
-            conn.execute(f"UPDATE sentences SET {col} = ? WHERE id = ?", (text, sid))
+            conn.execute(f"UPDATE main.sentences SET {col} = ? WHERE user_id=current_user_id() AND id = ?", (text, sid))
 
 
 @router.post("/videos/{video_id}/reanalyze")
@@ -1028,7 +1019,7 @@ def reanalyze_video_tokens(video_id: int):
         rows = conn.execute("SELECT id, text_ru FROM sentences WHERE video_id = ? ORDER BY seq_index ASC", (video_id,)).fetchall()
         for r in rows:
             _upsert_tokens_for_sentence(conn, video_id, r["id"], r["text_ru"], v_lang)
-        conn.execute("UPDATE videos SET updated_at = ? WHERE id = ?", (utc_now(), video_id))
+        conn.execute("UPDATE main.videos SET updated_at = ? WHERE user_id=current_user_id() AND id = ?", (utc_now(), video_id))
     return {"reanalyzed_sentences": len(rows)}
 
 
@@ -1051,11 +1042,11 @@ def resegment_video(video_id: int):
 
         segments = resegment_raw_cues(raw_ru)
         saved = _snapshot(conn, video_id)
-        conn.execute("DELETE FROM sentences WHERE video_id = ?", (video_id,))
+        conn.execute("DELETE FROM main.sentences WHERE user_id=current_user_id() AND video_id = ?", (video_id,))
         for idx, seg in enumerate(segments):
             cur = conn.execute(
                 """
-                INSERT INTO sentences (
+                INSERT INTO main.sentences (
                     video_id, seq_index, start_ms, end_ms, text_ru,
                     raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms
                 ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
@@ -1075,7 +1066,7 @@ def resegment_video(video_id: int):
             _upsert_tokens_for_sentence(conn, video_id, cur.lastrowid, seg["text_ru"], v_lang, raw_words([c for c in raw_ru if c["id"] in seg["raw_cue_ids"]]))
         _realign_secondary_tracks(conn, video_id)
         _relink(conn, video_id, saved)
-        conn.execute("UPDATE videos SET updated_at = ? WHERE id = ?", (utc_now(), video_id))
+        conn.execute("UPDATE main.videos SET updated_at = ? WHERE user_id=current_user_id() AND id = ?", (utc_now(), video_id))
     return {"raw_cues": len(raw_ru), "sentences": len(segments)}
 
 
@@ -1097,11 +1088,11 @@ def restore_raw_cues(video_id: int):
             raise HTTPException(status_code=400, detail="没有可用的原始主字幕 (RawCue)")
 
         saved = _snapshot(conn, video_id)
-        conn.execute("DELETE FROM sentences WHERE video_id = ?", (video_id,))
+        conn.execute("DELETE FROM main.sentences WHERE user_id=current_user_id() AND video_id = ?", (video_id,))
         for idx, cue in enumerate(raw_ru):
             cur = conn.execute(
                 """
-                INSERT INTO sentences (
+                INSERT INTO main.sentences (
                     video_id, seq_index, start_ms, end_ms, text_ru,
                     raw_cue_ids_json, is_edited, original_text_ru, original_start_ms, original_end_ms
                 ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
@@ -1124,7 +1115,7 @@ def restore_raw_cues(video_id: int):
         _realign_secondary_tracks(conn, video_id)
         _relink(conn, video_id, saved)
         conn.execute(
-            "UPDATE videos SET updated_at = ? WHERE id = ?", (utc_now(), video_id)
+            "UPDATE main.videos SET updated_at = ? WHERE user_id=current_user_id() AND id = ?", (utc_now(), video_id)
         )
     return {"restored_sentences": len(raw_ru)}
 
@@ -1181,7 +1172,7 @@ def save_raw_words(conn, video_id, words):
         floor = idx
         grouped[rows[idx]["id"]].append(asdict(w))
     conn.executemany(
-        "UPDATE raw_cues SET words_json=? WHERE id=?",
+        "UPDATE main.raw_cues SET words_json=? WHERE user_id=current_user_id() AND id=?",
         [(json.dumps(grouped[r["id"]], ensure_ascii=False), r["id"]) for r in rows],
     )
 
@@ -1361,7 +1352,7 @@ async def semantic_upgrade(
             ):
                 sid = anchor["id"]
                 conn.execute(
-                    "UPDATE sentences SET seq_index=?,segmentation_source=? WHERE id=?",
+                    "UPDATE main.sentences SET seq_index=?,segmentation_source=? WHERE user_id=current_user_id() AND id=?",
                     (idx, "manual" if anchor["is_edited"] else "semantic", sid),
                 )
             else:
@@ -1373,7 +1364,7 @@ async def semantic_upgrade(
                     )
                 )
                 sid = conn.execute(
-                    """INSERT INTO sentences
+                    """INSERT INTO main.sentences
                     (video_id,seq_index,start_ms,end_ms,text_ru,raw_cue_ids_json,original_text_ru,
                      original_start_ms,original_end_ms,timing_source,segmentation_source)
                     VALUES(?,?,?,?,?,?,?,?,?,?,'semantic')""",
@@ -1404,10 +1395,10 @@ async def semantic_upgrade(
         for src, dest in ids.items():
             if src != dest:
                 conn.execute(
-                    "UPDATE phrases SET context_sentence_id=? WHERE context_sentence_id=?",
+                    "UPDATE main.phrases SET context_sentence_id=? WHERE user_id=current_user_id() AND context_sentence_id=?",
                     (dest, src),
                 )
-                conn.execute("DELETE FROM sentences WHERE id=?", (src,))
+                conn.execute("DELETE FROM main.sentences WHERE user_id=current_user_id() AND id=?", (src,))
         _realign_secondary_tracks(conn, video_id)
         _relink(
             conn,
@@ -1416,14 +1407,14 @@ async def semantic_upgrade(
         )
         for sid, (zh, en) in translations.items():
             conn.execute(
-                """UPDATE sentences SET text_zh=coalesce(nullif(?,''),text_zh),
-                text_en=coalesce(nullif(?,''),text_en) WHERE id=?""",
+                """UPDATE main.sentences SET text_zh=coalesce(nullif(?,''),text_zh),
+                text_en=coalesce(nullif(?,''),text_en) WHERE user_id=current_user_id() AND id=?""",
                 (zh, en, sid),
             )
         written = [w for _, w in timed_tokens(conn, video_id)]
         if time_signature(written) != time_signature(expected):
             raise HTTPException(422, "逐词时间写回不一致")
-        conn.execute("UPDATE videos SET updated_at=? WHERE id=?", (utc_now(), video_id))
+        conn.execute("UPDATE main.videos SET updated_at=? WHERE user_id=current_user_id() AND id=?", (utc_now(), video_id))
     count = 0
     if payload.retranslate:
         count = (await translate_video_sentences(video_id=video_id))["translated"]

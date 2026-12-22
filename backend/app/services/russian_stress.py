@@ -337,7 +337,7 @@ class RussianStressResolver:
             result["conflict"] = "Input stress differs from OpenRussian"
         if self.conn is not None:
             self.conn.execute(
-                "INSERT OR REPLACE INTO stress_cache VALUES(?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO main.stress_cache (cache_key,surface,lemma,context_hash,lexicon_version,result_json,created_at) VALUES(?,?,?,?,?,?,?)",
                 (
                     key,
                     word,
@@ -370,7 +370,7 @@ class RussianStressResolver:
 
 def persist(conn, detail, token_id=None, form_id=None):
     fields = """stress_confidence=?,stress_source=?,stress_source_ref=?,stress_positions_json=?,
-                stress_alternatives_json=?,stress_conflict=? WHERE id=?"""
+                stress_alternatives_json=?,stress_conflict=? WHERE user_id=current_user_id() AND id=?"""
     values = (
         detail["stressedForm"],
         detail["confidence"].lower(),
@@ -382,12 +382,12 @@ def persist(conn, detail, token_id=None, form_id=None):
     )
     if token_id:
         conn.execute(
-            "UPDATE token_occurrences SET stressed_surface=?," + fields,
+            "UPDATE main.token_occurrences SET stressed_surface=?," + fields,
             (*values, token_id),
         )
     if form_id:
         conn.execute(
-            "UPDATE word_forms SET stressed_form=?," + fields, (*values, form_id)
+            "UPDATE main.word_forms SET stressed_form=?," + fields, (*values, form_id)
         )
 
 

@@ -3,12 +3,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 import re
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from fastapi import HTTPException
+
+from app.services.billing import post_chat, resolve_provider
+from app.tenancy import user_id, local_mode
 
 from app.db import get_conn, utc_now
 from app.services.study_rows import reading_rows
@@ -101,7 +104,7 @@ def error_message(exc: Exception) -> str:
     return "翻译失败，请检查模型配置后重试。"
 
 # In-flight request deduplication map: cache_key -> asyncio.Task
-_IN_FLIGHT: dict[str, asyncio.Task[dict[str, Any]]] = {}
+_IN_FLIGHT: dict[tuple, asyncio.Task[dict[str, Any]]] = {}
 
 
 def make_cache_key(
@@ -142,34 +145,7 @@ def hash_context(before: str, after: str, sentence: str) -> str:
 
 
 def get_active_provider(provider_id: int | None = None) -> dict[str, Any] | None:
-    with get_conn() as conn:
-        if provider_id is not None:
-            row = conn.execute("SELECT * FROM ai_providers WHERE id = ?", (provider_id,)).fetchone()
-            return dict(row) if row else None
-        row = conn.execute(
-            "SELECT * FROM ai_providers ORDER BY is_default DESC, id ASC LIMIT 1"
-        ).fetchone()
-        if row:
-            return dict(row)
-
-    # Fallback to environment variables (never hardcoded)
-    env_url = os.environ.get("SLUSHAY_AI_BASE_URL", "").strip()
-    env_key = os.environ.get("SLUSHAY_AI_API_KEY", "").strip()
-    env_model = os.environ.get("SLUSHAY_AI_MODEL", "gpt-4o-mini").strip()
-    if env_url:
-        return {
-            "id": "env",
-            "name": "Env OpenAI-Compatible",
-            "base_url": env_url.rstrip("/"),
-            "api_key": env_key,
-            "model": env_model,
-            "temperature": 0.2,
-            "system_prompt": "",
-            "timeout_sec": 30,
-            "max_concurrency": 3,
-            "budget_limit_usd": 5.0,
-        }
-    return None
+    return resolve_provider("translation", provider_id)
 
 
 def mask_api_key(key: str) -> str:
@@ -211,7 +187,7 @@ def _write_cache(
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT OR REPLACE INTO translation_cache (
+            INSERT OR REPLACE INTO main.translation_cache (
                 cache_key, source_lang, source_text, lemma, context_hash, target_lang,
                 provider_id, model, prompt_version, translation_type,
                 result_json, token_usage_json, created_at
@@ -459,10 +435,12 @@ async def _call_openai_compatible(
 
     timeout = float(provider.get("timeout_sec", 30))
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, headers=headers, json=body)
-        resp.raise_for_status()
+        async with post_chat(client, provider, url, headers, body) as data:
+            return _parse_chat(data, require_en)
+
+
+def _parse_chat(data, require_en):
     try:
-        data = resp.json()
         content = data["choices"][0]["message"]["content"].strip()
     except (KeyError, IndexError, AttributeError, TypeError, ValueError) as exc:
         raise TranslationError("模型接口未返回有效的对话内容，请检查接口协议。") from exc
@@ -547,9 +525,11 @@ async def _call_openai_compatible_batch(
     }
     timeout = max(35.0, float(provider.get("timeout_sec", 30)))
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, headers=headers, json=body)
-        resp.raise_for_status()
-    data = resp.json()
+        async with post_chat(client, provider, url, headers, body) as data:
+            return _parse_chat_batch(data, items, source_lang)
+
+
+def _parse_chat_batch(data, items, source_lang):
     content = data["choices"][0]["message"]["content"].strip()
     if "</think>" in content:
         content = content.split("</think>", 1)[1].strip()
@@ -578,6 +558,8 @@ async def _call_openai_compatible_batch(
             source_lang == "en" or is_valid_translation(src_map[sid], en, source_lang, "en")
         ):
             out[sid] = (zh, en)
+    if not out:
+        raise TranslationError("批量翻译没有有效结果")
     usage = data.get("usage") or {}
     if not isinstance(usage, dict):
         usage = {}
@@ -1257,7 +1239,7 @@ async def translate_video_sentences(
     with get_conn() as conn:
         vid_row = conn.execute("SELECT language_code, title FROM videos WHERE id = ?", (video_id,)).fetchone()
         if not vid_row:
-            raise TranslationError("视频学习单元不存在")
+            raise HTTPException(404, "视频学习单元不存在")
         video_lang = vid_row["language_code"] or "ru"
         video_title = str(vid_row["title"] or "").strip()
         if sentence_ids:
@@ -1272,6 +1254,8 @@ async def translate_video_sentences(
                 (video_id,),
             ).fetchall()
 
+    if sentence_ids and len(rows) != len(set(sentence_ids)):
+        raise HTTPException(404, "句子不存在")
     sentences = [dict(r) for r in rows]
     if not sentence_ids:
         sentences = reading_rows(sentences, video_lang)
@@ -1315,7 +1299,11 @@ async def translate_video_sentences(
                         video_title=video_title,
                     )
                     total_tokens += int(usage.get("total_tokens", 0))
+                except HTTPException:
+                    raise
                 except Exception:
+                    if not local_mode():
+                        raise
                     batch_map = {}
 
                 if batch_map:
@@ -1329,11 +1317,11 @@ async def translate_video_sentences(
                             ai_done_ids.add(s["id"])
                             conn.execute(
                                 """
-                                UPDATE sentences
+                                UPDATE main.sentences
                                 SET text_zh = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(text_zh, ''), ?) END,
                                     text_en = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(text_en, ''), ?) END,
                                     translation_state = 'ready'
-                                WHERE id = ? AND video_id = ?
+                                WHERE user_id=current_user_id() AND id = ? AND video_id = ?
                                 """,
                                 (force, zh_v, zh_v, force, en_v, en_v, s["id"], video_id),
                             )
@@ -1368,6 +1356,8 @@ async def translate_video_sentences(
                 batch_ok = 0
                 with get_conn() as conn:
                     for (_, s), res in zip(batch, results):
+                        if isinstance(res, HTTPException) or (isinstance(res, Exception) and not local_mode()):
+                            raise res
                         if isinstance(res, Exception) or not res.get("zh") or (need_en_target and not res.get("en")):
                             continue
                         batch_ok += 1
@@ -1378,11 +1368,11 @@ async def translate_video_sentences(
                             total_tokens += int((res.get("token_usage") or {}).get("total_tokens", 0))
                         conn.execute(
                             """
-                            UPDATE sentences
+                            UPDATE main.sentences
                             SET text_zh = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(text_zh, ''), ?) END,
                                 text_en = CASE WHEN ? THEN ? ELSE COALESCE(NULLIF(text_en, ''), ?) END,
                                 translation_state = 'ready'
-                            WHERE id = ? AND video_id = ?
+                            WHERE user_id=current_user_id() AND id = ? AND video_id = ?
                             """,
                             (force, res["zh"], res["zh"], force, res["en"], res["en"], s["id"], video_id),
                         )
@@ -1460,11 +1450,11 @@ async def translate_video_sentences(
             for sid, pair in cache_hit_pairs.items():
                 conn.execute(
                     """
-                    UPDATE sentences
+                    UPDATE main.sentences
                     SET text_zh = CASE WHEN ? THEN ? ELSE CASE WHEN COALESCE(TRIM(text_zh), '') = '' THEN ? ELSE text_zh END END,
                         text_en = CASE WHEN ? THEN ? ELSE CASE WHEN COALESCE(TRIM(text_en), '') = '' THEN ? ELSE text_en END END,
                         translation_state = 'ready'
-                    WHERE id = ? AND video_id = ?
+                    WHERE user_id=current_user_id() AND id = ? AND video_id = ?
                     """,
                     (force, pair["zh"], pair["zh"], force, pair["en"], pair["en"], sid, video_id),
                 )
@@ -1549,7 +1539,7 @@ async def translate_video_sentences(
         if ready_ids:
             with get_conn() as conn:
                 conn.executemany(
-                    "UPDATE sentences SET translation_state = 'ready' WHERE id = ? AND video_id = ?",
+                    "UPDATE main.sentences SET translation_state = 'ready' WHERE user_id=current_user_id() AND id = ? AND video_id = ?",
                     [(sid, video_id) for sid in ready_ids],
                 )
         for row_dict, zh_val, en_val in to_cache:
@@ -1636,9 +1626,9 @@ async def translate_video_sentences(
                         continue
                     conn.execute(
                         f"""
-                        UPDATE sentences
+                        UPDATE main.sentences
                         SET {col} = CASE WHEN ? THEN ? ELSE CASE WHEN COALESCE(TRIM({col}), '') = '' THEN ? ELSE {col} END END
-                        WHERE id = ? AND video_id = ?
+                        WHERE user_id=current_user_id() AND id = ? AND video_id = ?
                         """,
                         (force, tr_clean, tr_clean, c["id"], video_id),
                     )
@@ -1780,8 +1770,9 @@ async def translate_text(
             return cached
 
     # Request deduplication for concurrent identical requests
-    if cache_key in _IN_FLIGHT:
-        return await asyncio.shield(_IN_FLIGHT[cache_key])
+    flight = (user_id(), asyncio.get_running_loop(), cache_key)
+    if flight in _IN_FLIGHT:
+        return await asyncio.shield(_IN_FLIGHT[flight])
 
     async def _run() -> dict[str, Any]:
         write_key = cache_key
@@ -1822,7 +1813,11 @@ async def translate_text(
                     "model": model_key,
                     "token_usage": usage,
                 }
+            except HTTPException:
+                raise
             except Exception:
+                if not local_mode():
+                    raise
                 if not (allow_web_fallback or translation_type in ("word", "phrase")) or translation_type == "deep_explain":
                     raise
                 # Graceful fallback to cached/live builtin dictionary when AI provider hits 429/timeout
@@ -1918,8 +1913,8 @@ async def translate_text(
         return result
 
     task = asyncio.create_task(_run())
-    _IN_FLIGHT[cache_key] = task
-    task.add_done_callback(lambda done: _IN_FLIGHT.pop(cache_key, None))
+    _IN_FLIGHT[flight] = task
+    task.add_done_callback(lambda done: _IN_FLIGHT.pop(flight, None))
     return await asyncio.shield(task)
 
 
@@ -1936,5 +1931,7 @@ async def test_provider_connection(provider_id: int) -> dict[str, Any]:
             user_prompt="привет",
         )
         return {"ok": True, "sample": {"zh": parsed["zh"], "en": parsed["en"]}, "token_usage": usage}
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"ok": False, "error": error_message(exc)}

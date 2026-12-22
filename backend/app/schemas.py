@@ -123,6 +123,7 @@ class CompareTranslateRequest(BaseModel):
 
 
 class AIProviderCreate(BaseModel):
+    service: Literal["translation", "asr"] = "translation"
     name: str
     base_url: str
     api_key: str = ""
