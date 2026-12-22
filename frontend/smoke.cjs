@@ -58,24 +58,25 @@ const assert = require('node:assert/strict');
       return faces.every(group => group.length && group.every(f => f.status === 'loaded'));
     }));
     const resting = await brand.boundingBox();
+    const importBar = await desktop.getByRole('form', {name:'添加视频'}).boundingBox();
+    const wordmark = await brand.locator('svg').boundingBox();
+    assert(Math.abs(wordmark.x - importBar.x) < 1, 'Signature should align with the left edge of the import bar');
     assert.equal(await brand.evaluate(moving), false);
     const inkTimeline = el => {
       const animations = el.getAnimations({subtree:true});
       const ink = animations.filter(a => a.animationName === 'write-ink');
-      const wave = animations.find(a => a.animationName === 'wave');
       return {
         starts: ink.map(a => a.effect.getTiming().delay),
         ends: ink.map(a => a.effect.getComputedTiming().endTime),
         easing: ink.map(a => a.effect.getKeyframes()[0].easing),
         finish: Math.max(...ink.map(a => a.effect.getComputedTiming().endTime)),
-        cycle: wave?.effect.getTiming().duration,
       };
     };
     await brand.hover();
     const signature = await brand.evaluate(inkTimeline);
     assert.equal(signature.starts[0], 0);
     assert(signature.starts.length >= 6 && signature.starts.every((s,i) => !i || s > signature.starts[i-1]));
-    assert.equal(signature.finish, 2 * signature.cycle);
+    assert.equal(signature.finish, 2800);
     assert(new Set(signature.easing).size > 2, 'The strokes should vary in speed');
     assert(signature.starts.filter((t,i) => i && t - signature.ends[i-1] >= 70).length >= 3, 'Pen lifts');
     assert.deepEqual(await brand.boundingBox(), resting);
@@ -89,8 +90,8 @@ const assert = require('node:assert/strict');
     await lastStroke.evaluate(a => a.finished.then(() => true));
     assert.equal(await brand.evaluate(moving), false);
     assert.deepEqual(await brand.boundingBox(), resting);
-    // A fresh pass from the waveform starts a new signature.
-    await brand.locator('.waveform').hover();
+    // After the final stroke, hovering the word again replays the signature.
+    await brand.hover();
     assert.deepEqual(await brand.evaluate(inkTimeline), signature);
     await desktop.getByLabel('搜索视频').hover();
     await brand.evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));

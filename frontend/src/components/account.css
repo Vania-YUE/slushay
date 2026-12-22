@@ -11,7 +11,7 @@
 .access-box header,.access-submit,.account-user,.account button,.quota-heading,.quota-item h5 {
   display:flex; align-items:center; gap:10px;
 }
-.access-box header {justify-content:center; margin-bottom:26px}
+.access-box header {margin-bottom:26px}
 .access-box .brand {font-size:30px}
 .quota-item h5 svg {color:var(--accent)}
 .access-box .studio-tabs {margin:0 0 24px; font-size:15px}

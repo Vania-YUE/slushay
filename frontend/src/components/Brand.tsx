@@ -1,9 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import './brand.css';
 
-// Two seamless, offset traces. The SVG viewport crops the travelling waves.
-const trace = 'M-24 18 q6 -26 12 0 t12 0 t12 0 t12 0 t12 0 t12 0 t12 0 t12 0';
-
 // Pen centre lines in the 100-unit em of the bundled Слушай wordmark.
 // The easing stops follow bends in each path. Gaps are lifts, including
 // the return to underline ш and the final breve over й.
@@ -65,13 +62,6 @@ export function Brand() {
     <h1 className="brand" lang="ru" aria-label="Слушай" data-writing={writing}
       onPointerEnter={event => { if (event.pointerType !== 'touch') start(); }}
       onPointerUp={event => { if (event.pointerType === 'touch') start(); }}>
-      <svg className="waveform" viewBox="0 0 48 36" fill="none" stroke="currentColor" strokeWidth="3.6"
-        strokeLinecap="round" aria-hidden="true">
-        <g>
-          <path className="wave-echo" d={trace}/>
-          <path className="wave-lead" d={trace}/>
-        </g>
-      </svg>
       <Signature onFinish={() => setWriting(false)}/>
     </h1>
   );
