@@ -9,6 +9,17 @@
   color:var(--text-primary);
   font-size:26px;
   width:fit-content;
+  display:inline-flex;
+  align-items:center;
+  transition:opacity 180ms ease-out;
+}
+.brand-compact {
+  font-size:21px;
+  line-height:1;
+}
+.brand[data-dock-hidden="true"] {
+  opacity:0;
+  transition:none;
 }
 .signature {
   display:block;

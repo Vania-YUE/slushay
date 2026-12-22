@@ -6,6 +6,17 @@ import { CorpusDrawer } from './components/CorpusDrawer';
 import { LibraryView } from './components/LibraryView';
 import { SettingsModal } from './components/SettingsModal';
 import { WorkbenchView } from './components/WorkbenchView';
+import { LiterarySplashOverlay } from './splash/LiterarySplashOverlay';
+import type { LiteraryTheme } from './splash/literaryThemes';
+import { primeSplashAudio } from './splash/pixelAudio';
+import {
+  isSplashEnabled,
+  isSplashSoundEnabled,
+  selectNextSplashTheme,
+  shouldPlayVideoSplash,
+  SPLASH_ENABLED_KEY,
+  SPLASH_SOUND_KEY,
+} from './splash/themeSelector';
 import type { LanguageConfig, LearningLanguage, VideoItem } from './types';
 
 function routeVideo() {
@@ -45,6 +56,10 @@ export function App({ user }: { user: Account }) {
   const [pauseOnLookup, setPauseOnLookup] = useState<boolean>(
     () => preferences.getItem('slushay_pause_lookup') !== '0',
   );
+  const [splashEnabled, setSplashEnabled] = useState<boolean>(isSplashEnabled);
+  const [splashSound, setSplashSound] = useState<boolean>(isSplashSoundEnabled);
+  const [activeSplash, setActiveSplash] = useState<{ key: number; theme: LiteraryTheme } | null>(null);
+  const [splashBrandHidden, setSplashBrandHidden] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -54,6 +69,14 @@ export function App({ user }: { user: Account }) {
   useEffect(() => {
     preferences.setItem('slushay_pause_lookup', pauseOnLookup ? '1' : '0');
   }, [pauseOnLookup]);
+
+  useEffect(() => {
+    preferences.setItem(SPLASH_ENABLED_KEY, splashEnabled ? '1' : '0');
+  }, [splashEnabled]);
+
+  useEffect(() => {
+    preferences.setItem(SPLASH_SOUND_KEY, splashSound ? '1' : '0');
+  }, [splashSound]);
 
   useEffect(() => {
     preferences.setItem('slushay_lang', activeLanguage);
@@ -105,6 +128,8 @@ export function App({ user }: { user: Account }) {
       setShowCorpus(false);
       setSettingsTab(null);
       setInitialSeekMs(undefined);
+      setActiveSplash(null);
+      setSplashBrandHidden(false);
       setActiveVideoId(routeVideo());
       if (!routeVideo()) void refreshVideos();
     };
@@ -116,6 +141,15 @@ export function App({ user }: { user: Account }) {
     const target = videos.find((v) => v.id === id);
     if (target?.language_code) {
       setActiveLanguage(target.language_code);
+    }
+    if (shouldPlayVideoSplash(splashEnabled)) {
+      primeSplashAudio(splashSound);
+      const nextTheme = selectNextSplashTheme();
+      setSplashBrandHidden(true);
+      setActiveSplash({ key: Date.now(), theme: nextTheme });
+    } else {
+      setActiveSplash(null);
+      setSplashBrandHidden(false);
     }
     if (routeVideo() !== id) history.pushState(null, '', '#study/' + id);
     setNavigation(n => n + 1);
@@ -154,16 +188,33 @@ export function App({ user }: { user: Account }) {
           activeLanguage={activeLanguage}
           dark={dark}
           pauseOnLookup={pauseOnLookup}
+          splashDocking={splashBrandHidden}
           onSyncLanguage={setActiveLanguage}
           onToggleDark={() => setDark((v) => !v)}
           onBack={() => {
             if(libraryFilter !== 'all') setLibraryFilter(activeLanguage);
             history.replaceState(null,'',location.pathname);
+            setActiveSplash(null);
+            setSplashBrandHidden(false);
             setActiveVideoId(null);
             refreshVideos();
           }}
           onOpenSettings={() => setSettingsTab('account')}
           onOpenCorpus={() => setShowCorpus(true)}
+        />
+      )}
+
+      {activeSplash && activeVideoId !== null && (
+        <LiterarySplashOverlay
+          key={activeSplash.key}
+          theme={activeSplash.theme}
+          soundEnabled={splashSound}
+          dark={dark}
+          onRevealTargetBrand={() => setSplashBrandHidden(false)}
+          onFinish={() => {
+            setSplashBrandHidden(false);
+            setActiveSplash(null);
+          }}
         />
       )}
 
@@ -174,6 +225,10 @@ export function App({ user }: { user: Account }) {
           activeLanguage={activeLanguage}
           pauseOnLookup={pauseOnLookup}
           onChangePauseOnLookup={setPauseOnLookup}
+          splashEnabled={splashEnabled}
+          onChangeSplashEnabled={setSplashEnabled}
+          splashSound={splashSound}
+          onChangeSplashSound={setSplashSound}
           onClose={() => setSettingsTab(null)}
         />
       )}

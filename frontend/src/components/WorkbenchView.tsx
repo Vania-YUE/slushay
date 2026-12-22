@@ -1,4 +1,5 @@
 import { preferences } from '../api/session';
+import { Brand } from './Brand';
 import { ModeButtons, Skeleton, Toast } from './Studio';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './workbench.css';
@@ -70,6 +71,7 @@ interface WorkbenchViewProps {
   activeLanguage: LearningLanguage;
   dark: boolean;
   pauseOnLookup: boolean;
+  splashDocking?: boolean;
   onSyncLanguage: (lang: LearningLanguage) => void;
   onToggleDark: () => void;
   onBack: () => void;
@@ -179,6 +181,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   activeLanguage,
   dark,
   pauseOnLookup,
+  splashDocking = false,
   onSyncLanguage,
   onToggleDark,
   onBack,
@@ -2257,7 +2260,36 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     };
   }, [selectedLookup, contextMenu, readingOptions, drillOptions, pauseOnLookup]);
 
-  if (loading) return <Skeleton study/>;
+  if (loading) {
+    return (
+      <div className="study h-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-page)' }}>
+        <header
+          className="h-11 px-4 border-b flex items-center justify-between shrink-0 gap-3"
+          style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              aria-label="Слушай 返回资料库"
+              onClick={onBack}
+              className="study-brand-home shrink-0"
+            >
+              <Brand compact as="span" anchorId="workbench" dockHidden={splashDocking} />
+            </button>
+            <button
+              aria-label="返回资料库" onClick={onBack}
+              className="px-2 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer hover:opacity-85 shrink-0"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <ArrowLeft size={14} />
+              资料库
+            </button>
+          </div>
+        </header>
+        <Skeleton study/>
+      </div>
+    );
+  }
   const scrubMax = Math.max(1000, durationMs || sentences.at(-1)?.end_ms || 0, currentTimeMs);
 
   if (error || !video) {
@@ -2279,6 +2311,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
       >
         <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            aria-label="Слушай 返回资料库"
+            onClick={async () => { await flush(); onBack(); }}
+            className="study-brand-home shrink-0"
+          >
+            <Brand compact as="span" anchorId="workbench" dockHidden={splashDocking} />
+          </button>
           <button
             aria-label="返回资料库" onClick={async () => { await flush(); onBack(); }}
             className="px-2 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer hover:opacity-85 shrink-0"

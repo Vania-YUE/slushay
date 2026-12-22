@@ -18,6 +18,10 @@ interface SettingsModalProps {
   activeLanguage: LearningLanguage;
   pauseOnLookup: boolean;
   onChangePauseOnLookup: (v: boolean) => void;
+  splashEnabled: boolean;
+  onChangeSplashEnabled: (v: boolean) => void;
+  splashSound: boolean;
+  onChangeSplashSound: (v: boolean) => void;
   onClose: () => void;
 }
 
@@ -27,6 +31,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   activeLanguage,
   pauseOnLookup,
   onChangePauseOnLookup,
+  splashEnabled,
+  onChangeSplashEnabled,
+  splashSound,
+  onChangeSplashSound,
   onClose,
 }) => {
   const admin = user.role === 'admin';
@@ -513,6 +521,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="checkbox"
                   checked={pauseOnLookup}
                   onChange={(e) => onChangePauseOnLookup(e.target.checked)}
+                  className="w-4 h-4 accent-[var(--accent)]"
+                />
+              </label>
+              <label className="flex items-center justify-between pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                进入视频时播放俄国文学像素开屏
+                <input
+                  type="checkbox"
+                  checked={splashEnabled}
+                  onChange={(e) => onChangeSplashEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-[var(--accent)]"
+                />
+              </label>
+              <label
+                className="flex items-center justify-between"
+                style={{ opacity: splashEnabled ? 1 : 0.55 }}
+              >
+                开屏 8-bit 提示音效
+                <input
+                  type="checkbox"
+                  checked={splashSound}
+                  disabled={!splashEnabled}
+                  onChange={(e) => onChangeSplashSound(e.target.checked)}
                   className="w-4 h-4 accent-[var(--accent)]"
                 />
               </label>

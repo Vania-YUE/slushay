@@ -50,7 +50,9 @@
   font-variant-numeric:tabular-nums;
 }
 .study > header button{border:0;color:var(--text-secondary)}
-.study > header button svg {width:16px;height:16px}
+.study > header button.study-brand-home{padding:2px 6px 2px 2px;min-height:32px;display:inline-flex;align-items:center;color:var(--text-primary)}
+.study > header button.study-brand-home svg{width:auto;height:1.42em}
+.study > header button:not(.study-brand-home) svg {width:16px;height:16px}
 .study button:enabled, .study select {cursor:pointer}
 .study > header button:hover,.study-transport button:hover,.study-tools button:hover,.study-cue button:hover {
   background-color:var(--bg-subtle);

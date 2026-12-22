@@ -1,10 +1,24 @@
 import { useEffect, useId, useState } from 'react';
 import './brand.css';
 
+export interface SignatureStroke {
+  d: string;
+  start: number;
+  end: number;
+  easing: string;
+}
+
+export const SIGNATURE_VIEWBOX = {
+  x: 0,
+  y: -71,
+  width: 274.5,
+  height: 100,
+} as const;
+
 // Pen centre lines in the 100-unit em of the bundled Слушай wordmark.
 // The easing stops follow bends in each path. Gaps are lifts, including
 // the return to underline ш and the final breve over й.
-const strokes = [
+export const SIGNATURE_STROKES: readonly SignatureStroke[] = [
   { d:'M19 -80 C10 -10 89 -28 83 -60 C78 -94 5 -74 10 -16 C12 16 53 18 76 -13',
     start:0, end:590, easing:'linear(0, .025 7%, .26 24%, .34 34%, .38 41%, .45 49%, .71 66%, .86 83%, .97 94%, 1)' },
   { d:'M77 -13 C65 6 83 0 88 -14 S111 -43 105 -30 C87 5 99 6 112 -10 L131 -35',
@@ -22,6 +36,8 @@ const strokes = [
   { d:'M265 -53 C255 -42 272 -37 280 -50',
     start:2710, end:2800, easing:'cubic-bezier(.25, .05, .36, 1)' },
 ];
+
+const strokes = SIGNATURE_STROKES;
 
 function Signature({onFinish}: {onFinish: () => void}) {
   const maskId = useId();
@@ -44,7 +60,14 @@ function Signature({onFinish}: {onFinish: () => void}) {
   );
 }
 
-export function Brand() {
+export interface BrandProps {
+  compact?: boolean;
+  as?: 'h1' | 'span';
+  anchorId?: string;
+  dockHidden?: boolean;
+}
+
+export function Brand({ compact = false, as = 'h1', anchorId, dockHidden = false }: BrandProps = {}) {
   const [writing, setWriting] = useState(false);
   const start = () => {
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setWriting(true);
@@ -58,12 +81,19 @@ export function Brand() {
     return () => motion.removeEventListener('change', stop);
   }, []);
 
+  const Tag = as;
   return (
-    <h1 className="brand" lang="ru" aria-label="Слушай" data-writing={writing}
+    <Tag
+      className={compact ? 'brand brand-compact' : 'brand'}
+      lang="ru"
+      aria-label="Слушай"
+      data-writing={writing}
+      data-slushay-brand-anchor={anchorId}
+      data-dock-hidden={dockHidden || undefined}
       onPointerEnter={event => { if (event.pointerType !== 'touch') start(); }}
       onPointerUp={event => { if (event.pointerType === 'touch') start(); }}>
       <Signature onFinish={() => setWriting(false)}/>
-    </h1>
+    </Tag>
   );
 }
 
