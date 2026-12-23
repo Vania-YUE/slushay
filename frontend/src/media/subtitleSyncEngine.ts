@@ -11,6 +11,7 @@ export interface SyncConfig {
   subtitleOffsetMs: number;
   leadMs: number;
   lagMs: number;
+  loopTailMs?: number;
   singleLoop: boolean;
   autoPause: boolean;
   repeatTarget: number; // 0 = infinite when singleLoop is on, >=1 = exact repeats
@@ -42,6 +43,7 @@ export class SubtitleSyncEngine {
     subtitleOffsetMs: 0,
     leadMs: 0,
     lagMs: 0,
+    loopTailMs: 0,
     singleLoop: false,
     autoPause: false,
     repeatTarget: 0,
@@ -204,7 +206,17 @@ export class SubtitleSyncEngine {
     }
     if (!this.target) return idle;
     const { startMs, endMs } = this.getCueWindow(this.target);
-    if (timeMs < endMs - 40 || coolingDown) return idle;
+    const loopTail = singleLoop && this.config.lagMs === 0 ? Math.max(0, this.config.loopTailMs ?? 0) : 0;
+    let triggerMs = endMs - 40;
+    if (loopTail > 0) {
+      const targetIdx = this.cues.findIndex((c) => c.id === this.target!.id);
+      const nextCue = targetIdx >= 0 && targetIdx + 1 < this.cues.length ? this.cues[targetIdx + 1] : null;
+      const offset = this.config.subtitleOffsetMs;
+      const gapToNext = nextCue ? Math.max(0, nextCue.start_ms + offset - endMs) : loopTail;
+      const cushion = Math.min(loopTail, Math.max(90, gapToNext));
+      triggerMs = endMs + cushion;
+    }
+    if (timeMs < triggerMs || coolingDown) return idle;
 
     if (singleLoop && (repeatTarget === 0 || this.completedRepeats + 1 < repeatTarget)) {
       this.completedRepeats++;

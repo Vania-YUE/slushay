@@ -301,4 +301,25 @@ describe('PlaybackClockAnchor high-precision interpolation', () => {
     clock.reset(18030, 1.25, true, 1600);
     expect(clock.sample(18030, 1.25, 1680)).toBe(18130);
   });
+
+  it('applies bounded loopTailMs cushion in singleLoop so final syllable finishes without clipping', () => {
+    const engine = new SubtitleSyncEngine();
+    engine.setCues([
+      { id: 1, start_ms: 0, end_ms: 4600 },
+      { id: 2, start_ms: 4600, end_ms: 8400 },
+      { id: 3, start_ms: 8700, end_ms: 12000 },
+    ]);
+    engine.updateConfig({ singleLoop: true, lagMs: 0, loopTailMs: 150 });
+    engine.lockCue(1);
+
+    // Adjacent cues (gap = 0): does NOT cut early at 4560ms or 4600ms; holds +90ms release cushion
+    expect(engine.tick(4560, true, 1000).command).toBe('none');
+    expect(engine.tick(4680, true, 1120).command).toBe('none');
+    expect(engine.tick(4690, true, 1130)).toMatchObject({ command: 'seek', seekToMs: 0 });
+
+    // Cue followed by 300ms silence gap: uses full 150ms loopTailMs cushion cleanly inside the gap
+    engine.lockCue(2);
+    expect(engine.tick(8540, true, 2000).command).toBe('none');
+    expect(engine.tick(8550, true, 2010)).toMatchObject({ command: 'seek', seekToMs: 4600 });
+  });
 });

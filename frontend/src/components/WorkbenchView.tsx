@@ -691,6 +691,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       if (adapter) {
         if (action.command === 'seek' && action.seekToMs !== undefined) {
           adapter.seek(action.seekToMs);
+          adapter.resetClockAnchor?.();
           liveTimeMsRef.current = action.seekToMs;
           lastUiTimeUpdateRef.current = nowPerf;
           setCurrentTimeMs(action.seekToMs);
@@ -748,6 +749,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       subtitleOffsetMs,
       leadMs,
       lagMs,
+      loopTailMs: 150,
       singleLoop,
       autoPause,
       repeatTarget,
@@ -2234,7 +2236,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                     onPlayWordOnly={(tok, row) => seekToWordAt(tok, row, 'once')}
                     onToggleWordLoop={(tok, row) => seekToWordAt(tok, row, 'loop')}
                     onPlayWordContext={(tok, row) => seekToWordAt(tok, row, 'context')}
-                    onToggleSentenceLoop={() => setSingleLoop((v) => !v)}
+                    onToggleSentenceLoop={() => {
+                      setWordLoopWindow(null);
+                      setSingleLoop((v) => {
+                        const next = !v;
+                        if (next) {
+                          engineRef.current.lockCue(s.id);
+                        }
+                        return next;
+                      });
+                    }}
                     onChangeDrillRate={handleChangePlaybackRate}
                     onQuickSaveWord={handleQuickSaveWord}
                     onOpenWordInspector={(tok, row) => {

@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from app.services.captions import fill_estimated_token_timings
+from app.services.captions import fill_estimated_token_timings, rebalance_sentence_dicts
 from app.services import asr
 from app.services.study_rows import missing_count, reading_counts, reading_rows
 from app.services.youtube import (
@@ -431,6 +431,8 @@ def get_video(video_id: int, study: bool = False):
         sub_cues = [raw_cues_by_id[cid] for cid in sd["raw_cue_ids"] if cid in raw_cues_by_id]
         sd["tokens"] = fill_estimated_token_timings(sd["start_ms"], sd["end_ms"], toks, sub_cues=sub_cues)
         sentence_list.append(sd)
+
+    rebalance_sentence_dicts(sentence_list)
 
     vid_dict = dict(video)
     try:

@@ -284,3 +284,82 @@ def test_local_audio_align_preserves_existing_captions_and_upgrades_to_asr(tmp_p
             (vid,),
         ).fetchone()[0]
         assert real_toks >= 10
+
+
+def test_cross_sentence_boundary_rebalance_prevents_clipped_final_word():
+    from app.services.captions import (
+        PreparedSentence,
+        TimedWord,
+        align_words_to_sentences,
+        rebalance_sentence_dicts,
+    )
+
+    # Reproduces coarse whole-second boundary (4000ms) clipping a 5-syllable final word to 215ms
+    # while the next sentence's short opening word steals 920ms before the next real anchor.
+    sents = [
+        PreparedSentence(start_ms=0, end_ms=4000, text="К 2030 году ИИ будет умнее всего человечества."),
+        PreparedSentence(start_ms=4000, end_ms=8500, text="Прямо сейчас мы понимаем происходящее."),
+    ]
+    ref_words = [
+        TimedWord("К", 0, 80, "caption"),
+        TimedWord("2030", 80, 420, "caption"),
+        TimedWord("году", 420, 1200, "caption"),
+        TimedWord("ИИ", 1200, 1800, "caption"),
+        TimedWord("будет", 1800, 2900, "caption"),
+        TimedWord("умнее", 2920, 3345, "caption"),
+        TimedWord("всего", 3360, 3785, "caption"),
+        # Suppose ASR missed the boundary words and resumes cleanly at "сейчас" (4920ms)
+        TimedWord("сейчас", 4920, 5280, "caption"),
+        TimedWord("мы", 5300, 5600, "caption"),
+        TimedWord("понимаем", 5620, 6800, "caption"),
+        TimedWord("происходящее", 6850, 8400, "caption"),
+    ]
+    align_words_to_sentences(sents, ref_words, lang="ru", source_tag="caption")
+
+    # Final 5-syllable word must no longer be clipped at coarse 4000ms!
+    last_w = sents[0].words[-1]
+    first_next = sents[1].words[0]
+    assert last_w.text == "человечества"
+    assert last_w.end_ms - last_w.start_ms >= 550
+    assert sents[0].end_ms == last_w.end_ms
+    assert sents[0].end_ms <= sents[1].start_ms <= first_next.start_ms
+    # Real anchors remain untouched
+    assert sents[0].words[-2].start_ms == 3360 and sents[0].words[-2].end_ms == 3785
+    assert sents[1].words[1].start_ms == 4920 and sents[1].words[1].end_ms == 5280
+
+    # Existing serialized DB sentences also get rebalanced non-destructively (unless is_edited=1)
+    db_rows = [
+        {
+            "id": 1,
+            "start_ms": 0,
+            "end_ms": 4000,
+            "is_edited": 0,
+            "tokens": [
+                {"surface": "всего", "is_punctuation": 0, "start_ms": 3360, "end_ms": 3785, "timing_source": "caption"},
+                {"surface": "человечества", "is_punctuation": 0, "start_ms": 3785, "end_ms": 4000, "timing_source": "estimated"},
+            ],
+        },
+        {
+            "id": 2,
+            "start_ms": 4000,
+            "end_ms": 8465,
+            "is_edited": 0,
+            "tokens": [
+                {"surface": "Прямо", "is_punctuation": 0, "start_ms": 4000, "end_ms": 4920, "timing_source": "estimated"},
+                {"surface": "сейчас", "is_punctuation": 0, "start_ms": 4920, "end_ms": 5280, "timing_source": "caption"},
+            ],
+        },
+    ]
+    rebalance_sentence_dicts(db_rows)
+    assert db_rows[0]["end_ms"] > 4450
+    assert db_rows[0]["end_ms"] <= db_rows[1]["start_ms"]
+    assert db_rows[0]["tokens"][1]["end_ms"] == db_rows[0]["end_ms"]
+    assert db_rows[1]["tokens"][0]["end_ms"] <= 4920
+
+    # Manual edits must never be moved
+    edited_rows = [
+        {**db_rows[0], "end_ms": 4000, "is_edited": 1},
+        {**db_rows[1], "start_ms": 4000, "is_edited": 0},
+    ]
+    rebalance_sentence_dicts(edited_rows)
+    assert edited_rows[0]["end_ms"] == 4000

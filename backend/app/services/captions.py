@@ -1114,7 +1114,162 @@ def align_words_to_sentences(
                 w.end_ms = max(w.start_ms, min(w.end_ms, cur_s.end_ms))
             prev_end = max(prev_end, w.end_ms)
 
+    rebalance_prepared_sentence_boundaries(sentences)
     return (anchored_words / total_words) if total_words else 0.0
+
+
+def _rebalance_boundary_pair(
+    tail_surfaces: list[str],
+    head_surfaces: list[str],
+    span_start: int,
+    span_end: int,
+    prev_start_ms: int,
+    prev_end_ms: int,
+    cur_start_ms: int,
+    cur_end_ms: int,
+) -> tuple[list[TimedWord], list[TimedWord], int, int] | None:
+    """Redistribute adjacent unanchored boundary words using syllable + sentence-end pause weights.
+
+    Fixes coarse integer-second cue cuts (e.g. a 5-syllable final word crammed into 120–215ms while
+    the next sentence's 1–2 syllable opening word steals 700–980ms before the next real anchor).
+    """
+    if not tail_surfaces or span_end <= span_start + 80:
+        return None
+
+    # Case A: Unanchored words on BOTH sides of a coarse/adjacent sentence boundary
+    if head_surfaces and abs(cur_start_ms - prev_end_ms) <= 450:
+        if span_end - span_start < 160:
+            return None
+        combined = [{"surface": s} for s in tail_surfaces] + [{"surface": s} for s in head_surfaces]
+        pauses = [0.0] * len(combined)
+        pauses[len(tail_surfaces) - 1] = 2.4  # natural sentence-final pause after prev_s's last word
+        est = _interpolate_tokens_in_bounds(combined, span_start, span_end, "estimated", pause_after=pauses)
+        tail_est = est[: len(tail_surfaces)]
+        head_est = est[len(tail_surfaces) :]
+        new_prev_end = tail_est[-1].end_ms
+        new_cur_start = head_est[0].start_ms
+        # Give prev_s half of any inter-sentence pause release so final consonants never clip
+        if new_cur_start > new_prev_end:
+            release = min(140, (new_cur_start - new_prev_end) // 2)
+            new_prev_end = min(new_cur_start, new_prev_end + release)
+            tail_est[-1].end_ms = new_prev_end
+        if new_prev_end - prev_start_ms > 24900 or cur_end_ms - new_cur_start < 100 or new_prev_end < prev_start_ms + 100:
+            return None
+        return tail_est, head_est, new_prev_end, new_cur_start
+
+    # Case B: Unanchored trailing word(s) crammed short before an unused gap into cur_s's real anchor
+    if not head_surfaces and cur_start_ms > prev_end_ms + 40:
+        expected_ms = sum(max(180, int(round(_token_speech_weight(s) * 95))) for s in tail_surfaces)
+        cur_span = prev_end_ms - span_start
+        if cur_span < expected_ms:
+            new_prev_end = min(cur_start_ms, span_start + expected_ms, prev_start_ms + 24900)
+            if new_prev_end > prev_end_ms + 30:
+                tail_toks = [{"surface": s} for s in tail_surfaces]
+                tail_est = _interpolate_tokens_in_bounds(tail_toks, span_start, new_prev_end, "estimated")
+                return tail_est, [], new_prev_end, cur_start_ms
+
+    return None
+
+
+def rebalance_prepared_sentence_boundaries(sentences: list[PreparedSentence]) -> None:
+    """Apply cross-sentence boundary rebalancing to PreparedSentence objects after alignment."""
+    for idx in range(1, len(sentences)):
+        prev_s = sentences[idx - 1]
+        cur_s = sentences[idx]
+        if not prev_s.words or not cur_s.words:
+            continue
+
+        tail_idx = len(prev_s.words)
+        while tail_idx > 0 and prev_s.words[tail_idx - 1].timing_source == "estimated":
+            tail_idx -= 1
+        if tail_idx == len(prev_s.words):
+            continue
+
+        head_idx = 0
+        while head_idx < len(cur_s.words) and cur_s.words[head_idx].timing_source == "estimated":
+            head_idx += 1
+
+        span_start = prev_s.words[tail_idx - 1].end_ms if tail_idx > 0 else prev_s.start_ms
+        span_end = cur_s.words[head_idx].start_ms if head_idx < len(cur_s.words) else cur_s.end_ms
+        # Only rebalance when at least one side has a real anchor grounding the span
+        if tail_idx == 0 and head_idx == len(cur_s.words):
+            continue
+
+        res = _rebalance_boundary_pair(
+            [w.text for w in prev_s.words[tail_idx:]],
+            [w.text for w in cur_s.words[:head_idx]],
+            span_start,
+            span_end,
+            prev_s.start_ms,
+            prev_s.end_ms,
+            cur_s.start_ms,
+            cur_s.end_ms,
+        )
+        if not res:
+            continue
+        tail_est, head_est, new_prev_end, new_cur_start = res
+        for w, tw in zip(prev_s.words[tail_idx:], tail_est):
+            w.start_ms, w.end_ms = tw.start_ms, tw.end_ms
+        for w, tw in zip(cur_s.words[:head_idx], head_est):
+            w.start_ms, w.end_ms = tw.start_ms, tw.end_ms
+        prev_s.end_ms = new_prev_end
+        cur_s.start_ms = new_cur_start
+
+
+def rebalance_sentence_dicts(sentences: list[dict]) -> None:
+    """Non-destructively rebalance coarse unanchored boundaries on serialized DB sentences (existing videos)."""
+    for idx in range(1, len(sentences)):
+        prev_s = sentences[idx - 1]
+        cur_s = sentences[idx]
+        if prev_s.get("is_edited") or cur_s.get("is_edited"):
+            continue
+        prev_words = [t for t in (prev_s.get("tokens") or []) if not t.get("is_punctuation")]
+        cur_words = [t for t in (cur_s.get("tokens") or []) if not t.get("is_punctuation")]
+        if not prev_words or not cur_words:
+            continue
+
+        tail_idx = len(prev_words)
+        while tail_idx > 0 and (prev_words[tail_idx - 1].get("timing_source") or "estimated") == "estimated":
+            tail_idx -= 1
+        if tail_idx == len(prev_words):
+            continue
+
+        head_idx = 0
+        while head_idx < len(cur_words) and (cur_words[head_idx].get("timing_source") or "estimated") == "estimated":
+            head_idx += 1
+
+        if tail_idx == 0 and head_idx == len(cur_words):
+            continue
+
+        prev_start_ms = int(prev_s.get("start_ms") or 0)
+        prev_end_ms = int(prev_s.get("end_ms") or 0)
+        cur_start_ms = int(cur_s.get("start_ms") or 0)
+        cur_end_ms = int(cur_s.get("end_ms") or 0)
+
+        span_start = int(prev_words[tail_idx - 1].get("end_ms") or prev_start_ms) if tail_idx > 0 else prev_start_ms
+        span_end = int(cur_words[head_idx].get("start_ms") or cur_end_ms) if head_idx < len(cur_words) else cur_end_ms
+
+        res = _rebalance_boundary_pair(
+            [str(t.get("surface") or "") for t in prev_words[tail_idx:]],
+            [str(t.get("surface") or "") for t in cur_words[:head_idx]],
+            span_start,
+            span_end,
+            prev_start_ms,
+            prev_end_ms,
+            cur_start_ms,
+            cur_end_ms,
+        )
+        if not res:
+            continue
+        tail_est, head_est, new_prev_end, new_cur_start = res
+        for tok, tw in zip(prev_words[tail_idx:], tail_est):
+            tok["start_ms"] = tw.start_ms
+            tok["end_ms"] = tw.end_ms
+        for tok, tw in zip(cur_words[:head_idx], head_est):
+            tok["start_ms"] = tw.start_ms
+            tok["end_ms"] = tw.end_ms
+        prev_s["end_ms"] = new_prev_end
+        cur_s["start_ms"] = new_cur_start
 
 
 def _token_speech_weight(surface: str) -> float:
