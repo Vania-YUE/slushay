@@ -228,7 +228,15 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
     rawEn && (!isEnglish || rawEn.trim().toLowerCase() !== text.trim().toLowerCase())
       ? rawEn
       : '';
-  const senses = (valid?.senses || []).filter((s) => s && s.meanings && s.meanings.length > 0);
+  const rawSenses = (valid?.senses || []).filter((s) => s && s.meanings && s.meanings.length > 0);
+  const normGloss = (s: string) => s.replace(/[\s;；,，]/g, '').toLowerCase();
+  const senses =
+    rawSenses.length === 1 &&
+    !rawSenses[0].pos &&
+    zh &&
+    normGloss(rawSenses[0].meanings.join('')) === normGloss(zh)
+      ? []
+      : rawSenses;
   const examples = (valid?.examples || []).filter((ex) => typeof ex === 'string' && ex.trim().length > 0);
   const isLocalPack = Boolean(valid?.source?.startsWith('local_dict:'));
   const online = valid && valid.source !== 'offline_glossary' && !isLocalPack;

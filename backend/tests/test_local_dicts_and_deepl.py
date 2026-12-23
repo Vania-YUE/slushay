@@ -156,15 +156,27 @@ def test_translate_text_local_pack_bypasses_slow_remote_and_ai(isolated_env, mon
 
     gz_path = tmp_path / "dabruks_fast.gz"
     with gzip.open(gz_path, "wt", encoding="utf-8") as fp:
-        fp.write("пошлина\n [m1]关税; 税费[/m]\n\nвстать на дыбы\n [m1]执意不肯; 强烈反对[/m]\n")
+        fp.write(
+            "пошлина\n [m1]关税; 税费[/m]\n\n"
+            "при этом\n [m1]并且; 同时[/m]\n\n"
+            "встать на дыбы\n [m1]执意不肯; 强烈反对[/m]\n"
+        )
     final_db = local_dicts.pack_db_path("dabruks")
     local_dicts._compile_bkrs_dsl_stream(gz_path, final_db.with_suffix(".db.tmp"), final_db, "test", "https://example.test", "dabruks")
 
     async def forbid_remote(*args, **kwargs):
         raise AssertionError("Must not call slow AI or remote dictionary when local pack hits")
 
+    en_fill_calls = {"count": 0}
+
+    async def fake_en_batch(texts, sl, tl, **kwargs):
+        assert tl == "en"
+        en_fill_calls["count"] += 1
+        return ["dig one's heels in" for _ in texts]
+
     monkeypatch.setattr(translation, "_call_openai_compatible", forbid_remote)
     monkeypatch.setattr(translation, "_translate_dictionary_web", forbid_remote)
+    monkeypatch.setattr(translation, "translate_free_yandex_batch", fake_en_batch)
 
     res = asyncio.run(
         translation.translate_text(
@@ -180,6 +192,22 @@ def test_translate_text_local_pack_bypasses_slow_remote_and_ai(isolated_env, mon
     assert res["source"].startswith("local_dict:")
     assert res["is_mock"] is False
 
+    # Curated Russian phrase in BKRS (zh-only) gets 0ms offline English gloss (zero network!)
+    curated_phrase = asyncio.run(
+        translation.translate_text(
+            text="При этом",
+            source_lang="ru",
+            translation_type="phrase",
+            allow_mock=True,
+            allow_web_fallback=True,
+        )
+    )
+    assert "同时" in curated_phrase["zh"]
+    assert "at the same time" in curated_phrase["en"].lower()
+    assert curated_phrase["source"].startswith("local_dict:")
+    assert en_fill_calls["count"] == 0
+
+    # Non-curated Russian phrase in BKRS (zh-only) supplements English fast & caches it, without calling slow AI
     phrase_res = asyncio.run(
         translation.translate_text(
             text="встать на дыбы",
@@ -190,7 +218,22 @@ def test_translate_text_local_pack_bypasses_slow_remote_and_ai(isolated_env, mon
         )
     )
     assert "执意不肯" in phrase_res["zh"]
+    assert phrase_res["en"] == "dig one's heels in"
     assert phrase_res["source"].startswith("local_dict:")
+    assert en_fill_calls["count"] == 1
+
+    # Second lookup hits SQLite EN cache (zero extra network calls)
+    phrase_res2 = asyncio.run(
+        translation.translate_text(
+            text="встать на дыбы",
+            source_lang="ru",
+            translation_type="phrase",
+            allow_mock=True,
+            allow_web_fallback=True,
+        )
+    )
+    assert phrase_res2["en"] == "dig one's heels in"
+    assert en_fill_calls["count"] == 1
 
 
 def test_deepl_provider_native_translation(isolated_env, monkeypatch: pytest.MonkeyPatch):

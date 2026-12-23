@@ -1455,7 +1455,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const handleSentenceMouseUp = useCallback((sentence: SentenceItem, el: HTMLElement) => {
     const sel = window.getSelection();
     const text = sel?.toString().trim() || '';
-    if (sel && el.contains(sel.anchorNode) && el.contains(sel.focusNode) && text.includes(' ') && text.length <= 120) {
+    if (sel && el.contains(sel.anchorNode) && el.contains(sel.focusNode) && text.includes(' ') && text.length <= 320) {
       openLookup('phrase', video?.language_code === 'ru' ? text.replace(/\u0301/g, '') : text, sentence);
     }
   }, [openLookup, video?.language_code]);

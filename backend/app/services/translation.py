@@ -1318,6 +1318,86 @@ async def _translate_dictionary_web(text: str, source_lang: str, lemma: str = ""
     return None
 
 
+async def _fetch_missing_en_gloss(text: str, source_lang: str, timeout: float = 3.5) -> str:
+    """Fast, zero-AI English gloss supplement when a local pack (e.g. 大BKRS 俄汉) returns zh without en."""
+    sl = (source_lang or "ru").strip().lower()
+    if sl not in ("ru", "en", "es"):
+        sl = "ru"
+    clean_text = (text or "").strip()
+    if not clean_text or sl == "en":
+        return ""
+    en_key = make_cache_key(
+        source_lang=sl,
+        source_text=clean_text,
+        lemma="",
+        context_hash="",
+        target_lang="en",
+        provider_id="builtin_en_fill",
+        model="en-fill-v1",
+        prompt_version=PROMPT_VERSION,
+        translation_type="phrase",
+        mode="natural",
+    )
+    cached = _read_cache(en_key)
+    if cached and cached.get("en"):
+        return str(cached["en"]).strip()
+
+    en_val = ""
+    try:
+        ydx_en = await translate_free_yandex_batch([clean_text], sl, "en", timeout=min(timeout, 3.5))
+        cand = (ydx_en[0] if ydx_en else "").strip()
+        if is_valid_translation(clean_text, cand, sl, "en"):
+            en_val = cand
+    except Exception:
+        pass
+
+    if not en_val:
+        try:
+            gtx_en = await translate_free_gtx_batch([clean_text], sl, "en", timeout=min(timeout, 3.5))
+            cand = (gtx_en[0] if gtx_en else "").strip()
+            if is_valid_translation(clean_text, cand, sl, "en"):
+                en_val = cand
+        except Exception:
+            pass
+
+    if en_val:
+        _write_cache(
+            cache_key=en_key,
+            source_lang=sl,
+            source_text=clean_text,
+            lemma="",
+            context_hash="",
+            target_lang="en",
+            provider_id="builtin_en_fill",
+            model="en-fill-v1",
+            translation_type="phrase",
+            result={"zh": "", "en": en_val},
+            token_usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        )
+    return en_val
+
+
+def _lookup_offline_phrase_en(text: str, source_lang: str) -> str:
+    """0ms offline English gloss lookup for curated phrases & spoken expressions."""
+    if source_lang == "en":
+        return ""
+    norm = " ".join(text.replace("\u0301", "").lower().replace(",", " ").strip("¡¿!?. …").split())
+    if not norm:
+        return ""
+    pair = PHRASES.get(source_lang, {}).get(norm)
+    if pair and pair[1]:
+        return pair[1]
+    try:
+        matches = get_adapter(source_lang).detect_expressions(text.replace("\u0301", ""))
+        for m in matches:
+            matched_norm = " ".join(str(m.get("matched_text") or "").lower().replace(",", " ").strip("¡¿!?. …").split())
+            if matched_norm == norm and m.get("meaning_en"):
+                return str(m["meaning_en"]).strip()
+    except Exception:
+        pass
+    return ""
+
+
 async def _translate_single_web_pair(text: str, source_lang: str) -> tuple[str, str] | None:
     try:
         if source_lang == "en":
@@ -1899,14 +1979,19 @@ async def translate_text(
                 local_lemma = ""
         local_hit = lookup_local_dictionaries(clean_text, source_lang, lemma=local_lemma)
         if local_hit and local_hit.get("has_downloaded_pack") and local_hit.get("zh"):
-            # On hover (builtin_only), only short-circuit immediately if both zh and en (when non-en) are present;
-            # on click lookup, return immediately in <2ms so users never wait on slow remote APIs!
-            need_en_for_hover = builtin_only and source_lang != "en" and not local_hit.get("en")
+            local_en = str(local_hit.get("en") or "").strip()
+            if source_lang != "en" and not local_en:
+                local_en = _lookup_offline_phrase_en(clean_text, source_lang)
+            if source_lang != "en" and not local_en and allow_web_fallback:
+                local_en = await _fetch_missing_en_gloss(clean_text, source_lang)
+            # On hover (builtin_only), only fall through if English is still missing after fast fill;
+            # on click/drag lookup, return immediately with both zh (local pack) and en!
+            need_en_for_hover = builtin_only and source_lang != "en" and not local_en
             if not need_en_for_hover:
                 src_names = " · ".join(local_hit.get("sources") or []) or "本地词典"
                 return {
                     "zh": local_hit["zh"],
-                    "en": local_hit.get("en", ""),
+                    "en": local_en,
                     "phonetic": local_hit.get("phonetic", ""),
                     "literal_zh": local_hit["zh"] if mode in ("literal", "word_order") else "",
                     "context_note": "",
@@ -2080,7 +2165,7 @@ async def translate_text(
             if (
                 (
                     result.get("is_mock")
-                    or (builtin_only and missing_gloss)
+                    or missing_gloss
                     or (translation_type in ("word", "phrase") and not result.get("senses"))
                 )
                 and allow_web_fallback
