@@ -84,9 +84,10 @@ jobs:
           tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           apk=app/build/outputs/apk/release/app-release.apk
           "$tools" verify --print-certs "$apk" | tee "$RUNNER_TEMP/signer.txt"
-          grep -Fx 'Signer #1 certificate SHA-256 digest: 94345a486c007584011b342127283fb92b9f2ec6911fef5775acca6b0c8ca828' "$RUNNER_TEMP/signer.txt"
+          fingerprint=$(awk '/certificate SHA-256 digest:/ {print $NF}' "$RUNNER_TEMP/signer.txt" | sort -u)
+          [[ "$fingerprint" == "94345a486c007584011b342127283fb92b9f2ec6911fef5775acca6b0c8ca828" ]]
           "${tools%/*}/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='app.slushay.mobile' versionCode='$SLUSHAY_VERSION_CODE'" "$RUNNER_TEMP/badging.txt"
+          grep -F "name='app.slushay.mobile'" "$RUNNER_TEMP/badging.txt" | grep -F "versionCode='$SLUSHAY_VERSION_CODE'"
           cp "$apk" "$RUNNER_TEMP/slushay-$SLUSHAY_VERSION_CODE-release.apk"
 
       - name: Upload APK artifact
