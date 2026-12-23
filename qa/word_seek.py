@@ -47,6 +47,30 @@ def check():
         page.set_default_timeout(6000)
         page.route("**/*", serve)
         page.goto(f"http://127.0.0.1:18768/#study/{lesson['video']['id']}")
+        for width, height in [(1920,1080), (1440,900), (1366,768), (1024,768), (390,844), (360,740)]:
+            page.set_viewport_size({"width": width, "height": height})
+            bar = page.get_by_role("navigation", name="移动端精听控制")
+            page.get_by_role("button", name="智能断句预览", exact=True).wait_for()
+            assert bar.is_visible() == (width < 600)
+            play = page.get_by_role("button", name="播放/暂停", exact=True)
+            assert play.count() == 1
+            if width < 600:
+                tools = page.get_by_role("group", name="字幕工具")
+                page.wait_for_function("tools => tools.offsetHeight < 60", arg=tools.element_handle())
+                transcript = page.locator(".study-transcript").bounding_box()
+                assert transcript["height"] >= height * .42, transcript
+                assert transcript["y"] + transcript["height"] <= bar.bounding_box()["y"] + 1
+                bar.get_by_role("button", name="下一句").wait_for()
+                bar.get_by_role("button", name="练习与播放设置").click()
+                page.get_by_role("button", name="快进 5 秒").wait_for()
+                page.keyboard.press("Escape")
+                page.get_by_role("button", name="句子笔记").first.click()
+                sheet = page.get_by_role("dialog", name="句子笔记")
+                save = sheet.get_by_role("button", name="保存笔记").bounding_box()
+                assert save["y"] + save["height"] <= height
+                sheet.get_by_role("button", name="取消").click()
+            print("layout OK", width, height)
+        page.set_viewport_size({"width": 1440, "height": 900})
         page.locator("#study-file").set_input_files({
             "name": "silent.wav", "mimeType": "audio/wav", "buffer": audio.getvalue()
         })

@@ -563,3 +563,68 @@
   .study .study-return{bottom:calc(68px + env(safe-area-inset-bottom))}
   .study:has(.study-inspector.is-open) .study-mobile-bar{display:none}
 }
+
+/* Phone portrait: keep the transcript in flow and the controls within thumb reach. */
+.study .portrait-only {display:none}
+@media (max-width:600px) and (orientation:portrait) {
+  .study {height:100dvh}
+  .study > header button.study-brand-home {display:none}
+  .study > header {min-height:40px;height:40px;padding-inline:6px}
+  .study > header h1 {font-size:14px}
+  .study .study-media > div:nth-child(2) {padding:2px 12px}
+  .study .study-screen {max-height:min(25dvh,56.25vw)}
+  .study .study-transport {display:none}
+  .study .drill-dismiss {
+    display:block;position:fixed;inset:0;z-index:25;background:#0007;
+    width:100%;height:100%;border:0;border-radius:0;
+  }
+  .study .study-transport[data-expanded=true] {
+    display:block;position:fixed;inset:auto 0 0;z-index:26;
+    max-height:65dvh;overflow:auto;background:var(--bg-panel);
+    padding:14px 16px calc(16px + env(safe-area-inset-bottom));
+    border-radius:18px 18px 0 0;box-shadow:0 -6px 24px #0003;
+  }
+  .study .drill-heading {display:flex;align-items:center;justify-content:space-between;width:100%;font-size:15px}
+  .study .drill-heading button {display:grid;place-items:center;width:40px}
+  .study .study-transport .study-play button:nth-child(-n+4) {display:none}
+  .study .study-transport .study-play {justify-content:center}
+  .study .study-transport .study-volume {width:100%;justify-content:space-between}
+  .study .study-drills {margin-top:8px;gap:8px}
+  .study .study-drills select {min-height:38px}
+  .study .study-transport .study-drills button[aria-label="练习设置及音量"] {display:none}
+  .study .study-drills .study-local {margin-left:0}
+  .study .study-mobile-bar {
+    position:static;flex:none;grid-template-columns:repeat(7,minmax(0,1fr));
+    gap:2px;padding:6px 5px calc(6px + env(safe-area-inset-bottom));
+    background:var(--bg-panel);box-shadow:none;
+  }
+  .study .study-mobile-bar .portrait-only {display:inline-flex}
+  .study .study-mobile-bar [aria-label="偏移微调"] {display:none}
+  .study .study-mobile-bar button {min-width:0;padding:0;font-size:12px}
+  .study .study-mobile-bar .mobile-play-btn {border-radius:50%;width:44px;justify-self:center}
+  .study .study-return {bottom:12px}
+  .study .study-tools {padding:3px 8px;gap:3px;border-bottom:var(--line)}
+  .study .study-tools > div:first-child {min-width:32px;flex:1 1 32px}
+  .study .study-tools > div:first-child input {height:38px}
+  .study .study-tools > div:first-child:focus-within {flex-basis:100%;max-width:100%}
+  .study .study-tools > select {width:clamp(80px,24vw,104px);font-size:12px}
+  .study .study-tools:not(:has(.study-menu)) > [aria-label="盲听"] {display:none}
+  .study .study-tools [aria-label="字幕偏移微调"] button {padding-inline:4px;min-width:38px}
+  .study .sample-help {display:flex;flex-wrap:wrap;gap:0 6px;padding:5px 12px 2px;font-size:12px;line-height:1.5}
+  .study .sample-help > div {gap:18px}
+  .study .sample-help button {color:var(--accent);font-weight:550;min-height:31px;text-decoration:none}
+  .study .study-transcript {padding:4px 6px 16px;scroll-padding-block:8px}
+  .study .study-cue {padding:5px 10px 12px}
+  .study .study-cue .study-copy {margin-top:1px}
+  .study .study-copy .study-zh {margin-top:5px}
+  .study .study-copy .study-en {margin-top:2px}
+}
+.note-sheet {
+  position:fixed;inset:auto 0 0;margin:0 auto;width:100%;max-width:600px;
+  max-height:85dvh;background:var(--bg-panel);color:var(--text-primary);
+  border:0;border-radius:18px 18px 0 0;padding:16px 16px calc(12px + env(safe-area-inset-bottom));
+}
+.note-sheet::backdrop {background:#0007}
+.note-sheet .study-note textarea {font-size:16px;min-height:84px;background:var(--bg-page)}
+.note-sheet .study-note button {margin-top:10px;min-height:44px;padding-inline:18px}
+.note-sheet .study-note button[type=submit] {background:var(--accent);color:var(--study-on-accent)}

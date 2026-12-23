@@ -2594,8 +2594,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           </div>
 
           {/* Primary Transport Bar (with horizontal draggable volume control below video) */}
-          <div className="study-transport px-3.5 py-2 border-b space-y-2 shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
+          {drillOptions && <button className="portrait-only drill-dismiss" aria-label="关闭练习面板" onClick={() => setDrillOptions(false)} />}
+          <div data-expanded={drillOptions} className="study-transport px-3.5 py-2 border-b space-y-2 shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
             <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="portrait-only drill-heading">
+                <strong>练习与播放设置</strong>
+                <button type="button" aria-label="收起练习设置" onClick={() => setDrillOptions(false)}><X size={18}/></button>
+              </div>
               <div className="study-play flex items-center gap-1.5">
                 <button
                   onClick={togglePlay}
@@ -3105,8 +3110,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           </div>
 
           {video.channel === 'Слушай Built-in Fixture' && !localFile && (
-            <div className="study-fixture flex items-center justify-between gap-2">
-              <span>示例字幕与视频原声不同步</span>
+            <div className="study-fixture sample-help flex items-center justify-between gap-2">
+              <span>示例字幕与视频原声不同步。{sentences.length > 0 && (supportsStress
+                ? '断句或重音有误？点击对应按钮。'
+                : '断句有误？点击预览。')}</span>
               {sentences.length > 0 && (
                 <div className="flex items-center gap-3 shrink-0">
                   <button type="button" className="underline cursor-pointer" onClick={() => void openUpgradePreview()}>
@@ -3523,6 +3530,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         >
           {playerState === 'playing' ? <Pause size={18} /> : <Play size={18} />}
         </button>
+        <button type="button" className="portrait-only" aria-label="下一句" onClick={playNext}>
+          <SkipForward size={18} />
+        </button>
         <button
           type="button"
           aria-label="单句循环"
@@ -3549,6 +3559,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           onClick={() => adjustSubtitleOffset(subtitleOffsetMs === 0 ? -200 : subtitleOffsetMs < 0 ? 200 : 0)}
         >
           {subtitleOffsetMs === 0 ? '0s' : formatOffsetSec(subtitleOffsetMs)}
+        </button>
+        <button type="button" className="portrait-only" aria-label="练习与播放设置"
+          aria-expanded={drillOptions} onClick={() => setDrillOptions(v => !v)}>
+          <SlidersHorizontal size={18} />
         </button>
       </nav>
 

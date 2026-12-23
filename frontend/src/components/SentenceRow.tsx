@@ -593,27 +593,58 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
       )}
 
       {isNoteOpen ? (
-        <form
-          className="study-note"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSaveNote(s);
-          }}
-        >
-          <textarea
-            autoFocus
-            aria-label="句子笔记"
-            placeholder="记下用法、搭配或疑问…"
-            value={noteDraft}
-            onChange={(e) => onChangeNoteDraft(e.target.value)}
-            rows={2}
-          />
-          <button type="button" onClick={onCloseNote}>取消</button>
-          <button disabled={noteBusy} type="submit">保存笔记</button>
-        </form>
+        <NoteEditor onClose={onCloseNote}>
+          <form
+            className="study-note"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSaveNote(s);
+            }}
+          >
+            <textarea
+              autoFocus
+              aria-label="句子笔记"
+              placeholder="记下用法、搭配或疑问…"
+              value={noteDraft}
+              onChange={(e) => onChangeNoteDraft(e.target.value)}
+              rows={2}
+            />
+            <button type="button" onClick={onCloseNote}>取消</button>
+            <button disabled={noteBusy} type="submit">保存笔记</button>
+          </form>
+        </NoteEditor>
       ) : (
         s.note && <p className="study-note-text">{s.note}</p>
       )}
     </div>
   );
 });
+
+function NoteEditor({ onClose, children }: React.PropsWithChildren<{ onClose: () => void }>) {
+  const [sheet] = React.useState(() => matchMedia('(max-width: 600px) and (orientation: portrait)').matches);
+  const dialog = useRef<HTMLDialogElement>(null);
+  React.useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!node) return;
+    node.showModal();
+    node.querySelector('textarea')?.focus();
+    const viewport = window.visualViewport;
+    const adjust = () => {
+      if (viewport) node.style.bottom = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + 'px';
+    };
+    adjust();
+    viewport?.addEventListener('resize', adjust);
+    return () => {
+      viewport?.removeEventListener('resize', adjust);
+      node.close();
+    };
+  }, []);
+  if (!sheet) return children;
+  return (
+    <dialog ref={dialog} className="note-sheet" aria-label="句子笔记"
+      onCancel={e => { e.preventDefault(); onClose(); }}>
+      <strong>句子笔记</strong>
+      {children}
+    </dialog>
+  );
+}
