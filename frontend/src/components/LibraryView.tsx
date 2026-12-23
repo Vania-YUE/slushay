@@ -5,6 +5,7 @@ import { CatalogPublishModal } from './CatalogPublishModal';
 import { StudioTabs, Toast } from './Studio';
 import { ThemeToggleButton } from './ThemeToggleButton';
 import { RailLiteraryCompanion } from './railCompanion/RailLiteraryCompanion';
+import { HorizonPixelFrieze } from './horizonFrieze/HorizonPixelFrieze';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
@@ -676,6 +677,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             我的书架
             {combinedShelf.length > 0 && <span className="tab-count">{combinedShelf.length}</span>}
           </button>
+          <HorizonPixelFrieze />
         </nav>
 
         {error && (
