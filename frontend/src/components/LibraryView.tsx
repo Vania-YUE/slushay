@@ -4,6 +4,7 @@ import { Brand, Matryoshka, Moscow } from './Brand';
 import { CatalogPublishModal } from './CatalogPublishModal';
 import { StudioTabs, Toast } from './Studio';
 import { ThemeToggleButton } from './ThemeToggleButton';
+import { RailLiteraryCompanion } from './railCompanion/RailLiteraryCompanion';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
@@ -495,6 +496,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <Plus />
           <span>添加课程</span>
         </button>
+        {!compact && <RailLiteraryCompanion />}
         <button aria-label="设置" data-tip="设置" onClick={onOpenSettings}>
           <Settings />
           <span>设置</span>

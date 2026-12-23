@@ -12,17 +12,18 @@
    background:var(--bg-page);border-right:var(--line);
    transition:width .22s var(--ease);overflow:hidden;
  }
- .shelf .rail button{
+ .shelf .rail > button{
    position:relative;justify-content:start;gap:12px;min-height:38px;
    white-space:nowrap;padding:0 12px;border-radius:var(--control);
    color:var(--text-secondary);font-size:13.5px;font-weight:500;overflow:hidden;
  }
- .shelf .rail button:hover:not(:disabled){background:var(--bg-subtle);color:var(--text-primary)}
- .rail svg{width:17px;height:17px;color:var(--text-muted);transition:color var(--motion),transform .32s var(--ease)}
- .rail span{transition:opacity var(--motion)}
- [data-compact=true] .rail span{opacity:0}
+ .shelf .rail > button:hover:not(:disabled){background:var(--bg-subtle);color:var(--text-primary)}
+ .rail > button svg{width:17px;height:17px;color:var(--text-muted);transition:color var(--motion),transform .32s var(--ease)}
+ .rail > button span{transition:opacity var(--motion)}
+ [data-compact=true] .rail > button span{opacity:0}
  .rail-toggle{margin-bottom:24px}
- .rail button:last-child{margin-top:auto}
+ .rail:not(:has(.rail-companion)) > button:last-child{margin-top:auto}
+ @media (max-height:540px){.rail > button:last-child{margin-top:auto}}
  .shelf .rail [aria-current]{
    color:var(--text-primary);background:color-mix(in srgb,var(--bg-subtle) 65%,transparent);
    font-weight:650;
