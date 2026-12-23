@@ -8,16 +8,18 @@
 .study-word {
   display: grid;
   gap: 11px;
-  padding: 2px 16px 16px;
+  padding: 4px 16px 16px;
   background:var(--bg-panel);
-  border-radius:var(--radius);
+  border-radius:4px;
   border:var(--line);
-  box-shadow:var(--lift);
+  border-top:2px solid var(--accent);
+  box-shadow:none;
   grid-template-columns: minmax(0, 1fr);
 }
 .study-hover {
   max-width: min(252px, calc(100vw - 16px));
-  border-radius: 10px;
+  border-radius: 5px;
+  border-top: 2px solid var(--accent);
   box-shadow: var(--shadow);
 }
 .study-hover .ru-text, .study-word strong, .study-zh {
@@ -83,10 +85,10 @@
   border-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 .study-gloss {
-  background: color-mix(in srgb, var(--bg-subtle) 58%, transparent);
+  background: transparent;
   border-left: 2px solid var(--accent);
-  border-radius: 0 10px 10px 0;
-  padding: 11px 14px;
+  border-radius: 0;
+  padding: 4px 0 4px 13px;
   display: grid;
   gap: 4px;
 }
@@ -94,9 +96,11 @@
 .study-word small { font-size: 11px; }
 .study-tags span {
   padding: 2px 7px;
-  font-size: 12px;
-  border-radius: 4px;
-  background: var(--bg-subtle);
+  font-size: 11.5px;
+  letter-spacing: .02em;
+  border-radius: 3px;
+  background: transparent;
+  border: var(--line);
 }
 .study-row, .study-alert {
   display: flex;
@@ -237,7 +241,7 @@
 .study-word-actions .save-word[data-saved=true]{background:var(--accent-soft);color:var(--accent);opacity:1}
 .study-word .study-zh{font-size:16px;line-height:1.5}
 .study-sense-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px}
-.study-word-actions[aria-label="掌握程度"]{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;border:var(--line);border-radius:8px;overflow:hidden}
+.study-word-actions[aria-label="掌握程度"]{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;border:var(--line);border-radius:4px;overflow:hidden}
 .study-word-actions[aria-label="掌握程度"] button{border:0;border-radius:0;min-height:34px}
 .study-word-actions[aria-label="掌握程度"] button + button{border-left:var(--line)}
 .study-paradigm-table{table-layout:fixed}
@@ -257,11 +261,11 @@
   min-width: auto;
   min-height: 28px;
   height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
+  padding: 0 9px;
+  border-radius: 3px;
   font-size: var(--caption);
   color: var(--text-secondary);
-  background: var(--bg-subtle);
+  background: transparent;
   border: 1px solid var(--border-subtle);
   white-space: nowrap;
 }

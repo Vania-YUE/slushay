@@ -59,15 +59,16 @@
   unicode-range:U+0000-00FF,U+2000-206F,U+2013-2026;
 }
 
-/* Studio foundations: Readwise + Arzamas humanistic study palette. */
+/* Studio foundations: Arzamas × Polka × Readwise editorial reading room. */
 :root {
   color-scheme: light;
-  --bg-page:#f5f3ed; --bg-panel:#fcfbf8; --bg-subtle:#edeae2; --bg-active:#e4efe8;
-  --text-primary:#1a2421; --text-secondary:#4c5b56; --text-muted:#6f7c77;
-  --accent:#0c6b54; --accent-soft:#dcedea; --border-subtle:#e2dfd6;
-  --border-hairline:color-mix(in srgb,var(--border-subtle) 68%,transparent);
-  --danger:#a83830;
-  --status-new:#15745318; --status-learning:#c48a2826; --status-reviewing:#8665c624; --status-known:transparent;
+  --bg-page:#f3efe6; --bg-panel:#faf7f1; --bg-subtle:#e9e4d9; --bg-active:#e4ede7;
+  --text-primary:#1a1d1b; --text-secondary:#4a534f; --text-muted:#737a75;
+  --accent:#145c4b; --accent-soft:#dceae4; --border-subtle:#dcd6c8;
+  --border-hairline:color-mix(in srgb,var(--border-subtle) 72%,transparent);
+  --rule-strong:color-mix(in srgb,var(--text-primary) 16%,transparent);
+  --danger:#a93c32;
+  --status-new:#145c4b16; --status-learning:#b87e2422; --status-reviewing:#7d5eb820; --status-known:transparent;
   --font-cjk:"PingFang SC","Microsoft YaHei",sans-serif;
   --font-ui:Nunito,"Slushay UI",var(--font-cjk);
   --font-editorial:"Literata",Georgia,"Times New Roman",serif;
@@ -75,26 +76,27 @@
   --font-script:"Slushay Script","Segoe Script",cursive;
   --caption:12px; --small:13px; --body:14px; --heading:20px;
   --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-6:24px;
-  --control:9px; --radius:13px; --sheet:18px;
+  --control:5px; --radius:6px; --sheet:10px;
   --line:1px solid var(--border-hairline);
-  --lift:0 1px 2px #14221d09,0 4px 14px #14221d08;
-  --shadow:0 16px 44px #101d191c,0 2px 6px #101d190b;
+  --lift:0 1px 2px #1a1d1b0a,0 6px 18px #1a1d1b08;
+  --shadow:0 18px 46px #1217141f,0 2px 6px #1217140d;
   --ease:cubic-bezier(.22,.8,.28,1); --motion:180ms; --quick:120ms;
-  --on-accent:#fff;
+  --on-accent:#f7f5ef;
 }
 html[data-reading-font='sans'] {
   --font-reading:Nunito,"PT Sans","Noto Sans","Segoe UI",Arial,sans-serif;
 }
 .dark {
   color-scheme: dark;
-  --bg-page:#111514; --bg-panel:#171d1c; --bg-subtle:#202826; --bg-active:#1a302b;
-  --text-primary:#ecefe9; --text-secondary:#b4c0bc; --text-muted:#889691;
-  --accent:#8fdcc0; --accent-soft:#1d3831; --border-subtle:#293330;
-  --border-hairline:color-mix(in srgb,var(--border-subtle) 78%,transparent);
-  --danger:#ff998f;
-  --status-new:#82dfc118; --on-accent:#0d2c22;
-  --lift:0 1px 2px #0004,0 6px 18px #0003;
-  --shadow:0 18px 48px #0007,0 2px 8px #0004;
+  --bg-page:#0f1211; --bg-panel:#151918; --bg-subtle:#1e2422; --bg-active:#192b26;
+  --text-primary:#eceae3; --text-secondary:#b1b9b4; --text-muted:#828c87;
+  --accent:#8fdcc0; --accent-soft:#1b332c; --border-subtle:#262d2a;
+  --border-hairline:color-mix(in srgb,var(--border-subtle) 85%,transparent);
+  --rule-strong:color-mix(in srgb,var(--text-primary) 14%,transparent);
+  --danger:#f08a80;
+  --status-new:#8fdcc016; --on-accent:#0d261e;
+  --lift:0 1px 2px #0005,0 8px 22px #0004;
+  --shadow:0 20px 52px #0008,0 2px 8px #0005;
 }
 
 * {
@@ -213,9 +215,9 @@ progress::-webkit-progress-value{transition:width .22s var(--ease)}
 
 
 .studio-tabs{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(var(--count),minmax(0,1fr));padding:3px;margin:12px 18px 4px;border-radius:var(--radius);background:var(--bg-subtle);font-size:var(--small);flex:none}
-.studio-tabs::before{position:absolute;content:'';z-index:-1;inset:3px auto 3px 3px;width:calc((100% - 6px) / var(--count));background:var(--bg-panel);border-radius:var(--control);box-shadow:var(--lift);transform:translateX(calc(100% * var(--selected)));transition:transform .2s var(--ease)}
+.studio-tabs::before{position:absolute;content:'';z-index:-1;inset:3px auto 3px 3px;width:calc((100% - 6px) / var(--count));background:var(--bg-panel);border-radius:calc(var(--radius) - 2px);box-shadow:var(--lift);transform:translateX(calc(100% * var(--selected)));transition:transform .2s var(--ease)}
 .studio-tabs button{justify-content:center;padding:7px 4px;line-height:1.5;color:var(--text-secondary);overflow-wrap:anywhere}
-.studio-tabs button[aria-pressed=true]{color:var(--accent);font-weight:600}
+.studio-tabs button[aria-pressed=true]{color:var(--text-primary);font-weight:600}
 @media(max-width:620px){.studio-tabs{margin:10px 12px 0;font-size:12px}.studio-tabs svg{display:none}}
 
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-4)}

@@ -118,7 +118,7 @@ describe('toggleThemeWithReveal', () => {
     expect(root.classList.contains('dark')).toBe(false);
     expect(root.dataset.theme).toBe('light');
     expect(root.style.colorScheme).toBe('light');
-    expect(metaThemeColor.content).toBe('#f5f3ed');
+    expect(metaThemeColor.content).toBe('#f3efe6');
     expect(storage.getItem('slushay_dark')).toBe('0');
     expect(onChange).toHaveBeenCalledWith(false);
     expect(root.animate).not.toHaveBeenCalled();
@@ -131,7 +131,7 @@ describe('toggleThemeWithReveal', () => {
     expect(startVT).not.toHaveBeenCalled();
     expect(root.classList.contains('dark')).toBe(true);
     expect(root.dataset.theme).toBe('dark');
-    expect(metaThemeColor.content).toBe('#111514');
+    expect(metaThemeColor.content).toBe('#0f1211');
     expect(storage.getItem('slushay_dark')).toBe('1');
   });
 
