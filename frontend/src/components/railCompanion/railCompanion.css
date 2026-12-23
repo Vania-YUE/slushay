@@ -5,15 +5,16 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  width: 100%;
-  min-width: 0;
-  animation: companion-arrive 240ms var(--ease) both;
+  width: calc(var(--rail-open, 212px) - 24px);
+  min-width: calc(var(--rail-open, 212px) - 24px);
+  flex-shrink: 0;
+  animation: companion-arrive 340ms 75ms cubic-bezier(.19, 1, .22, 1) both;
 }
 
 @keyframes companion-arrive {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateX(-14px) scale(.97);
   }
   to {
     opacity: 1;

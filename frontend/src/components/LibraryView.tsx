@@ -427,7 +427,53 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return () => clearTimeout(timer);
   }, [notice]);
 
-  const [compact, setCompact] = useState(() => preferences.getItem('studio_compact') === '1');
+  const [railPinned, setRailPinned] = useState(() => preferences.getItem('studio_rail_pinned') === '1');
+  const [railPeeking, setRailPeeking] = useState(false);
+  const railTimerRef = useRef<number | null>(null);
+
+  const clearRailTimer = () => {
+    if (railTimerRef.current !== null) {
+      window.clearTimeout(railTimerRef.current);
+      railTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearRailTimer(), []);
+
+  const handleRailMouseEnter = () => {
+    clearRailTimer();
+    if (railPinned || railPeeking) return;
+    railTimerRef.current = window.setTimeout(() => {
+      railTimerRef.current = null;
+      setRailPeeking(true);
+    }, 65);
+  };
+
+  const handleRailMouseLeave = () => {
+    clearRailTimer();
+    if (railPinned) return;
+    railTimerRef.current = window.setTimeout(() => {
+      railTimerRef.current = null;
+      setRailPeeking(false);
+    }, 220);
+  };
+
+  const handleRailFocus = () => {
+    clearRailTimer();
+    if (!railPinned) setRailPeeking(true);
+  };
+
+  const handleRailBlur = (e: React.FocusEvent<HTMLElement>) => {
+    if (railPinned) return;
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      clearRailTimer();
+      setRailPeeking(false);
+    }
+  };
+
+  const railExpanded = railPinned || railPeeking;
+  const railMode = railPinned ? 'pinned' : railPeeking ? 'drawn' : 'shelved';
+
   const captionLabel = (v: VideoItem) => {
     if (v.sentence_count) {
       const readyTag =
@@ -444,23 +490,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   return (
-    <div className="shelf" data-compact={compact}>
-      <aside className="rail" aria-label="学习导航">
+    <div className="shelf" data-compact={!railExpanded} data-rail-mode={railMode}>
+      <aside
+        className="rail"
+        aria-label="学习导航"
+        onMouseEnter={handleRailMouseEnter}
+        onMouseLeave={handleRailMouseLeave}
+        onFocus={handleRailFocus}
+        onBlur={handleRailBlur}
+      >
         <button
           className="rail-toggle"
-          aria-label={compact ? '展开导航' : '收起导航'}
-          aria-expanded={!compact}
+          aria-label={railPinned ? '取消固定（移出自动收回）' : '固定展开侧边栏'}
+          aria-expanded={railExpanded}
+          aria-pressed={railPinned}
+          data-tip={railExpanded ? undefined : '移入抽出 · 点击固定'}
           onClick={() => {
-            preferences.setItem('studio_compact', compact ? '0' : '1');
-            setCompact(!compact);
+            clearRailTimer();
+            const nextPinned = !railPinned;
+            preferences.setItem('studio_rail_pinned', nextPinned ? '1' : '0');
+            setRailPinned(nextPinned);
+            if (!nextPinned) setRailPeeking(false);
           }}
         >
           <PanelLeft />
+          <span>{railPinned ? '已固定书架' : '固定展开'}</span>
         </button>
         <button
           aria-current={activeTab === 'discover' ? 'page' : undefined}
           aria-label="精选发现"
-          data-tip="精选发现"
+          data-tip={railExpanded ? undefined : '精选发现'}
           onClick={() => {
             switchHomeTab('discover');
             window.scrollTo({ top: 0 });
@@ -472,7 +531,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <button
           aria-current={activeTab === 'shelf' ? 'page' : undefined}
           aria-label="我的书架"
-          data-tip="我的书架"
+          data-tip={railExpanded ? undefined : '我的书架'}
           onClick={() => {
             switchHomeTab('shelf');
             window.scrollTo({ top: 0 });
@@ -481,14 +540,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <Library />
           <span>我的书架</span>
         </button>
-        <button aria-label="个人语料库与复习" data-tip="个人语料库与复习" onClick={onOpenCorpus}>
+        <button
+          aria-label="个人语料库与复习"
+          data-tip={railExpanded ? undefined : '个人语料库与复习'}
+          onClick={() => {
+            if (!railPinned) setRailPeeking(false);
+            onOpenCorpus();
+          }}
+        >
           <BookMarked />
           <span>个人语料库</span>
         </button>
         <button
           aria-label="添加课程"
-          data-tip="添加课程"
+          data-tip={railExpanded ? undefined : '添加课程'}
           onClick={() => {
+            if (!railPinned) setRailPeeking(false);
             switchHomeTab('shelf');
             window.setTimeout(() => inputRef.current?.focus(), 40);
           }}
@@ -496,8 +563,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <Plus />
           <span>添加课程</span>
         </button>
-        {!compact && <RailLiteraryCompanion />}
-        <button aria-label="设置" data-tip="设置" onClick={onOpenSettings}>
+        {railExpanded && <RailLiteraryCompanion />}
+        <button
+          aria-label="设置"
+          data-tip={railExpanded ? undefined : '设置'}
+          onClick={() => {
+            if (!railPinned) setRailPeeking(false);
+            onOpenSettings();
+          }}
+        >
           <Settings />
           <span>设置</span>
         </button>

@@ -1,27 +1,119 @@
 /* Library & Discover: Arzamas × Polka × Readwise editorial study room */
-.shelf{font-size:var(--body);padding-bottom:64px;--rail:196px;min-height:100dvh}
+.shelf{font-size:var(--body);padding-bottom:64px;--rail-spine:66px;--rail-open:212px;--rail:var(--rail-spine);min-height:100dvh}
 .shelf-inner{width:min(1140px,91%);margin:auto}
 .rail{display:none}
 @media(min-width:961px){
- .shelf{padding-left:var(--rail);transition:padding-left .22s var(--ease)}
- .shelf[data-compact=true]{--rail:66px}
- .shelf .actions .mobile-action{display:none}
- .rail{
-   display:flex;position:fixed;inset:0 auto 0 0;width:var(--rail);
-   padding:18px 12px 20px;flex-direction:column;gap:4px;
-   background:var(--bg-page);border-right:var(--line);
-   transition:width .22s var(--ease);overflow:hidden;
+ .shelf{
+   padding-left:var(--rail-spine);
+   transition:padding-left 360ms cubic-bezier(.19,1,.22,1);
  }
+ .shelf[data-rail-mode='pinned']{padding-left:var(--rail-open)}
+ .shelf .actions .mobile-action{display:none}
+
+ /* Library book-pull sidebar: tucked book spine (66px) glides out as a bound volume (212px) */
+ .rail{
+   display:flex;position:fixed;inset:0 auto 0 0;z-index:42;
+   width:var(--rail-spine);
+   padding:18px 12px 20px;flex-direction:column;gap:4px;
+   background:var(--bg-page);
+   border-right:1px solid var(--border-subtle);
+   box-shadow:inset -1px 0 0 var(--border-hairline);
+   overflow:hidden;
+   will-change:width,box-shadow;
+   transition:
+     width 280ms cubic-bezier(.4,0,.2,1),
+     background-color 240ms var(--ease),
+     border-color 240ms var(--ease),
+     box-shadow 260ms var(--ease);
+ }
+
+ /* Subtle debossed bookbinding spine groove on left */
+ .rail::before{
+   content:'';position:absolute;top:0;bottom:0;left:5px;width:1px;pointer-events:none;
+   background:linear-gradient(to bottom,transparent,var(--rule-strong) 14%,var(--rule-strong) 86%,transparent);
+   opacity:.45;
+   transition:opacity 280ms var(--ease);
+ }
+
+ /* Book fore-edge / stacked archival pages detail along the right edge */
+ .rail::after{
+   content:'';position:absolute;top:0;bottom:0;right:0;width:5px;pointer-events:none;
+   background:repeating-linear-gradient(
+     to right,
+     transparent 0,
+     transparent 1px,
+     color-mix(in srgb,var(--text-primary) 7%,transparent) 1px,
+     color-mix(in srgb,var(--text-primary) 7%,transparent) 2px
+   );
+   opacity:.2;
+   transition:opacity 320ms var(--ease);
+ }
+
+ /* Pulled out on hover ("抽出一本书"): weighted release -> calm cushioned settle */
+ .shelf[data-rail-mode='drawn'] .rail{
+   width:var(--rail-open);
+   background:var(--bg-panel);
+   border-right-color:var(--rule-strong);
+   border-radius:0 6px 6px 0;
+   box-shadow:
+     inset -1px 0 0 rgba(26,29,27,.07),
+     inset 1px 0 0 rgba(255,255,255,.72),
+     6px 0 16px rgba(18,23,20,.09),
+     22px 0 48px rgba(18,23,20,.15);
+   transition:
+     width 380ms cubic-bezier(.19,1,.22,1),
+     background-color 300ms var(--ease),
+     border-color 260ms var(--ease),
+     box-shadow 380ms cubic-bezier(.19,1,.22,1),
+     border-radius 320ms var(--ease);
+ }
+ .dark .shelf[data-rail-mode='drawn'] .rail{
+   box-shadow:
+     inset -1px 0 0 rgba(255,255,255,.07),
+     inset 1px 0 0 rgba(255,255,255,.045),
+     8px 0 20px rgba(0,0,0,.42),
+     26px 0 56px rgba(0,0,0,.62);
+ }
+ .shelf[data-rail-mode='drawn'] .rail::before{opacity:.22}
+ .shelf[data-rail-mode='drawn'] .rail::after{opacity:1}
+
+ /* Pinned open state: flush archival volume docked alongside main shelf */
+ .shelf[data-rail-mode='pinned'] .rail{
+   width:var(--rail-open);
+   background:var(--bg-page);
+   border-right:1px solid var(--border-subtle);
+   box-shadow:inset -1px 0 0 var(--border-hairline);
+   transition:
+     width 360ms cubic-bezier(.19,1,.22,1),
+     background-color 260ms var(--ease),
+     box-shadow 260ms var(--ease);
+ }
+ .shelf[data-rail-mode='pinned'] .rail::before{opacity:.18}
+ .shelf[data-rail-mode='pinned'] .rail::after{opacity:.35}
+
  .shelf .rail > button{
    position:relative;justify-content:start;gap:12px;min-height:38px;
    white-space:nowrap;padding:0 12px;border-radius:var(--control);
    color:var(--text-secondary);font-size:13.5px;font-weight:500;overflow:hidden;
  }
  .shelf .rail > button:hover:not(:disabled){background:var(--bg-subtle);color:var(--text-primary)}
- .rail > button svg{width:17px;height:17px;color:var(--text-muted);transition:color var(--motion),transform .32s var(--ease)}
- .rail > button span{transition:opacity var(--motion)}
- [data-compact=true] .rail > button span{opacity:0}
- .rail-toggle{margin-bottom:24px}
+ .rail > button svg{width:17px;height:17px;color:var(--text-muted);transition:color var(--motion),transform 340ms cubic-bezier(.19,1,.22,1)}
+ .shelf[data-rail-mode='drawn'] .rail > button svg{transform:translateX(1px)}
+
+ /* Staggered chapter-label emergence as the book slides out */
+ .rail > button span{
+   opacity:1;
+   transform:translateX(0);
+   transition:opacity 240ms 75ms var(--ease),transform 340ms 55ms cubic-bezier(.19,1,.22,1);
+ }
+ .shelf[data-compact=true] .rail > button span{
+   opacity:0;
+   transform:translateX(-8px);
+   transition:opacity 120ms ease,transform 180ms ease;
+ }
+ .rail-toggle{margin-bottom:22px}
+ .rail-toggle[aria-pressed=true]{color:var(--accent);background:color-mix(in srgb,var(--accent-soft) 65%,transparent)}
+ .rail-toggle[aria-pressed=true] svg{color:var(--accent)}
  .rail:not(:has(.rail-companion)) > button:last-child{margin-top:auto}
  @media (max-height:540px){.rail > button:last-child{margin-top:auto}}
  .shelf .rail [aria-current]{
