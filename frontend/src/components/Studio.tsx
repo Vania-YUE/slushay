@@ -1,5 +1,5 @@
 import React, {useEffect, useState} from 'react';
-import {CheckCircle2, Maximize, Minimize, Scan, Shrink} from 'lucide-react';
+import {CheckCircle2, Focus, Maximize2, Minimize2, Shrink} from 'lucide-react';
 
 export function Skeleton({study=false}:{study?:boolean}) {
   return <main aria-busy="true" role="status" className={'skeleton '+(study?'lesson':'')}>
@@ -28,7 +28,7 @@ export function ModeButtons({focus,toggle}:{focus:boolean; toggle:()=>void}) {
   },[]);
   return <>
     <button className="mode" type="button" aria-pressed={focus} aria-label="沉浸模式"
-      data-tip={focus?'退出沉浸模式':'沉浸模式'} onClick={toggle}>{focus?<Shrink/>:<Scan/>}</button>
+      data-tip={focus?'退出沉浸模式':'沉浸模式'} onClick={toggle}>{focus?<Shrink/>:<Focus/>}</button>
     {document.fullscreenEnabled && <button className="mode" type="button" aria-pressed={full}
       data-tip={full?'退出全屏':'全屏学习'} aria-label="全屏学习" onClick={async()=>{
         try {
@@ -36,7 +36,7 @@ export function ModeButtons({focus,toggle}:{focus:boolean; toggle:()=>void}) {
           if(document.fullscreenElement) await document.exitFullscreen();
           else await document.documentElement.requestFullscreen();
         } catch {setFailed(true)}
-      }}>{full?<Minimize/>:<Maximize/>}</button>}
+      }}>{full?<Minimize2/>:<Maximize2/>}</button>}
     {failed&&<button role="alert" onClick={()=>setFailed(false)}>全屏不可用 ×</button>}
   </>
 }
