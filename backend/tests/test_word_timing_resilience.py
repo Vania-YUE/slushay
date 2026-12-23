@@ -363,3 +363,37 @@ def test_cross_sentence_boundary_rebalance_prevents_clipped_final_word():
     ]
     rebalance_sentence_dicts(edited_rows)
     assert edited_rows[0]["end_ms"] == 4000
+
+    # Flush sentence-final caption word absorbing trailing silence right up to next sentence's first word
+    # (e.g. "подписчики" stretched to 921ms flush against "В" at 2760ms) gets trimmed cleanly using speaker pace.
+    flush_rows = [
+        {
+            "id": 10,
+            "start_ms": 399,
+            "end_ms": 2760,
+            "is_edited": 0,
+            "tokens": [
+                {"surface": "Здравствуйте", "is_punctuation": 0, "start_ms": 399, "end_ms": 919, "timing_source": "caption"},
+                {"surface": "мои", "is_punctuation": 0, "start_ms": 919, "end_ms": 1079, "timing_source": "caption"},
+                {"surface": "дорогие", "is_punctuation": 0, "start_ms": 1079, "end_ms": 1400, "timing_source": "caption"},
+                {"surface": "зрители", "is_punctuation": 0, "start_ms": 1400, "end_ms": 1719, "timing_source": "caption"},
+                {"surface": "и", "is_punctuation": 0, "start_ms": 1719, "end_ms": 1839, "timing_source": "caption"},
+                {"surface": "подписчики", "is_punctuation": 0, "start_ms": 1839, "end_ms": 2760, "timing_source": "caption"},
+            ],
+        },
+        {
+            "id": 11,
+            "start_ms": 2760,
+            "end_ms": 5625,
+            "is_edited": 0,
+            "tokens": [
+                {"surface": "В", "is_punctuation": 0, "start_ms": 2760, "end_ms": 2879, "timing_source": "caption"},
+                {"surface": "этом", "is_punctuation": 0, "start_ms": 2879, "end_ms": 3120, "timing_source": "caption"},
+            ],
+        },
+    ]
+    rebalance_sentence_dicts(flush_rows)
+    # Preserves generous duration (>= 520ms) for "подписчики", while creating clean >= 200ms silence guard before "В"
+    assert 2360 <= flush_rows[0]["end_ms"] <= 2560
+    assert flush_rows[0]["tokens"][-1]["end_ms"] == flush_rows[0]["end_ms"]
+    assert flush_rows[1]["start_ms"] == 2760

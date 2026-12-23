@@ -1171,6 +1171,45 @@ def _rebalance_boundary_pair(
     return None
 
 
+def _trim_flush_trailing_silence(
+    word_surfaces: list[str],
+    word_spans: list[tuple[int, int]],
+    prev_end_ms: int,
+    cur_start_ms: int,
+) -> int | None:
+    """Trim absorbed inter-sentence silence from a flush sentence-final word using this sentence's speaking pace.
+
+    YouTube word streams only carry word start offsets (tOffsetMs); the last word of a sentence
+    often absorbs the entire inter-sentence pause right up to next_sentence.start_ms (e.g. 921ms
+    for a 4-syllable word when earlier words ran at ~55ms/weight), causing single-sentence loop
+    to bleed into the next sentence's first 1–2 words.
+    """
+    if len(word_surfaces) < 3 or cur_start_ms - prev_end_ms > 60:
+        return None
+    last_start, last_end = word_spans[-1]
+    last_dur = last_end - last_start
+    if last_dur < 680:
+        return None
+    earlier_start = word_spans[0][0]
+    earlier_end = word_spans[-2][1]
+    earlier_span = earlier_end - earlier_start
+    if earlier_span < 350:
+        return None
+    earlier_weight = sum(_token_speech_weight(s) for s in word_surfaces[:-1])
+    if earlier_weight <= 0:
+        return None
+    ms_per_weight = earlier_span / earlier_weight
+    last_weight = _token_speech_weight(word_surfaces[-1])
+    # Generous 1.45x sentence-final lengthening margin so the final syllable is never clipped.
+    generous_dur = int(round(max(420.0, min(780.0, last_weight * ms_per_weight * 1.45))))
+    if last_dur - generous_dur < 140:
+        return None
+    trimmed_end = last_start + generous_dur
+    if trimmed_end >= prev_end_ms - 80:
+        return None
+    return trimmed_end
+
+
 def rebalance_prepared_sentence_boundaries(sentences: list[PreparedSentence]) -> None:
     """Apply cross-sentence boundary rebalancing to PreparedSentence objects after alignment."""
     for idx in range(1, len(sentences)):
@@ -1183,6 +1222,15 @@ def rebalance_prepared_sentence_boundaries(sentences: list[PreparedSentence]) ->
         while tail_idx > 0 and prev_s.words[tail_idx - 1].timing_source == "estimated":
             tail_idx -= 1
         if tail_idx == len(prev_s.words):
+            trimmed = _trim_flush_trailing_silence(
+                [w.text for w in prev_s.words],
+                [(w.start_ms, w.end_ms) for w in prev_s.words],
+                prev_s.end_ms,
+                cur_s.start_ms,
+            )
+            if trimmed is not None and trimmed >= prev_s.start_ms + 100:
+                prev_s.words[-1].end_ms = trimmed
+                prev_s.end_ms = trimmed
             continue
 
         head_idx = 0
@@ -1232,6 +1280,18 @@ def rebalance_sentence_dicts(sentences: list[dict]) -> None:
         while tail_idx > 0 and (prev_words[tail_idx - 1].get("timing_source") or "estimated") == "estimated":
             tail_idx -= 1
         if tail_idx == len(prev_words):
+            prev_start_ms = int(prev_s.get("start_ms") or 0)
+            prev_end_ms = int(prev_s.get("end_ms") or 0)
+            cur_start_ms = int(cur_s.get("start_ms") or 0)
+            trimmed = _trim_flush_trailing_silence(
+                [str(t.get("surface") or "") for t in prev_words],
+                [(int(t.get("start_ms") or prev_start_ms), int(t.get("end_ms") or prev_end_ms)) for t in prev_words],
+                prev_end_ms,
+                cur_start_ms,
+            )
+            if trimmed is not None and trimmed >= prev_start_ms + 100:
+                prev_words[-1]["end_ms"] = trimmed
+                prev_s["end_ms"] = trimmed
             continue
 
         head_idx = 0

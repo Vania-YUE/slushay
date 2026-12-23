@@ -212,9 +212,16 @@ export class SubtitleSyncEngine {
       const targetIdx = this.cues.findIndex((c) => c.id === this.target!.id);
       const nextCue = targetIdx >= 0 && targetIdx + 1 < this.cues.length ? this.cues[targetIdx + 1] : null;
       const offset = this.config.subtitleOffsetMs;
-      const gapToNext = nextCue ? Math.max(0, nextCue.start_ms + offset - endMs) : loopTail;
-      const cushion = Math.min(loopTail, Math.max(90, gapToNext));
-      triggerMs = endMs + cushion;
+      if (nextCue) {
+        // Hard never-bleed guard: stay strictly before nextCue.start_ms (leaving ~100ms for async player seek)
+        // while using available inter-sentence silence up to loopTail so the final syllable still finishes cleanly.
+        const safeCeiling = nextCue.start_ms + offset - 100;
+        const desiredEnd = endMs + loopTail;
+        const minEnd = Math.max(startMs + 100, endMs - 60);
+        triggerMs = Math.max(minEnd, Math.min(desiredEnd, safeCeiling));
+      } else {
+        triggerMs = endMs + loopTail;
+      }
     }
     if (timeMs < triggerMs || coolingDown) return idle;
 
