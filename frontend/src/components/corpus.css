@@ -2,11 +2,11 @@
   width:min(100%,625px); max-width:100%; margin:0 0 0 auto; height:100dvh; max-height:100dvh;
   padding:0; color:var(--text-primary); background:var(--bg-panel); font-size:14px;
   border:0; border-left:1px solid var(--rule-strong);
-  box-shadow:var(--shadow);
+  box-shadow:var(--surface-sheen),var(--shadow);
 }
-.corpus[open] { animation:corpusIn 180ms ease-out; }
-.corpus::backdrop { background:#050807a6; }
-@keyframes corpusIn { from {transform:translateX(18px); opacity:.5} }
+.corpus[open] { animation:corpusIn 220ms var(--ease); }
+.corpus::backdrop { background:rgba(7,11,10,.56); backdrop-filter:blur(5px); }
+@keyframes corpusIn { from {transform:translateX(22px); opacity:.4} }
 @media(prefers-reduced-motion:reduce) { .corpus[open] { animation:none } }
 .corpus-panel {display:flex;flex-direction:column;height:100%;--edge:clamp(14px,4vw,28px)}
 .corpus :is(header,.line,h2) {display:flex;align-items:center;gap:8px}
@@ -17,18 +17,27 @@
 .corpus button:hover,.corpus button[aria-pressed=true] {color:var(--accent);background:var(--accent-soft)}
 .corpus button:disabled {opacity:.6;cursor:wait}
 .corpus header select{margin-left:auto;font-size:var(--small)}
-.corpus-lang-badge{color:var(--text-muted);font-size:var(--caption)}
+.corpus-lang-badge{color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:.04em}
 .corpus .studio-tabs{margin:0 var(--edge) 12px}
 .corpus .studio-tabs button{padding-inline:2px;min-height:36px}
 .corpus .studio-tabs button[aria-pressed=true]{background:none}
 .corpus-panel>.studio-tabs+*{animation:arrive var(--motion) var(--ease)}
 .corpus section {flex:1;overflow:auto;overscroll-behavior:contain;padding:8px var(--edge) 50px;overflow-wrap:anywhere}
-.corpus article {padding:20px 0;border-bottom:var(--line);content-visibility:auto;contain-intrinsic-size:auto 185px}
+.corpus article {
+  padding:18px 10px;margin-inline:-10px;border-bottom:var(--line);border-radius:var(--radius);
+  content-visibility:auto;contain-intrinsic-size:auto 185px;
+  transition:background-color var(--motion) var(--ease);
+}
+.corpus article:hover {background:color-mix(in srgb,var(--bg-page) 58%,transparent)}
 .corpus article:last-child {border:0}
-.corpus h3 {margin:6px 0;font-family:var(--font-editorial);font-optical-sizing:auto;font-size:21px;line-height:1.52;font-weight:600}
-.corpus small {font-size:12px;color:var(--text-muted)}
+.corpus h3 {margin:6px 0;font-family:var(--font-editorial);font-optical-sizing:auto;font-size:21px;line-height:1.52;font-weight:600;letter-spacing:-.008em}
+.corpus small {font-family:var(--font-mono);font-size:11.5px;letter-spacing:.02em;color:var(--text-muted)}
 .corpus p {color:var(--text-secondary);line-height:1.75;margin:6px 0}
-.corpus .saved-note {padding:6px 12px;border-left:2px solid var(--accent);white-space:pre-wrap}
+.corpus .saved-note {
+  padding:8px 13px;border-left:2.5px solid var(--accent);
+  background:color-mix(in srgb,var(--bg-page) 64%,transparent);
+  border-radius:0 5px 5px 0;white-space:pre-wrap;
+}
 .corpus .replay {padding-left:0;color:var(--accent);max-width:100%;font-size:13px}
 .corpus .replay span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:260px}
 .corpus .edit {display:flex;font-size:13px;padding-left:0}
@@ -44,12 +53,12 @@
 .corpus .review progress {width:100%;height:5px;accent-color:var(--accent)}
 .corpus .review h3 {font-family:var(--font-editorial);font-size:32px;margin:28px auto 0}
 .corpus .review .primary {margin-top:20px}
-.corpus .ratings {display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
-.corpus .ratings button {font-size:13px;background:var(--bg-subtle);padding:12px 9px}
-.corpus .ratings button:last-child {background:var(--accent-soft);color:var(--accent)}
+.corpus .ratings {display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
+.corpus .ratings button {font-size:13px;background:var(--bg-subtle);border:var(--line);box-shadow:var(--surface-sheen);padding:11px 12px}
+.corpus .ratings button:last-child {background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 34%,transparent);color:var(--accent);font-weight:600}
 .corpus dl {display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:24px}
 .corpus dl div {border-top:1px solid var(--border-subtle);padding:14px 0}
-.corpus dt {color:var(--text-secondary)}
-.corpus dd {font-size:24px;font-variant-numeric:tabular-nums}
+.corpus dt {font-size:12px;letter-spacing:.03em;color:var(--text-muted)}
+.corpus dd {font-family:var(--font-mono);font-size:26px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
 .corpus [role=alert] {color:var(--text-primary);padding:10px;background:var(--bg-subtle);margin-bottom:12px}
 @media(max-width:420px){.corpus .line select{max-width:100px}.corpus h2 svg{display:none}}

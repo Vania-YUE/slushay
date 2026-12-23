@@ -8,19 +8,22 @@
 .study-word {
   display: grid;
   gap: 11px;
-  padding: 4px 16px 16px;
+  padding: 6px 18px 18px;
   background:var(--bg-panel);
-  border-radius:4px;
-  border:var(--line);
+  border-radius:5px;
+  border:1px solid var(--border-subtle);
   border-top:2px solid var(--accent);
-  box-shadow:none;
+  box-shadow:var(--surface-sheen),var(--lift);
   grid-template-columns: minmax(0, 1fr);
 }
 .study-hover {
   max-width: min(252px, calc(100vw - 16px));
-  border-radius: 5px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
   border-top: 2px solid var(--accent);
-  box-shadow: var(--shadow);
+  background: color-mix(in srgb, var(--bg-panel) 94%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--surface-sheen), var(--shadow);
 }
 .study-hover .ru-text, .study-word strong, .study-zh {
   color: var(--text-primary);
@@ -60,8 +63,8 @@
  .study-word .study-word-actions button{min-height:36px}
 }
 .study-word-title { align-items: baseline; gap: 10px; min-width: 0; }
-.study-word-title strong { font: 600 24px/1.38 var(--font-editorial); font-optical-sizing: auto; letter-spacing:-.01em; }
-.study-word-title b, .study-word small { color: var(--accent); font-weight: 500; }
+.study-word-title strong { font: 600 24px/1.38 var(--font-editorial); font-optical-sizing: auto; letter-spacing:-.012em; }
+.study-word-title b, .study-word small { color: var(--accent); font-family: var(--font-mono); font-weight: 500; letter-spacing: .02em; }
 .study-word-actions button, .study-word-actions a {
   cursor: pointer;
   display: inline-flex;
@@ -85,22 +88,24 @@
   border-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 .study-gloss {
-  background: transparent;
-  border-left: 2px solid var(--accent);
-  border-radius: 0;
-  padding: 4px 0 4px 13px;
+  background: color-mix(in srgb, var(--bg-page) 68%, transparent);
+  border-left: 2.5px solid var(--accent);
+  border-radius: 0 4px 4px 0;
+  padding: 8px 12px 8px 14px;
   display: grid;
-  gap: 4px;
+  gap: 5px;
 }
 .study-zh { font-size: 15px; font-weight: 500; }
 .study-word small { font-size: 11px; }
 .study-tags span {
   padding: 2px 7px;
-  font-size: 11.5px;
-  letter-spacing: .02em;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: .04em;
   border-radius: 3px;
-  background: transparent;
+  background: color-mix(in srgb, var(--bg-subtle) 45%, transparent);
   border: var(--line);
+  color: var(--text-secondary);
 }
 .study-row, .study-alert {
   display: flex;
@@ -119,9 +124,10 @@
   font-size: 15px;
 }
 .study-stress-card {
-  background: var(--bg-subtle);
+  background: color-mix(in srgb, var(--bg-subtle) 78%, var(--bg-page));
   border: 1px solid var(--border-subtle);
-  border-radius: 9px;
+  border-radius: 6px;
+  box-shadow: var(--surface-sheen);
   padding: 10px 12px;
   display: grid;
   gap: 6px;
@@ -132,7 +138,9 @@
   flex-wrap: wrap;
   gap: 8px;
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: .02em;
 }
 .study-stress-form {
   display: flex;
@@ -168,8 +176,10 @@
 .study-sense-pos {
   flex-shrink: 0;
   padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 10.5px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: .04em;
   background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   color: var(--accent);
@@ -181,20 +191,28 @@
 }
 .study-paradigm-table th {
   text-align: left;
+  font-family: var(--font-mono);
   font-weight: 500;
-  font-size: 11px;
+  font-size: 10.5px;
+  letter-spacing: .04em;
   color: var(--text-muted);
-  padding: 2px 6px 4px 0;
+  padding: 3px 6px 5px 0;
   border-bottom: 1px solid var(--border-subtle);
 }
 .study-paradigm-table td {
-  padding: 3px 6px 3px 0;
+  padding: 4px 6px 4px 0;
   border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 55%, transparent);
   color: var(--text-primary);
+  transition: background-color var(--quick);
+}
+.study-paradigm-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--bg-subtle) 42%, transparent);
 }
 .study-paradigm-table td:first-child {
+  font-family: var(--font-mono);
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: 11px;
+  letter-spacing: .02em;
   white-space: nowrap;
 }
 .study-paradigm-table tr:last-child td {
@@ -210,12 +228,14 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 6px;
-  padding: 2px 0;
+  padding: 3px 0;
   border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 55%, transparent);
   font-size: 12.5px;
 }
 .study-paradigm-cell span {
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: .02em;
   color: var(--text-muted);
 }
 .study-stress-details summary {
@@ -241,8 +261,8 @@
 .study-word-actions .save-word[data-saved=true]{background:var(--accent-soft);color:var(--accent);opacity:1}
 .study-word .study-zh{font-size:16px;line-height:1.5}
 .study-sense-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px}
-.study-word-actions[aria-label="掌握程度"]{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;border:var(--line);border-radius:4px;overflow:hidden}
-.study-word-actions[aria-label="掌握程度"] button{border:0;border-radius:0;min-height:34px}
+.study-word-actions[aria-label="掌握程度"]{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;border:1px solid var(--border-subtle);border-radius:5px;overflow:hidden;background:var(--bg-page);box-shadow:var(--surface-sheen)}
+.study-word-actions[aria-label="掌握程度"] button{border:0;border-radius:0;min-height:34px;font-size:12px}
 .study-word-actions[aria-label="掌握程度"] button + button{border-left:var(--line)}
 .study-paradigm-table{table-layout:fixed}
 .study-paradigm-table th:first-child,.study-paradigm-table td:first-child{width:4.2em}
