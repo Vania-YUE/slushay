@@ -31,6 +31,7 @@ function AccessForm() {
   const [error, setError] = useState('');
   const native = isNativeApp();
   const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl());
+  const showServerField = native || Boolean(serverUrl);
 
   function switchMode(next: boolean) {
     if (register === next) return;
@@ -50,8 +51,8 @@ function AccessForm() {
       return setError('用户名需为 3–64 位，可使用字母、数字、点、下划线和短横线');
     }
     if (password.length < 10) return setError('密码至少需要 10 个字符');
-    if (native) {
-      if (!serverUrl.trim()) return setError('请先填写云端服务器地址，例如 https://learn.example.top');
+    if (showServerField) {
+      if (native && !serverUrl.trim()) return setError('请先填写云端服务器地址，例如 https://learn.example.top');
       try {
         setApiBaseUrl(serverUrl);
       } catch (err) {
@@ -85,7 +86,7 @@ function AccessForm() {
           <button disabled={busy} aria-pressed={register} onClick={() => switchMode(true)}>注册</button>
         </StudioTabs>
         <form onSubmit={submit} onInput={() => setError('')}>
-          {native && (
+          {showServerField && (
             <label>云端服务器地址
               <input
                 name="server_url"
@@ -122,6 +123,56 @@ function AccessForm() {
             {register ? '注册并登录' : '登录'}{!busy && <ArrowRight size={17}/>}
           </button>
         </form>
+      </div>
+    </main>
+  );
+}
+
+function OfflineGate({ onRetry }: { onRetry: () => void }) {
+  const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl());
+  const [error, setError] = useState('');
+  const online = navigator.onLine;
+
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError('');
+    try {
+      setApiBaseUrl(serverUrl);
+      onRetry();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '服务器地址无效');
+    }
+  }
+
+  return (
+    <main className="access dark">
+      <div className="access-box">
+        <div className="access-offline">
+          <WifiOff size={32}/>
+          <h1>{online ? '暂时无法连接 Слушай' : '当前处于离线状态'}</h1>
+        </div>
+        {online ? (
+          <form onSubmit={submit} onInput={() => setError('')} style={{ marginTop: 18 }}>
+            <label>云端服务器地址（直连同源可留空）
+              <input
+                name="server_url"
+                type="url"
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                autoCapitalize="none"
+                autoComplete="url"
+                spellCheck={false}
+                placeholder="https://xxx.trycloudflare.com"
+              />
+            </label>
+            {error && <p role="alert">{error}</p>}
+            <button type="submit" className="access-submit"><RotateCw size={16}/>重新连接</button>
+          </form>
+        ) : (
+          <div className="access-offline" style={{ marginTop: 14 }}>
+            <button className="access-submit" onClick={onRetry}><RotateCw size={16}/>重新连接</button>
+          </div>
+        )}
       </div>
     </main>
   );
@@ -203,14 +254,6 @@ export function SessionGate() {
 
   if (state === 'login') return <AccessForm/>;
   if (state === 'checking') return <main className="access dark" aria-label="正在连接"><AudioLines size={36}/></main>;
-  if (state === 'offline') return (
-    <main className="access dark">
-      <div className="access-offline">
-        <WifiOff size={32}/>
-        <h1>{navigator.onLine ? '暂时无法连接 Слушай' : '当前处于离线状态'}</h1>
-        <button className="access-submit" onClick={() => setRetry(v => v + 1)}><RotateCw size={16}/>重新连接</button>
-      </div>
-    </main>
-  );
+  if (state === 'offline') return <OfflineGate onRetry={() => setRetry(v => v + 1)}/>;
   return <App user={state}/>;
 }
