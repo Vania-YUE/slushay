@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   CATHERINE_THRONE,
-  GOGOL_TROIKA,
   GUARD_SOLDIER,
   HORIZON_SCENES,
   IGLA_STRANGER,
   LENSKY_DUELIST,
   ONEGIN_DUELIST,
+  TROIKA_HORSE_CHESTNUT,
+  TROIKA_HORSE_DARKBAY,
+  TROIKA_HORSE_WHITE,
+  TROIKA_SLEIGH,
   VIKTOR_TSOI,
   getHorizonScene,
   type HorizonSpriteMatrix,
@@ -19,7 +22,10 @@ const ALL_MATRICES: Record<string, HorizonSpriteMatrix> = {
   LENSKY_DUELIST,
   VIKTOR_TSOI,
   IGLA_STRANGER,
-  GOGOL_TROIKA,
+  TROIKA_SLEIGH,
+  TROIKA_HORSE_WHITE,
+  TROIKA_HORSE_CHESTNUT,
+  TROIKA_HORSE_DARKBAY,
 };
 
 describe('horizonScenes panoramic Russian cultural sprites & dialogues', () => {

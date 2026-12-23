@@ -582,89 +582,151 @@ export const IGLA_STRANGER: HorizonSpriteMatrix = {
 
 // ===========================================================================
 // 4. 果戈理《死魂灵》· 三驾马车 (Птица-тройка)
+//    拆分为独立敞篷雪橇(乞乞科夫 + 车夫谢利凡) + 独立解剖清晰的 22x14 奔马模板(三色错位领跑!)
 // ===========================================================================
 
-// 58x24: 俄国经典三驾马车 (Птица-тройка):
-// 后排敞篷雪橇座内戴高礼帽的乞乞科夫 + 前座高驾台挥鞭的车夫谢利凡
-// + 三匹清晰错位不同毛色骏马 (后排银白边马 + 中央木轭金铃栗红辕马 + 前排墨黑边马)
-// Frame 0: 三马腾跃, Frame 1: 三马换步疾驰 + 车夫扬鞭
-export const GOGOL_TROIKA: HorizonSpriteMatrix = {
+// 30x21: 俄式敞篷雪橇(后座戴高礼帽的乞乞科夫 + 前驾台穿红袍挥鞭的车夫谢利凡)
+export const TROIKA_SLEIGH: HorizonSpriteMatrix = {
   palette: {
-    o: '#2b241f',
-    w: '#754624',
-    W: '#aa6b3a',
-    g: '#eab949',
+    o: '#241d18',
+    w: '#734522',
+    W: '#aa6c3a',
+    g: '#ebb948',
     G: '#ffe48a',
-    r: '#9e2830',
-    R: '#c93a42',
-    k: '#1c1d21',
-    K: '#34373e',
-    c: '#46515c',
-    f: '#a8927b',
-    s: '#f3d7c0',
-    e: '#191614',
-    h: '#7d4121',
-    H: '#b26436',
-    n: '#e8e4da',
-    N: '#bdb8ac',
-    m: '#3a3c42',
-    M: '#5c6069',
+    r: '#9e262e',
+    R: '#cc3b44',
+    k: '#1a1c20',
+    K: '#363b44',
+    c: '#44505e',
+    f: '#b39a7e',
+    F: '#dac3a6',
+    s: '#f4d8c1',
+    e: '#181412',
+    p: '#f2ece0',
   },
   frames: [
     [
-      '....kkkk..................................................',
-      '....kKKk..................................................',
-      '...kkkkkk............gggg.................................',
-      '....osssso..........g....g.............nn.................',
-      '....osseso...kkk...g..GG..g...........nnnN................',
-      '.....sffs...ksssk..g..oo..g....hh....nnnNNn...............',
-      '...oocccco..ksesk..g......g...hhhH..nnnnNNNn..............',
-      '..ooccccco..orrrro.g..hhhhh..hhhHHh.NNnnnnnn..............',
-      '..ooRcccco.orrrrrroggghHHHHhhHHHHHHh..nn..nn...mm.........',
-      '.owwRRccRwoorRrrrro..ghHHHHHHHHHHHHn..n....n..mmmM........',
-      '.owWWwRRwWWwrrrrwwo...ohHHHHHHHHHHnn.........mmmMMm.......',
-      '.owWWWWWWWWWwwwwWWwo..ohHHmmmmmmmH...........mmMMMMm......',
-      '..owWWWWWWWWWWWWWWwo..ohh.mMMMMMMm...gggg...mmMMMMMMm.....',
-      '...owwwwwwwwwwwwwwo...hh..mMMMMMMMmm.......mmMMMMMMMM.....',
-      '....oooooooooooooo...hh...mMMMMMMMMm......mmMMMMMmmmm.....',
-      '..ggggggggggggggggg..k....mMMm...mMMm.....mMMm...mMMm.....',
-      '.gG................g......mm......mm.....mm.......mm......',
-      '.........................kk........kk...kk.........kk.....',
-      '..........................................................',
-      '..........................................................',
-      '..........................................................',
-      '..........................................................',
-      '..........................................................',
-      '..........................................................',
+      '......kkkk....................',
+      '......kKKk....................',
+      '......kKKk....................',
+      '....kkkkkkkk..................',
+      '.....osssso.......fff.........',
+      '.....osseso......fFFFf........',
+      '.....osssso.....osssso........',
+      '......spps......osseso........',
+      '....oocccco.....osssso........',
+      '...oocfccfco...orrrrrro.......',
+      '...oocccccco..orRRrrRRro......',
+      '..ooRccccccoo.orRRrrRRrs......',
+      '.owwRRccccRRwoorrrrrrrro......',
+      '.owWWwRRRRwWWworrrrrrrwo......',
+      '.owWWWWWWWWWWwwwwwwwwwWWo.....',
+      '..owWWWWWWWWWWWWWWWWWWWwo.....',
+      '...owwwwwwwwwwwwwwwwwwwo......',
+      '....ooooooooooooooooooo.......',
+      '..ggggggggggggggggggggggg.....',
+      '.gG......................g....',
+      '..............................',
     ],
     [
-      '....kkkk............g.....................................',
-      '....kKKk...........g......................................',
-      '...kkkkkk.........g..gggg.................................',
-      '....osssso.......g..g....g..............nn................',
-      '....osseso...kkk.g.g..GG..g............nnnN...............',
-      '.....sffs...kssskg.g..oo..g.....hh....nnnNNn..............',
-      '...oocccco..ksesks.g......g....hhhH..nnnnNNNn.............',
-      '..ooccccco..orrrro.g..hhhhhh..hhhHHh.NNnnnnnn.............',
-      '..ooRcccco.orrrrrroggghHHHHHhhHHHHHHh...nn.nn...mm........',
-      '.owwRRccRwoorRrrrro..ghHHHHHHHHHHHHn....n..n...mmmM.......',
-      '.owWWwRRwWWwrrrrwwo...ohHHHHHHHHHHnn..........mmmMMm......',
-      '.owWWWWWWWWWwwwwWWwo..ohHHmmmmmmmH...........mmMMMMm......',
-      '..owWWWWWWWWWWWWWWwo...hh.mMMMMMMm...gggg...mmMMMMMMm.....',
-      '...owwwwwwwwwwwwwwo....hh.mMMMMMMMmm.......mmMMMMMMMM.....',
-      '....oooooooooooooo.....hh.mMMMMMMMMm......mmMMMMMmmmm.....',
-      '..ggggggggggggggggg....k...mMMm.mMMm.......mMMm.mMMm......',
-      '.gG................g........mm...mm.........mm...mm.......',
-      '............................kk...kk.........kk...kk.......',
-      '..........................................................',
-      '..........................................................',
-      '..........................................................',
-      '..........................................................',
-      '..........................................................',
-      '..........................................................',
+      '......kkkk...............g....',
+      '......kKKk..............g.....',
+      '......kKKk.............g......',
+      '....kkkkkkkk..........g.......',
+      '.....osssso.......fffg........',
+      '.....osseso......fFFFf........',
+      '.....osssso.....osssso........',
+      '......spps......osseso........',
+      '....oocccco.....osssso........',
+      '...oocfccfco...orrrrrro.......',
+      '...oocccccco..orRRrrRRros.....',
+      '..ooRccccccoo.orRRrrRRro......',
+      '.owwRRccccRRwoorrrrrrrro......',
+      '.owWWwRRRRwWWworrrrrrrwo......',
+      '.owWWWWWWWWWWwwwwwwwwwWWo.....',
+      '..owWWWWWWWWWWWWWWWWWWWwo.....',
+      '...owwwwwwwwwwwwwwwwwwwo......',
+      '....ooooooooooooooooooo.......',
+      '..ggggggggggggggggggggggg.....',
+      '.gG......................g....',
+      '..............................',
     ],
   ],
 };
+
+// 22x14: 标准 16-bit 清晰奔马解剖剪影 (尖耳 + 长马吻 + 拱颈飘鬃 + 水平马背 + 飘尾 + 镂空马腹 + 飞奔四蹄)
+// Frame 0: 舒展腾跃, Frame 1: 收蹄换步
+export const TROIKA_HORSE_FRAMES: readonly (readonly string[])[] = [
+  [
+    '...............oo.....',
+    '..............oHHo....',
+    '.............omHHeoo..',
+    '............omHHHHHHo.',
+    '...........omHHHoooo..',
+    '..oo......omHHHHo.....',
+    '.ommooooo.oHHHHHo.....',
+    'omm.oHHHHooHHHHHo.....',
+    'om..oHHHHHHHHHHHo.....',
+    '....oHHHHHHHHHHo......',
+    '...oHHoo....oHHo......',
+    '..oHHo.......oHHo.....',
+    '.oHo..........oHo.....',
+    '.kk............kk.....',
+  ],
+  [
+    '................oo....',
+    '...............oHHo...',
+    '..............omHHeoo.',
+    '.............omHHHHHHo',
+    '............omHHHoooo.',
+    '.ooo.......omHHHHo....',
+    'ommm.ooooo.oHHHHHo....',
+    'om..oHHHHooHHHHHo.....',
+    '....oHHHHHHHHHHHo.....',
+    '....oHHHHHHHHHHo......',
+    '....oHHo...oHHo.......',
+    '.....oHHo.oHHo........',
+    '......oHo.oHo.........',
+    '......kk...kk.........',
+  ],
+];
+
+// 三匹不同毛色的骏马调色板 (雪白边马 / 栗红辕马 / 深棕金鬃边马)
+export const TROIKA_HORSE_WHITE: HorizonSpriteMatrix = {
+  palette: {
+    o: '#464e56',
+    H: '#f3f0e8',
+    m: '#c9c4b8',
+    e: '#191d22',
+    k: '#2a2e33',
+  },
+  frames: TROIKA_HORSE_FRAMES,
+};
+
+export const TROIKA_HORSE_CHESTNUT: HorizonSpriteMatrix = {
+  palette: {
+    o: '#291a12',
+    H: '#b66134',
+    m: '#4a2614',
+    e: '#14100d',
+    k: '#1e1916',
+  },
+  frames: TROIKA_HORSE_FRAMES,
+};
+
+export const TROIKA_HORSE_DARKBAY: HorizonSpriteMatrix = {
+  palette: {
+    o: '#1a1715',
+    H: '#6b4730',
+    m: '#dfbc72',
+    e: '#12100e',
+    k: '#181614',
+  },
+  frames: TROIKA_HORSE_FRAMES,
+};
+
+// Backwards-compatible alias for unit tests
+export const GOGOL_TROIKA: HorizonSpriteMatrix = TROIKA_SLEIGH;
 
 // ===========================================================================
 // Scene Registry

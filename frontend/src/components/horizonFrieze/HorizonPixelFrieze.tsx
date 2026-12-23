@@ -3,12 +3,15 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { preferences } from '../../api/session';
 import {
   CATHERINE_THRONE,
-  GOGOL_TROIKA,
   GUARD_SOLDIER,
   HORIZON_SCENES,
   IGLA_STRANGER,
   LENSKY_DUELIST,
   ONEGIN_DUELIST,
+  TROIKA_HORSE_CHESTNUT,
+  TROIKA_HORSE_DARKBAY,
+  TROIKA_HORSE_WHITE,
+  TROIKA_SLEIGH,
   VIKTOR_TSOI,
   getHorizonScene,
   type HorizonSceneId,
@@ -412,17 +415,56 @@ function renderTroikaScene(
     ctx.fillRect(px, BASELINE_Y - 5, 3, 2);
   }
 
-  // Galloping 3-horse Troika (58x24) sweeping smoothly across the entire horizontal line
-  const cycleSpan = HORIZON_W + 76;
-  const troikaX = ((tSec * speed) % cycleSpan) - 62;
-  const gallopFrame = Math.floor(elapsedMs / (boosting ? 115 : 195)) % 2;
+  // Galloping 3-horse Troika: sleigh (Chichikov + Selifan) + 3 distinct staggered galloping horses!
+  const cycleSpan = HORIZON_W + 96;
+  const troikaX = ((tSec * speed) % cycleSpan) - 82;
+  const cadence = boosting ? 115 : 185;
+  const f0 = Math.floor(elapsedMs / cadence) % 2;
+  const f1 = Math.floor((elapsedMs + cadence * 0.45) / cadence) % 2;
+  const f2 = Math.floor((elapsedMs + cadence * 0.8) / cadence) % 2;
 
-  drawGroundShadow(ctx, troikaX + 3, 52, dark);
-  drawSprite(ctx, GOGOL_TROIKA, gallopFrame, troikaX, BASELINE_Y + 6, 0);
+  const sleighX = Math.round(troikaX);
+  const horseWhiteX = sleighX + 54;    // Far outer leading snow-white horse
+  const horseChestnutX = sleighX + 41; // Center shaft-horse under golden duga & Valdai bell
+  const horseBayX = sleighX + 29;      // Near foreground dark-bay horse with golden mane
+
+  // Ground shadows under sleigh and all 3 horses
+  drawGroundShadow(ctx, sleighX + 2, 24, dark);
+  drawGroundShadow(ctx, horseBayX + 3, 44, dark);
+
+  // Taut golden reins & wooden harness shafts connecting Selifan's hands to the 3 horses
+  ctx.fillStyle = '#c89b44';
+  ctx.fillRect(sleighX + 23, BASELINE_Y - 10, 18, 1);
+  ctx.fillStyle = '#eab948';
+  ctx.fillRect(sleighX + 24, BASELINE_Y - 11, 28, 1);
+  ctx.fillRect(sleighX + 24, BASELINE_Y - 13, 38, 1);
+
+  // Back-to-front depth draw order so all 3 horse silhouettes & heads read unmistakably:
+  // 1) Far outer snow-white horse (leading out front, 3px higher)
+  drawSprite(ctx, TROIKA_HORSE_WHITE, f2, horseWhiteX, BASELINE_Y - 3, f2 === 0 ? -1 : 0);
+
+  // 2) Center chestnut shaft-horse + iconic arched golden duga (дуга) & Valdai bell
+  drawSprite(ctx, TROIKA_HORSE_CHESTNUT, f1, horseChestnutX, BASELINE_Y - 1, f1 === 0 ? -1 : 0);
+  const dugaX = horseChestnutX + 10;
+  const dugaTopY = BASELINE_Y - 21;
+  ctx.fillStyle = '#e5b244';
+  ctx.fillRect(dugaX, dugaTopY, 5, 1);
+  ctx.fillRect(dugaX - 1, dugaTopY + 1, 1, 7);
+  ctx.fillRect(dugaX + 5, dugaTopY + 1, 1, 7);
+  // Swinging golden Valdai bell inside the duga arch
+  const bellSwing = f1 === 0 ? 0 : 1;
+  ctx.fillStyle = '#ffe58c';
+  ctx.fillRect(dugaX + 2 + bellSwing, dugaTopY + 2, 2, 2);
+
+  // 3) Near foreground dark-bay horse with bright golden mane (100% unobstructed full horse!)
+  drawSprite(ctx, TROIKA_HORSE_DARKBAY, f0, horseBayX, BASELINE_Y, f0 === 0 ? -1 : 0);
+
+  // 4) Open Russian sleigh with top-hatted Chichikov & whip-cracking Coachman Selifan
+  drawSprite(ctx, TROIKA_SLEIGH, boosting ? f0 : 0, sleighX, BASELINE_Y + 1, 0);
 
   // Flying snow spray behind sleigh runners and all 3 horses' hooves
-  for (let i = 0; i < (boosting ? 12 : 7); i += 1) {
-    const sprayX = Math.floor(troikaX - 2 - (i * 4 + (elapsedMs / 40) % 10));
+  for (let i = 0; i < (boosting ? 13 : 8); i += 1) {
+    const sprayX = Math.floor(sleighX - 2 - (i * 4 + (elapsedMs / 40) % 10));
     const sprayY = Math.floor(BASELINE_Y - 2 - (i % 4) - (boosting ? 2 : 0));
     if (sprayX >= 0 && sprayX < HORIZON_W) {
       ctx.fillStyle = dark ? 'rgba(232, 240, 248, 0.65)' : 'rgba(116, 130, 144, 0.5)';
@@ -434,8 +476,8 @@ function renderTroikaScene(
   if (boosting) {
     const p = stageElapsedMs / 2200;
     for (let i = 0; i < 4; i += 1) {
-      const bx = Math.floor(troikaX + 24 - i * 4);
-      const by = Math.floor(BASELINE_Y - 21 - ((p * 22 + i * 5) % 10));
+      const bx = Math.floor(dugaX + 2 - i * 4);
+      const by = Math.floor(dugaTopY - 2 - ((p * 18 + i * 4) % 9));
       if (bx >= 2 && bx < HORIZON_W - 2 && by >= 1) {
         ctx.fillStyle = '#f2c85b';
         ctx.fillRect(bx, by, 2, 1);
