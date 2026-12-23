@@ -42,3 +42,7 @@ frontend/.studio-backups/
 
 # Personal proxy routing override
 youtube-split-merge.yaml
+
+# Cloudflare Wrangler local state & secrets
+.wrangler/
+.dev.vars*
