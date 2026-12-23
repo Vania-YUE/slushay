@@ -87,7 +87,7 @@ describe('horizonScenes panoramic Russian cultural sprites & dialogues', () => {
   });
 
   it('integrates troika motion continuously across click-boost transitions without teleportation', () => {
-    let state = { dist: 140, postDist: 20, gaitPhase: 3 };
+    let state = { dist: 140, postDist: 20, midDist: 10, farDist: 5, gaitPhase: 3 };
     const dt = 1 / 60;
 
     // Cruise for 30 frames, then click boost, then cruise out of boost
@@ -100,6 +100,8 @@ describe('horizonScenes panoramic Russian cultural sprites & dialogues', () => {
       expect(delta).toBeGreaterThan(0);
       expect(delta).toBeLessThan(2.0);
       expect(next.state.gaitPhase).toBeGreaterThan(prev.gaitPhase);
+      expect(next.state.midDist).not.toBe(prev.midDist);
+      expect(next.state.farDist).not.toBe(prev.farDist);
       state = next.state;
     }
   });
