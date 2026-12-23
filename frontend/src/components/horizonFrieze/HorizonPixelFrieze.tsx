@@ -17,8 +17,8 @@ import {
 import './horizonFrieze.css';
 
 export const HORIZON_W = 280;
-export const HORIZON_H = 36;
-const BASELINE_Y = 34;
+export const HORIZON_H = 38;
+const BASELINE_Y = 36;
 export const HORIZON_SCENE_STORAGE_KEY = 'slushay_horizon_scene';
 
 interface SnowSeed {
@@ -128,9 +128,9 @@ function renderCatherineScene(
     ctx.fillRect(mx, my, 1, 1);
   }
 
-  // Left: Catherine II on Baroque gold-crimson throne
-  drawGroundShadow(ctx, 16, 20, dark);
-  drawSprite(ctx, CATHERINE_THRONE, saluting ? 1 : 0, 16, BASELINE_Y, 0);
+  // Left: Catherine II on Baroque two-step crimson-and-gold imperial throne
+  drawGroundShadow(ctx, 10, 24, dark);
+  drawSprite(ctx, CATHERINE_THRONE, saluting ? 1 : 0, 10, BASELINE_Y, 0);
 
   // Center-right: Imperial 18th-century regimental flag-bearer
   const flagX = 132 - Math.round(stepRatio * 4);
