@@ -19,6 +19,7 @@ import {
 } from './splash/themeSelector';
 import type { CatalogLesson, CatalogTopic, LanguageConfig, LearningLanguage, VideoItem } from './types';
 import { offlineCache } from './offline/offlineCache';
+import { subscribeIncomingShares } from './native/androidBridge';
 import { applyTheme, readInitialDark, toggleThemeWithReveal } from './theme/toggleTheme';
 
 function routeVideo() {
@@ -55,6 +56,7 @@ export function App({ user }: { user: Account }) {
   const pending = React.useRef(0);
   const [settingsTab, setSettingsTab] = useState<'account' | 'sync' | null>(null);
   const [showCorpus, setShowCorpus] = useState(false);
+  const [incomingShare, setIncomingShare] = useState<{ id: number; text: string } | null>(null);
 
   const [dark, setDark] = useState<boolean>(readInitialDark);
   const darkRef = React.useRef(dark);
@@ -168,6 +170,19 @@ export function App({ user }: { user: Account }) {
   };
 
   useEffect(() => {
+    return subscribeIncomingShares((text) => {
+      setShowCorpus(false);
+      setSettingsTab(null);
+      setActiveSplash(null);
+      setActiveVideoId(null);
+      if (location.hash.startsWith('#study/')) {
+        history.replaceState(null, '', location.pathname);
+      }
+      setIncomingShare({ id: Date.now(), text });
+    });
+  }, []);
+
+  useEffect(() => {
     const back = () => {
       setShowCorpus(false);
       setSettingsTab(null);
@@ -212,6 +227,8 @@ export function App({ user }: { user: Account }) {
       {activeVideoId === null && booting ? <Skeleton/> : activeVideoId === null ? (
         <LibraryView
           user={user}
+          incomingShare={incomingShare}
+          onConsumeShare={() => setIncomingShare(null)}
           onOpenProxy={user.role === 'admin' ? () => setSettingsTab('sync') : undefined}
           videos={videos}
           catalogTopics={catalogTopics}

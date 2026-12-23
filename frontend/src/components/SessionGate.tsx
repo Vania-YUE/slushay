@@ -6,15 +6,19 @@ import {
   cacheAccount,
   expiresAt,
   getAccessToken,
+  getApiBaseUrl,
   getRefreshToken,
   hasPersistentSession,
+  hydrateNativeSession,
   preferences,
   readCachedAccount,
   refreshSession,
+  setApiBaseUrl,
   signIn,
   signOut,
   type Account,
 } from '../api/session';
+import { isNativeApp } from '../native/androidBridge';
 import { App } from '../App';
 import { Brand } from './Brand';
 import { StudioTabs } from './Studio';
@@ -25,6 +29,8 @@ function AccessForm() {
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const native = isNativeApp();
+  const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl());
 
   function switchMode(next: boolean) {
     if (register === next) return;
@@ -44,6 +50,14 @@ function AccessForm() {
       return setError('用户名需为 3–64 位，可使用字母、数字、点、下划线和短横线');
     }
     if (password.length < 10) return setError('密码至少需要 10 个字符');
+    if (native) {
+      if (!serverUrl.trim()) return setError('请先填写云端服务器地址，例如 https://learn.example.top');
+      try {
+        setApiBaseUrl(serverUrl);
+      } catch (err) {
+        return setError(err instanceof Error ? err.message : '服务器地址无效');
+      }
+    }
     setError('');
     setBusy(true);
     let created = false;
@@ -71,6 +85,20 @@ function AccessForm() {
           <button disabled={busy} aria-pressed={register} onClick={() => switchMode(true)}>注册</button>
         </StudioTabs>
         <form onSubmit={submit} onInput={() => setError('')}>
+          {native && (
+            <label>云端服务器地址
+              <input
+                name="server_url"
+                type="url"
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                autoCapitalize="none"
+                autoComplete="url"
+                spellCheck={false}
+                placeholder="https://learn.example.top"
+              />
+            </label>
+          )}
           <label>用户名
             <input name="username" required maxLength={64} autoComplete="username" autoCapitalize="none"
               spellCheck={false} placeholder="输入用户名"/>
@@ -109,26 +137,32 @@ export function SessionGate() {
       controller.abort();
       setState('offline');
     }, 12000);
-    api.me(controller.signal).then(user => {
-      if (controller.signal.aborted) return;
-      if (!user?.id || !user.username) throw new Error('Invalid user');
-      cacheAccount(user);
-      preferences.bind(user);
-      setState(user);
-    }).catch(err => {
-      if (controller.signal.aborted) return;
-      if (err instanceof ApiError && err.status === 401) {
+    hydrateNativeSession().then(() => {
+      if (isNativeApp() && !getApiBaseUrl()) {
         setState('login');
         return;
       }
-      // Allow offline access to cached lessons & corpus when the user already has a valid local identity
-      const cached = readCachedAccount();
-      if (cached && (!navigator.onLine || hasPersistentSession())) {
-        preferences.bind(cached);
-        setState(cached);
-        return;
-      }
-      setState('offline');
+      return api.me(controller.signal).then(user => {
+        if (controller.signal.aborted) return;
+        if (!user?.id || !user.username) throw new Error('Invalid user');
+        cacheAccount(user);
+        preferences.bind(user);
+        setState(user);
+      }).catch(err => {
+        if (controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          setState('login');
+          return;
+        }
+        // Allow offline access to cached lessons & corpus when the user already has a valid local identity
+        const cached = readCachedAccount();
+        if (cached && (!navigator.onLine || hasPersistentSession())) {
+          preferences.bind(cached);
+          setState(cached);
+          return;
+        }
+        setState('offline');
+      });
     }).finally(() => clearTimeout(timeout));
     return () => {
       clearTimeout(timeout);

@@ -1,3 +1,5 @@
+import { hydrateKeysFromNativePrefs, nativePrefRemove, nativePrefSet } from '../native/androidBridge';
+
 export type Account = { id: number; username: string; role: 'user' | 'admin' };
 export type Allowance = { limit: number; used: number; reserved: number; remaining: number };
 export type Quota = { date: string; timezone: string; translation: Allowance; asr: Allowance };
@@ -15,6 +17,8 @@ const EXPIRY_KEY = 'slushay.expires';
 const REFRESH_KEY = 'slushay.refresh';
 const REFRESH_EXPIRY_KEY = 'slushay.refresh_expires';
 const ACCOUNT_CACHE_KEY = 'slushay.account';
+const SERVER_URL_KEY = 'slushay.server_url';
+const NATIVE_SYNC_KEYS = [ACCESS_KEY, EXPIRY_KEY, REFRESH_KEY, REFRESH_EXPIRY_KEY, ACCOUNT_CACHE_KEY, SERVER_URL_KEY];
 
 function safeStorageGet(storage: Storage | undefined, key: string): string | null {
   try {
@@ -53,8 +57,44 @@ function readPersisted(key: string): string | null {
 }
 
 export function getApiBaseUrl(): string {
+  const override = safeStorageGet(typeof localStorage !== 'undefined' ? localStorage : undefined, SERVER_URL_KEY);
+  if (override && override.trim()) {
+    return override.trim().replace(/\/+$/, '');
+  }
   const raw = (import.meta.env?.VITE_API_BASE_URL as string | undefined) || '';
   return raw.trim().replace(/\/+$/, '');
+}
+
+export function setApiBaseUrl(rawUrl: string): string {
+  const cleaned = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!cleaned) {
+    safeStorageRemove(typeof localStorage !== 'undefined' ? localStorage : undefined, SERVER_URL_KEY);
+    nativePrefRemove(SERVER_URL_KEY);
+    return '';
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error('请输入有效的服务器地址，例如 https://learn.example.top');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('服务器地址必须以 https:// 或 http:// 开头');
+  }
+  const normalized = parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  safeStorageSet(typeof localStorage !== 'undefined' ? localStorage : undefined, SERVER_URL_KEY, normalized);
+  nativePrefSet(SERVER_URL_KEY, normalized);
+  return normalized;
+}
+
+export async function hydrateNativeSession(): Promise<void> {
+  const hydrated = await hydrateKeysFromNativePrefs(NATIVE_SYNC_KEYS);
+  if (hydrated) {
+    accessToken = readPersisted(ACCESS_KEY);
+    expiresAt = Number(readPersisted(EXPIRY_KEY) || 0);
+    refreshToken = readPersisted(REFRESH_KEY);
+    refreshExpiresAt = Number(readPersisted(REFRESH_EXPIRY_KEY) || 0);
+  }
 }
 
 export function resolveApiUrl(path: string): string {
@@ -102,7 +142,9 @@ export function readCachedAccount(): Account | null {
 }
 
 export function cacheAccount(user: Account): void {
-  safeStorageSet(typeof localStorage !== 'undefined' ? localStorage : undefined, ACCOUNT_CACHE_KEY, JSON.stringify(user));
+  const raw = JSON.stringify(user);
+  safeStorageSet(typeof localStorage !== 'undefined' ? localStorage : undefined, ACCOUNT_CACHE_KEY, raw);
+  nativePrefSet(ACCOUNT_CACHE_KEY, raw);
 }
 
 function persistTokens(result: AuthTokenResult): void {
@@ -111,6 +153,8 @@ function persistTokens(result: AuthTokenResult): void {
   expiresAt = now + Math.max(60, Number(result.expires_in || 86400)) * 1000;
   safeStorageSet(typeof localStorage !== 'undefined' ? localStorage : undefined, ACCESS_KEY, accessToken);
   safeStorageSet(typeof localStorage !== 'undefined' ? localStorage : undefined, EXPIRY_KEY, String(expiresAt));
+  nativePrefSet(ACCESS_KEY, accessToken);
+  nativePrefSet(EXPIRY_KEY, String(expiresAt));
   safeStorageRemove(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, ACCESS_KEY);
   safeStorageRemove(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, EXPIRY_KEY);
 
@@ -119,6 +163,8 @@ function persistTokens(result: AuthTokenResult): void {
     refreshExpiresAt = now + Math.max(3600, Number(result.refresh_expires_in || 30 * 86400)) * 1000;
     safeStorageSet(typeof localStorage !== 'undefined' ? localStorage : undefined, REFRESH_KEY, refreshToken);
     safeStorageSet(typeof localStorage !== 'undefined' ? localStorage : undefined, REFRESH_EXPIRY_KEY, String(refreshExpiresAt));
+    nativePrefSet(REFRESH_KEY, refreshToken);
+    nativePrefSet(REFRESH_EXPIRY_KEY, String(refreshExpiresAt));
   }
   if (result.user) {
     cacheAccount(result.user);
@@ -133,6 +179,7 @@ export function clearTokens(): void {
   for (const key of [ACCESS_KEY, EXPIRY_KEY, REFRESH_KEY, REFRESH_EXPIRY_KEY, ACCOUNT_CACHE_KEY]) {
     safeStorageRemove(typeof localStorage !== 'undefined' ? localStorage : undefined, key);
     safeStorageRemove(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, key);
+    nativePrefRemove(key);
   }
 }
 

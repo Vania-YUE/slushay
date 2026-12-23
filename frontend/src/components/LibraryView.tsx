@@ -38,6 +38,8 @@ type HomeTab = 'discover' | 'shelf';
 
 interface LibraryViewProps {
   user: Account;
+  incomingShare?: { id: number; text: string } | null;
+  onConsumeShare?: () => void;
   onOpenProxy?: () => void;
   videos: VideoItem[];
   catalogTopics: CatalogTopic[];
@@ -94,6 +96,8 @@ const PLATFORM_LABELS: Record<string, string> = {
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
   user,
+  incomingShare,
+  onConsumeShare,
   onOpenProxy,
   videos,
   catalogTopics,
@@ -216,6 +220,41 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const [importOptions, setImportOptions] = useState(false);
   const parsedInput = url.trim() ? parseMediaInput(url) : null;
+  const handledShareIdRef = useRef<number>(0);
+
+  // Auto-handle Android ACTION_SEND shares (Bilibili / YouTube / Podcast)
+  useEffect(() => {
+    if (!incomingShare || incomingShare.id === handledShareIdRef.current) return;
+    handledShareIdRef.current = incomingShare.id;
+    onConsumeShare?.();
+    switchHomeTab('shelf');
+    const normalized = parseMediaInput(incomingShare.text);
+    setUrl(incomingShare.text);
+    if (!normalized.ok || !normalized.canonicalInput) {
+      setError(normalized.reason || '收到的分享内容未包含可识别的视频链接');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice(`已接收分享（${normalized.label}），正在创建精听课程…`);
+    api
+      .createVideo({
+        url: normalized.canonicalInput,
+        title: '',
+        language_code: 'auto',
+      })
+      .then(async (created) => {
+        setUrl('');
+        await onRefresh();
+        onOpenVideo(created.id);
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : '导入分享链接失败');
+      })
+      .finally(() => {
+        setBusy(false);
+      });
+  }, [incomingShare]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();

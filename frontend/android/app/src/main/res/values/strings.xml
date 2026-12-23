@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Слушай</string>
+    <string name="title_activity_main">Слушай</string>
+    <string name="package_name">app.slushay.mobile</string>
+    <string name="custom_url_scheme">app.slushay.mobile</string>
+</resources>
