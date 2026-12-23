@@ -41,7 +41,7 @@
     display: block;
     width: clamp(390px, 44vw, 560px);
     height: auto;
-    aspect-ratio: 280 / 38;
+    aspect-ratio: 280 / 40;
     image-rendering: pixelated;
     image-rendering: crisp-edges;
   }
@@ -49,7 +49,7 @@
   /* Crisp editorial Russian dialogue bubble floating directly above the active speaker */
   .horizon-bubble {
     position: absolute;
-    bottom: calc(100% - 24px);
+    bottom: calc(100% - 26px);
     transform: translateX(-50%);
     z-index: 15;
     pointer-events: none;

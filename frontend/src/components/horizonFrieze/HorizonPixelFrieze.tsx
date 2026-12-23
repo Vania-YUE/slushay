@@ -17,8 +17,8 @@ import {
 import './horizonFrieze.css';
 
 export const HORIZON_W = 280;
-export const HORIZON_H = 38;
-const BASELINE_Y = 36;
+export const HORIZON_H = 40;
+const BASELINE_Y = 38;
 export const HORIZON_SCENE_STORAGE_KEY = 'slushay_horizon_scene';
 
 interface SnowSeed {
@@ -128,9 +128,9 @@ function renderCatherineScene(
     ctx.fillRect(mx, my, 1, 1);
   }
 
-  // Left: Catherine II on Baroque two-step crimson-and-gold imperial throne
-  drawGroundShadow(ctx, 10, 24, dark);
-  drawSprite(ctx, CATHERINE_THRONE, saluting ? 1 : 0, 10, BASELINE_Y, 0);
+  // Left: Catherine II on sculpted Baroque crimson-velvet & gold throne (36x28)
+  drawGroundShadow(ctx, 8, 28, dark);
+  drawSprite(ctx, CATHERINE_THRONE, saluting ? 1 : 0, 8, BASELINE_Y, 0);
 
   // Center-right: Imperial 18th-century regimental flag-bearer
   const flagX = 132 - Math.round(stepRatio * 4);
@@ -412,16 +412,16 @@ function renderTroikaScene(
     ctx.fillRect(px, BASELINE_Y - 5, 3, 2);
   }
 
-  // Galloping Troika sweeping smoothly across the entire horizontal line
-  const cycleSpan = HORIZON_W + 46;
-  const troikaX = ((tSec * speed) % cycleSpan) - 38;
-  const gallopFrame = Math.floor(elapsedMs / (boosting ? 110 : 190)) % 2;
+  // Galloping 3-horse Troika (58x24) sweeping smoothly across the entire horizontal line
+  const cycleSpan = HORIZON_W + 76;
+  const troikaX = ((tSec * speed) % cycleSpan) - 62;
+  const gallopFrame = Math.floor(elapsedMs / (boosting ? 115 : 195)) % 2;
 
-  drawGroundShadow(ctx, troikaX + 2, 30, dark);
-  drawSprite(ctx, GOGOL_TROIKA, gallopFrame, troikaX, BASELINE_Y + 4, 0);
+  drawGroundShadow(ctx, troikaX + 3, 52, dark);
+  drawSprite(ctx, GOGOL_TROIKA, gallopFrame, troikaX, BASELINE_Y + 6, 0);
 
-  // Flying snow spray behind sleigh runners and hooves
-  for (let i = 0; i < (boosting ? 11 : 6); i += 1) {
+  // Flying snow spray behind sleigh runners and all 3 horses' hooves
+  for (let i = 0; i < (boosting ? 12 : 7); i += 1) {
     const sprayX = Math.floor(troikaX - 2 - (i * 4 + (elapsedMs / 40) % 10));
     const sprayY = Math.floor(BASELINE_Y - 2 - (i % 4) - (boosting ? 2 : 0));
     if (sprayX >= 0 && sprayX < HORIZON_W) {
@@ -434,8 +434,8 @@ function renderTroikaScene(
   if (boosting) {
     const p = stageElapsedMs / 2200;
     for (let i = 0; i < 4; i += 1) {
-      const bx = Math.floor(troikaX + 21 - i * 4);
-      const by = Math.floor(BASELINE_Y - 16 - ((p * 24 + i * 5) % 12));
+      const bx = Math.floor(troikaX + 24 - i * 4);
+      const by = Math.floor(BASELINE_Y - 21 - ((p * 22 + i * 5) % 10));
       if (bx >= 2 && bx < HORIZON_W - 2 && by >= 1) {
         ctx.fillStyle = '#f2c85b';
         ctx.fillRect(bx, by, 2, 1);
