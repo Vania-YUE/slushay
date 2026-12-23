@@ -19,6 +19,7 @@ import type {
   TranslationResponse,
   UpgradePreviewResponse,
   VideoDifficultyResponse,
+  VideoExpressionsResponse,
   VideoItem,
   VocabStats,
   WordTimingHealerStatus,
@@ -360,10 +361,16 @@ export const api = {
     request<{ restored_sentences: number }>(`/api/videos/${videoId}/restore-raw-cues`, { method: 'POST' }),
   getVideoDifficulty: (videoId: number) =>
     request<VideoDifficultyResponse>(`/api/videos/${videoId}/difficulty`),
-  extractExpressions: (videoId: number) =>
-    request<{ video_id: number; count: number; expressions: ColloquialExpressionItem[] }>(
+  extractExpressions: (
+    videoId: number,
+    options?: { mode?: 'auto' | 'local' | 'ai'; force_refresh?: boolean },
+  ) =>
+    request<VideoExpressionsResponse>(
       `/api/videos/${videoId}/expressions`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        ...(options ? { body: JSON.stringify(options) } : {}),
+      },
     ),
   compareTranslations: (payload: {
     text: string;

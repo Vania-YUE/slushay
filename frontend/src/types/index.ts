@@ -461,11 +461,30 @@ export interface VocabStats {
   token_coverage: number;
 }
 
+export interface VideoKeyChunk {
+  chunk: string;
+  chunk_type: string;
+  count: number;
+  meaning_zh: string;
+  meaning_en: string;
+  sentence_id: number;
+  start_ms: number;
+  sentence_text: string;
+  occurrences?: Array<{
+    sentence_id: number;
+    start_ms: number;
+    matched_text: string;
+  }>;
+  dict_verified?: boolean;
+}
+
 export interface VideoDifficultyResponse {
   video_id: number;
+  language_code?: LearningLanguage;
   total_tokens: number;
   unique_word_forms: number;
   unique_lemmas: number;
+  content_lemmas?: number;
   sentence_count: number;
   avg_words_per_sentence: number;
   speech_rate_wpm: number;
@@ -474,14 +493,26 @@ export interface VideoDifficultyResponse {
   learning_ratio: number;
   new_ratio: number;
   estimated_level: string;
+  key_chunks?: VideoKeyChunk[];
   top_unknown_lemmas: Array<{
     lemma_id: number;
     lemma: string;
     pos: string;
+    pos_zh?: string;
     count: number;
+    sentence_count?: number;
     gloss_zh: string;
     gloss_en: string;
+    sample_chunks?: string[];
+    first_start_ms?: number;
+    sample_sentence?: string;
   }>;
+}
+
+export interface ExpressionOccurrence {
+  sentence_id: number;
+  start_ms: number;
+  matched_text: string;
 }
 
 export interface ColloquialExpressionItem {
@@ -492,10 +523,25 @@ export interface ColloquialExpressionItem {
   matched_text: string;
   category: string;
   register: string;
+  pattern?: string;
   meaning_zh: string;
   meaning_en: string;
   note: string;
   source: string;
+  occurrence_count?: number;
+  occurrences?: ExpressionOccurrence[];
+}
+
+export interface VideoExpressionsResponse {
+  video_id: number;
+  language_code?: LearningLanguage;
+  mode?: 'local' | 'ai';
+  ai_available?: boolean;
+  cache_hit?: boolean;
+  summary?: string;
+  count: number;
+  categories?: Array<{ name: string; count: number }>;
+  expressions: ColloquialExpressionItem[];
 }
 
 export interface CompareTranslationItem extends TranslationResponse {

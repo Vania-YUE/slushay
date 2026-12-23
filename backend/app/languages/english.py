@@ -148,56 +148,75 @@ EN_IRREGULARS: dict[str, tuple[str, str, str, str, str]] = {
 }
 
 EN_COLLOQUIAL_PATTERNS: list[tuple[re.Pattern[str], dict[str, str]]] = [
+    # --- 句型框架 ---
     (
-        re.compile(r"\b(?:kind of|kinda|sort of|sorta)\b", re.I),
+        re.compile(r"\bthe\s+way\s+i\s+see\s+it\b", re.I),
         {
-            "expression": "kind of / sort of",
-            "category": "口语缓冲/弱化语",
+            "expression": "the way I see it",
+            "category": "句型框架",
             "register": "conversational",
-            "meaning_zh": "有点儿；算是；差不多",
-            "meaning_en": "somewhat, in a way",
-            "note": "英语播客与访谈极高频语气软化词，口语常连读成 kinda / sorta",
+            "pattern": "The way I see it, + [观点]",
+            "meaning_zh": "依我来看；照我的理解",
+            "meaning_en": "",
+            "note": "比机械说 in my opinion 更自然松弛的母语表达",
         },
     ),
     (
-        re.compile(r"\byou know\b", re.I),
+        re.compile(r"\bit\s+turns\s+out(?:\s+that)?\b", re.I),
         {
-            "expression": "you know",
-            "category": "口语话语标记",
+            "expression": "it turns out (that)",
+            "category": "句型框架",
             "register": "conversational",
-            "meaning_zh": "你知道的；就是说（口语填充）",
-            "meaning_en": "discourse filler seeking shared understanding",
-            "note": "母语者访谈自然停顿与拉近距离的话语标记",
+            "pattern": "It turns out (that) + [意料之外的事实]",
+            "meaning_zh": "结果发现；原来是……",
+            "meaning_en": "",
+            "note": "讲故事与科普反转的高频句架",
         },
     ),
     (
-        re.compile(r"\bat the end of the day\b", re.I),
+        re.compile(r"\bwhen\s+it\s+comes\s+to\b", re.I),
         {
-            "expression": "at the end of the day",
-            "category": "高频习惯表达",
+            "expression": "when it comes to",
+            "category": "句型框架",
             "register": "conversational",
-            "meaning_zh": "归根结底；说到底",
-            "meaning_en": "ultimately, when everything is considered",
-            "note": "英美播客高频总结性习语，不指字面“一天结束时”",
+            "pattern": "When it comes to + [名词 / doing]",
+            "meaning_zh": "一说到……；涉及到……时",
+            "meaning_en": "",
+            "note": "切换话题维度的万能句架，注意 to 是介词，后接动名词",
         },
     ),
+    (
+        re.compile(r"\bthe\s+thing\s+is\b", re.I),
+        {
+            "expression": "the thing is",
+            "category": "句型框架",
+            "register": "conversational",
+            "pattern": "The thing is, + [核心问题/真相]",
+            "meaning_zh": "问题在于；关键是……",
+            "meaning_en": "",
+            "note": "口语引出核心矛盾的自然开场框架",
+        },
+    ),
+    # --- 动词搭配 ---
     (
         re.compile(r"\bfigur(?:e|ed|ing|es)\s+out\b", re.I),
         {
             "expression": "figure out",
-            "category": "短语动词 (Phrasal Verb)",
+            "category": "动词搭配",
             "register": "neutral",
+            "pattern": "figure out + [how to ... / what ...]",
             "meaning_zh": "弄明白；想出办法",
             "meaning_en": "to understand or solve",
-            "note": "高频可分离短语动词，口语中常替代 understand / solve",
+            "note": "高频短语动词，口语中常替代 understand / solve",
         },
     ),
     (
         re.compile(r"\bend(?:s|ed|ing)?\s+up\b", re.I),
         {
             "expression": "end up",
-            "category": "短语动词 (Phrasal Verb)",
+            "category": "动词搭配",
             "register": "conversational",
+            "pattern": "end up + [doing / in + 地点]",
             "meaning_zh": "最终落得；结果变成",
             "meaning_en": "to eventually reach a state or outcome",
             "note": "常接动名词（end up doing）表示意料之外的最终结果",
@@ -207,66 +226,170 @@ EN_COLLOQUIAL_PATTERNS: list[tuple[re.Pattern[str], dict[str, str]]] = [
         re.compile(r"\bturn(?:s|ed|ing)?\s+out\b", re.I),
         {
             "expression": "turn out",
-            "category": "短语动词 (Phrasal Verb)",
+            "category": "动词搭配",
             "register": "neutral",
+            "pattern": "turn out to be + [结果]",
             "meaning_zh": "结果是；原来是",
-            "meaning_en": "to prove to be, to happen in a particular way",
-            "note": "常用于 turn out to be / it turns out that",
+            "meaning_en": "to prove to be",
+            "note": "常用于 turn out to be / turn out well",
         },
     ),
     (
         re.compile(r"\bcom(?:e|es|ing)\s+up\s+with\b|\bcame\s+up\s+with\b", re.I),
         {
             "expression": "come up with",
-            "category": "短语动词 (Phrasal Verb)",
+            "category": "动词搭配",
             "register": "neutral",
+            "pattern": "come up with + [an idea / a plan / a solution]",
             "meaning_zh": "想出（主意/方案）",
             "meaning_en": "to think of an idea or plan",
-            "note": "三词短语动词，创作、访谈、职场高频",
+            "note": "三词短语动词，创作、访谈、职场极高频",
         },
     ),
     (
         re.compile(r"\bmak(?:e|es|ing)\s+sense\b|\bmade\s+sense\b", re.I),
         {
             "expression": "make sense",
-            "category": "高频固定搭配",
+            "category": "动词搭配",
             "register": "neutral",
+            "pattern": "That makes sense / doesn't make sense",
             "meaning_zh": "有道理；讲得通",
             "meaning_en": "to be logical or understandable",
-            "note": "日常对话高频表达，否定为 doesn't make sense",
-        },
-    ),
-    (
-        re.compile(r"\bin terms of\b", re.I),
-        {
-            "expression": "in terms of",
-            "category": "介词短语",
-            "register": "neutral",
-            "meaning_zh": "就……而言；在……方面",
-            "meaning_en": "with regard to, regarding",
-            "note": "深度访谈与播客切换讨论维度的高频过渡短语",
+            "note": "日常回应理解对方观点最自然的词块",
         },
     ),
     (
         re.compile(r"\b(?:grow|grew|growing|grown)\s+up\b", re.I),
         {
             "expression": "grow up",
-            "category": "短语动词 (Phrasal Verb)",
+            "category": "动词搭配",
             "register": "neutral",
+            "pattern": "grow up + [in ... / doing ...]",
             "meaning_zh": "长大；成长",
             "meaning_en": "to mature into adulthood",
-            "note": "人物访谈高频短语动词",
+            "note": "人物访谈聊成长背景高频短语动词",
         },
     ),
     (
         re.compile(r"\bgo(?:es|ing)?\s+through\b|\bwent\s+through\b", re.I),
         {
             "expression": "go through",
-            "category": "短语动词 (Phrasal Verb)",
+            "category": "动词搭配",
             "register": "neutral",
-            "meaning_zh": "经历（困难/阶段）；仔细翻阅",
+            "pattern": "go through + [a tough time / changes]",
+            "meaning_zh": "经历（困难/阶段）；仔细梳理",
             "meaning_en": "to experience or examine",
-            "note": "访谈中常表示“经历一段时期”",
+            "note": "访谈中常表示“熬过/经历一段时期”",
+        },
+    ),
+    (
+        re.compile(r"\bpoint(?:s|ed|ing)?\s+out\b", re.I),
+        {
+            "expression": "point out",
+            "category": "动词搭配",
+            "register": "neutral",
+            "pattern": "point out + [that ...]",
+            "meaning_zh": "指出；点明",
+            "meaning_en": "",
+            "note": "访谈与新闻引述观点的高频动词词块",
+        },
+    ),
+    (
+        re.compile(r"\bdeal(?:s|ing|t)?\s+with\b", re.I),
+        {
+            "expression": "deal with",
+            "category": "动词搭配",
+            "register": "neutral",
+            "pattern": "deal with + [issues / pressure]",
+            "meaning_zh": "应对；处理",
+            "meaning_en": "",
+            "note": "比 handle/solve 更通用的口语高频搭配",
+        },
+    ),
+    (
+        re.compile(r"\btak(?:e|es|ing)\s+for\s+granted\b|\btook\s+.{1,25}\s+for\s+granted\b", re.I),
+        {
+            "expression": "take ... for granted",
+            "category": "动词搭配",
+            "register": "conversational",
+            "pattern": "take [sth/sb] for granted",
+            "meaning_zh": "把……视为理所当然",
+            "meaning_en": "",
+            "note": "中文极难逐字翻、必须整块吸收的黄金词块",
+        },
+    ),
+    # --- 观点与逻辑 ---
+    (
+        re.compile(r"\bat\s+the\s+end\s+of\s+the\s+day\b", re.I),
+        {
+            "expression": "at the end of the day",
+            "category": "观点与逻辑",
+            "register": "conversational",
+            "pattern": "At the end of the day, + [核心结论]",
+            "meaning_zh": "归根结底；说到底",
+            "meaning_en": "ultimately, when everything is considered",
+            "note": "英美播客高频总结性习语，不指字面“一天结束时”",
+        },
+    ),
+    (
+        re.compile(r"\bin\s+terms\s+of\b", re.I),
+        {
+            "expression": "in terms of",
+            "category": "观点与逻辑",
+            "register": "neutral",
+            "pattern": "in terms of + [维度/指标]",
+            "meaning_zh": "就……而言；在……方面",
+            "meaning_en": "with regard to, regarding",
+            "note": "深度访谈切换讨论维度的高频过渡词块",
+        },
+    ),
+    (
+        re.compile(r"\bon\s+the\s+other\s+hand\b", re.I),
+        {
+            "expression": "on the other hand",
+            "category": "观点与逻辑",
+            "register": "neutral",
+            "pattern": "On the other hand, + [另一面观点]",
+            "meaning_zh": "另一方面",
+            "meaning_en": "",
+            "note": "对比观点时的清晰转折词块",
+        },
+    ),
+    (
+        re.compile(r"\bto\s+be\s+honest\b", re.I),
+        {
+            "expression": "to be honest",
+            "category": "观点与逻辑",
+            "register": "conversational",
+            "pattern": "To be honest, + [坦诚看法]",
+            "meaning_zh": "说实话；坦白讲",
+            "meaning_en": "",
+            "note": "拉近距离、缓和直率评价的常用开场",
+        },
+    ),
+    # --- 口语语气 ---
+    (
+        re.compile(r"\b(?:kind of|kinda|sort of|sorta)\b", re.I),
+        {
+            "expression": "kind of / sort of",
+            "category": "口语语气",
+            "register": "conversational",
+            "pattern": "kind of + [形容词/动词]",
+            "meaning_zh": "有点儿；算是；差不多",
+            "meaning_en": "somewhat, in a way",
+            "note": "播客与访谈极高频语气软化词，连读常念成 kinda / sorta",
+        },
+    ),
+    (
+        re.compile(r"\byou\s+know\b", re.I),
+        {
+            "expression": "you know",
+            "category": "口语语气",
+            "register": "conversational",
+            "pattern": "..., you know, ...",
+            "meaning_zh": "你知道的；就是说（口语填充）",
+            "meaning_en": "discourse filler seeking shared understanding",
+            "note": "母语者访谈自然停顿与寻求共鸣的话语标记",
         },
     ),
 ]
@@ -464,6 +587,8 @@ def detect_en_expressions(sentence_text: str) -> list[dict[str, str]]:
     for pat, meta in EN_COLLOQUIAL_PATTERNS:
         m = pat.search(sentence_text or "")
         if not m or meta["expression"] in seen:
+            continue
+        if meta["expression"] == "turn out" and "it turns out (that)" in seen:
             continue
         seen.add(meta["expression"])
         found.append({**meta, "matched_text": m.group(0)})
