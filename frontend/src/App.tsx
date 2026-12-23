@@ -64,6 +64,9 @@ export function App({ user }: { user: Account }) {
   const [pauseOnLookup, setPauseOnLookup] = useState<boolean>(
     () => preferences.getItem('slushay_pause_lookup') !== '0',
   );
+  const [readingFont, setReadingFont] = useState<'serif' | 'sans'>(
+    () => (preferences.getItem('slushay_reading_font') === 'sans' ? 'sans' : 'serif'),
+  );
   const [splashEnabled, setSplashEnabled] = useState<boolean>(isSplashEnabled);
   const [splashSound, setSplashSound] = useState<boolean>(isSplashSoundEnabled);
   const [activeSplash, setActiveSplash] = useState<{ key: number; theme: LiteraryTheme } | null>(null);
@@ -96,6 +99,11 @@ export function App({ user }: { user: Account }) {
   useEffect(() => {
     preferences.setItem('slushay_pause_lookup', pauseOnLookup ? '1' : '0');
   }, [pauseOnLookup]);
+
+  useEffect(() => {
+    document.documentElement.dataset.readingFont = readingFont;
+    preferences.setItem('slushay_reading_font', readingFont);
+  }, [readingFont]);
 
   useEffect(() => {
     preferences.setItem(SPLASH_ENABLED_KEY, splashEnabled ? '1' : '0');
@@ -295,6 +303,8 @@ export function App({ user }: { user: Account }) {
           activeLanguage={activeLanguage}
           pauseOnLookup={pauseOnLookup}
           onChangePauseOnLookup={setPauseOnLookup}
+          readingFont={readingFont}
+          onChangeReadingFont={setReadingFont}
           splashEnabled={splashEnabled}
           onChangeSplashEnabled={setSplashEnabled}
           splashSound={splashSound}

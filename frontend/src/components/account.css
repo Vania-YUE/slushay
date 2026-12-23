@@ -1,7 +1,7 @@
 .access {
-  --line:1px solid var(--border-subtle);
+  --line:1px solid var(--border-hairline);
   min-height:100dvh; display:grid; place-items:center; padding:28px 18px;
-  background:radial-gradient(ellipse at 50% 20%,#1b322c,transparent 70%),var(--bg-page);
+  background:radial-gradient(ellipse at 50% 18%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 68%),var(--bg-page);
   color:var(--accent);
 }
 .access-box {

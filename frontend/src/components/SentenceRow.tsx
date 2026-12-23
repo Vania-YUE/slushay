@@ -214,10 +214,10 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
           <button
             type="button"
             onClick={() => onPlaySentence(s)}
-            className="px-2 py-0.5 rounded text-xs font-mono flex items-center gap-1 cursor-pointer hover:opacity-85"
+            className="study-ts-btn px-2 py-0.5 rounded text-xs font-mono flex items-center gap-1 cursor-pointer"
             style={{
-              backgroundColor: isActive ? 'var(--accent)' : 'var(--bg-subtle)',
-              color: isActive ? 'var(--study-on-accent)' : 'var(--text-secondary)',
+              backgroundColor: isActive ? 'var(--accent)' : 'transparent',
+              color: isActive ? 'var(--study-on-accent)' : 'var(--text-muted)',
             }}
             aria-label={`从句首播放 ${formatMsPrecise(s.start_ms)}`} data-tip="从句首播放"
           >

@@ -7,8 +7,8 @@
 }
 .study-word {
   display: grid;
-  gap: var(--space-2);
-  padding: 0 var(--space-3) var(--space-3);
+  gap: 11px;
+  padding: 2px 16px 16px;
   background:var(--bg-panel);
   border-radius:var(--radius);
   border:var(--line);
@@ -58,7 +58,7 @@
  .study-word .study-word-actions button{min-height:36px}
 }
 .study-word-title { align-items: baseline; gap: 10px; min-width: 0; }
-.study-word-title strong { font: 600 23px/1.32 var(--font-reading); letter-spacing:-.015em; }
+.study-word-title strong { font: 600 24px/1.38 var(--font-editorial); font-optical-sizing: auto; letter-spacing:-.01em; }
 .study-word-title b, .study-word small { color: var(--accent); font-weight: 500; }
 .study-word-actions button, .study-word-actions a {
   cursor: pointer;
@@ -66,7 +66,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-hairline);
   padding: 4px 9px;
   min-height: 32px;
   border-radius: 7px;
@@ -80,14 +80,15 @@
 .study-word-actions a:hover {
   color: var(--accent);
   background-color: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 .study-gloss {
-  background: var(--bg-subtle);
-  border-radius: 9px;
-  padding: 10px 14px;
+  background: color-mix(in srgb, var(--bg-subtle) 58%, transparent);
+  border-left: 2px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  padding: 11px 14px;
   display: grid;
-  gap: 3px;
+  gap: 4px;
 }
 .study-zh { font-size: 15px; font-weight: 500; }
 .study-word small { font-size: 11px; }
@@ -230,7 +231,7 @@
 /* ===== Word card v2 ===== */
 .study-word{container-type:inline-size;gap:10px}
 .study-word-head{position:sticky;top:0;z-index:1;align-items:stretch;flex-wrap:nowrap}
-.study-word-title strong{font-size:clamp(20px,6cqi,26px);line-height:1.45;padding-top:.08em}
+.study-word-title strong{font-size:clamp(22px,6.2cqi,27px);line-height:1.45;padding-top:.08em}
 .study-word-head .study-word-actions button{min-width:32px;padding-inline:7px}
 .study-word-actions .save-word{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
 .study-word-actions .save-word[data-saved=true]{background:var(--accent-soft);color:var(--accent);opacity:1}
@@ -243,7 +244,7 @@
 .study-paradigm-table th:first-child,.study-paradigm-table td:first-child{width:4.2em}
 .study-paradigm-table td.ru-text,.study-paradigm-cell strong{line-height:1.5}
 @container (max-width:340px){.study-paradigm-grid{grid-template-columns:minmax(0,1fr)}}
-.study-word > blockquote{font-size:13px;color:var(--text-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;padding-top:.15em}
+.study-word > blockquote{font-family:var(--font-reading);font-size:13.5px;line-height:1.65;color:var(--text-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;padding-top:.15em}
 @media (max-width:850px){.study-word > blockquote{display:none}}
 .study-hover{max-width:min(288px,calc(100vw - 16px));line-height:1.5}
 .study-hover .ru-text{font-size:15px;line-height:1.5;display:inline-block;padding-top:.1em}

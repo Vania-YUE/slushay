@@ -19,6 +19,8 @@ interface SettingsModalProps {
   activeLanguage: LearningLanguage;
   pauseOnLookup: boolean;
   onChangePauseOnLookup: (v: boolean) => void;
+  readingFont: 'serif' | 'sans';
+  onChangeReadingFont: (v: 'serif' | 'sans') => void;
   splashEnabled: boolean;
   onChangeSplashEnabled: (v: boolean) => void;
   splashSound: boolean;
@@ -32,6 +34,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   activeLanguage,
   pauseOnLookup,
   onChangePauseOnLookup,
+  readingFont,
+  onChangeReadingFont,
   splashEnabled,
   onChangeSplashEnabled,
   splashSound,
@@ -650,7 +654,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'prefs' && (
             <div className="space-y-4 text-sm">
-              <label className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
+                <span>精读正文字体</span>
+                <div role="group" aria-label="精读正文字体" className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+                  <button
+                    type="button"
+                    aria-pressed={readingFont === 'serif'}
+                    onClick={() => onChangeReadingFont('serif')}
+                    className="px-2.5 py-1 text-xs rounded-md cursor-pointer"
+                    style={{
+                      fontFamily: 'var(--font-editorial)',
+                      backgroundColor: readingFont === 'serif' ? 'var(--bg-panel)' : 'transparent',
+                      color: readingFont === 'serif' ? 'var(--accent)' : 'var(--text-secondary)',
+                      fontWeight: readingFont === 'serif' ? 600 : 400,
+                      boxShadow: readingFont === 'serif' ? 'var(--lift)' : 'none',
+                    }}
+                  >
+                    书房衬线
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={readingFont === 'sans'}
+                    onClick={() => onChangeReadingFont('sans')}
+                    className="px-2.5 py-1 text-xs rounded-md cursor-pointer"
+                    style={{
+                      backgroundColor: readingFont === 'sans' ? 'var(--bg-panel)' : 'transparent',
+                      color: readingFont === 'sans' ? 'var(--accent)' : 'var(--text-secondary)',
+                      fontWeight: readingFont === 'sans' ? 600 : 400,
+                      boxShadow: readingFont === 'sans' ? 'var(--lift)' : 'none',
+                    }}
+                  >
+                    简洁无衬线
+                  </button>
+                </div>
+              </div>
+              <label className="flex items-center justify-between pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
                 划选短语时暂停，关闭词卡后继续
                 <input
                   type="checkbox"
