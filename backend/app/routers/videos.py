@@ -23,8 +23,27 @@ from app.db import ROOT_DIR, get_conn, utc_now
 from app.languages.registry import get_adapter
 from app.schemas import BatchAlignWordsRequest, PipelineRunRequest, VideoCreate, VideoUpdate
 from app.routers.captions import ingest_sentences_for_video
+from app.tenancy import fetch_accessible_video, user_id
 
 router = APIRouter(prefix="/api/videos", tags=["videos"])
+
+_PLATFORM_LABELS = {
+    "youtube": "YouTube",
+    "bilibili": "Bilibili",
+    "podcast": "播客",
+    "direct": "直链媒体",
+    "generic": "在线媒体",
+    "local": "本地媒体",
+}
+
+_USER_STATE_FIELDS = {
+    "last_position_ms",
+    "playback_rate",
+    "subtitle_offset_ms",
+    "lead_ms",
+    "lag_ms",
+    "in_shelf",
+}
 
 
 def extract_youtube_id(url: str) -> str:
@@ -65,32 +84,60 @@ def list_videos(language_code: str | None = None, study: bool = False):
 
 @router.post("")
 def create_video(payload: VideoCreate, tasks: BackgroundTasks):
-    yt_id = extract_youtube_id(payload.url)
+    try:
+        from app.services.media_sources.registry import detect_media_source
+    except ImportError:
+        detect_media_source = None
+
+    if detect_media_source is not None:
+        try:
+            source_ref = detect_media_source(payload.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        platform = source_ref.platform or "youtube"
+        source_id = source_ref.source_id
+        yt_id = source_id
+        canonical_url = source_ref.canonical_url
+        thumb = source_ref.thumbnail_url or (
+            f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg" if platform == "youtube" else ""
+        )
+        title_hint = (source_ref.title_hint or "").strip()
+        source_meta_json = json.dumps(source_ref.meta or {}, ensure_ascii=False)
+    else:
+        yt_id = extract_youtube_id(payload.url)
+        platform = "youtube"
+        source_id = yt_id
+        canonical_url = f"https://www.youtube.com/watch?v={yt_id}"
+        thumb = f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg"
+        title_hint = ""
+        source_meta_json = "{}"
+
     now = utc_now()
     is_auto = payload.language_code == "auto"
+    label = _PLATFORM_LABELS.get(platform, "在线媒体")
     if is_auto:
         req_lang = "auto"
-        title = payload.title.strip() or f"YouTube 学习单元 ({yt_id})"
+        title = payload.title.strip() or title_hint or f"{label} 学习单元 ({source_id})"
     else:
         adapter = get_adapter(payload.language_code)
         req_lang = adapter.language_code
-        title = payload.title.strip() or f"YouTube {adapter.display_name}学习单元 ({yt_id})"
-    thumb = f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg"
-    canonical_url = f"https://www.youtube.com/watch?v={yt_id}"
+        title = payload.title.strip() or title_hint or f"{label} {adapter.display_name}学习单元 ({source_id})"
 
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         if is_auto:
             old = conn.execute(
-                """SELECT * FROM videos WHERE youtube_id=?
+                """SELECT * FROM videos
+                WHERE ((source_platform = ? AND source_id = ?) OR youtube_id = ?)
                 AND COALESCE(channel,'') != 'Слушай Built-in Fixture' ORDER BY id LIMIT 1""",
-                (yt_id,),
+                (platform, source_id, yt_id),
             ).fetchone()
         else:
             old = conn.execute(
-                """SELECT * FROM videos WHERE youtube_id=? AND language_code=?
+                """SELECT * FROM videos
+                WHERE ((source_platform = ? AND source_id = ?) OR youtube_id = ?) AND language_code=?
                 AND COALESCE(channel,'') != 'Слушай Built-in Fixture' ORDER BY id LIMIT 1""",
-                (yt_id, req_lang),
+                (platform, source_id, yt_id, req_lang),
             ).fetchone()
         if old:
             has_sent = conn.execute("SELECT 1 FROM sentences WHERE video_id=? LIMIT 1", (old["id"],)).fetchone()
@@ -112,10 +159,27 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
             return dict(old)
         cur = conn.execute(
             """
-            INSERT INTO main.videos (youtube_id, url, title, channel, duration_ms, thumbnail_url, language_code, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO main.videos (
+                youtube_id, url, title, channel, duration_ms, thumbnail_url,
+                language_code, source_platform, source_id, source_meta_json,
+                created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (yt_id, canonical_url, title, payload.channel.strip(), payload.duration_ms, thumb, req_lang, now, now),
+            (
+                yt_id,
+                canonical_url,
+                title,
+                payload.channel.strip(),
+                payload.duration_ms,
+                thumb,
+                req_lang,
+                platform,
+                source_id,
+                source_meta_json,
+                now,
+                now,
+            ),
         )
         row = conn.execute("SELECT * FROM videos WHERE id = ?", (cur.lastrowid,)).fetchone()
         enqueue(conn, tasks, row)
@@ -125,7 +189,11 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
 @router.get("/{video_id}/captions/status")
 def caption_status(video_id: int, study: bool = False):
     with get_conn() as conn:
-        recover_stale_job(conn, video_id)
+        accessible, is_owner, _ = fetch_accessible_video(conn, video_id)
+        if not accessible:
+            raise HTTPException(404, "课程不存在")
+        if is_owner:
+            recover_stale_job(conn, video_id)
         row = conn.execute(
             """
             SELECT language_code, caption_state AS state,
@@ -140,11 +208,11 @@ def caption_status(video_id: int, study: bool = False):
                    caption_heartbeat_at AS heartbeat_at,
                    caption_attempt_count AS attempt_count,
                    caption_diagnostics_json,
-                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = videos.id) AS sentence_count,
-                   (SELECT COUNT(*) FROM sentences s WHERE s.video_id = videos.id
+                   (SELECT COUNT(*) FROM main.sentences s WHERE s.video_id = v.id) AS sentence_count,
+                   (SELECT COUNT(*) FROM main.sentences s WHERE s.video_id = v.id
                     AND COALESCE(s.text_zh,'') != ''
-                    AND (videos.language_code = 'en' OR COALESCE(s.text_en,'') != '')) AS translated_count
-            FROM videos WHERE id = ?
+                    AND (v.language_code = 'en' OR COALESCE(s.text_en,'') != '')) AS translated_count
+            FROM main.videos v WHERE v.id = ?
             """,
             (video_id,),
         ).fetchone()
@@ -156,7 +224,7 @@ def caption_status(video_id: int, study: bool = False):
         except Exception:
             d["diagnostics"] = {}
         language = d.get("language_code") or "ru"
-        if study and d["sentence_count"]:
+        if study and d["sentence_count"] and is_owner:
             visible = reading_counts(conn, video_id, d, language)
             if d["pipeline_stage"] == "TRANSLATING":
                 d["translations"] = [{k: s[k] for k in ("id", "text_zh", "text_en")}
@@ -164,7 +232,7 @@ def caption_status(video_id: int, study: bool = False):
         elif d["pipeline_stage"] == "TRANSLATING":
             # Lightweight rows only. Avoid repeatedly serializing all tokens, notes and timings.
             d["translations"] = [dict(r) for r in conn.execute(
-                """SELECT id, text_zh, text_en FROM sentences WHERE video_id = ?
+                """SELECT id, text_zh, text_en FROM main.sentences WHERE video_id = ?
                    AND (COALESCE(text_zh, '') != '' OR COALESCE(text_en, '') != '')""",
                 (video_id,),
             )]
@@ -369,20 +437,25 @@ def seed_sample_video(language_code: str = "ru"):
 
 @router.get("/{video_id}")
 def get_video(video_id: int, study: bool = False):
+    uid = user_id()
     with get_conn() as conn:
-        video = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+        video, is_owner, is_catalog = fetch_accessible_video(conn, video_id)
         if not video:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
         sentences = conn.execute(
-            "SELECT * FROM sentences WHERE video_id = ? ORDER BY seq_index ASC, id ASC",
+            "SELECT * FROM main.sentences WHERE video_id = ? ORDER BY seq_index ASC, id ASC",
             (video_id,),
         ).fetchall()
         token_rows = conn.execute(
             """
             SELECT t.id, t.sentence_id, t.token_index, t.surface, t.normalized,
-                   t.start_char, t.end_char, t.is_punctuation, t.lemma_id,
+                   t.start_char, t.end_char, t.is_punctuation,
+                   CASE WHEN ? THEN t.lemma_id ELSE ul.id END AS lemma_id,
                    t.start_ms, t.end_ms, t.timing_source, t.confidence,
-                   l.lemma, l.mastery_status, l.gloss_zh, l.gloss_en,
+                   cl.lemma,
+                   COALESCE(ul.mastery_status, CASE WHEN ? THEN cl.mastery_status ELSE 'New' END) AS mastery_status,
+                   COALESCE(NULLIF(ul.gloss_zh, ''), cl.gloss_zh, '') AS gloss_zh,
+                   COALESCE(NULLIF(ul.gloss_en, ''), cl.gloss_en, '') AS gloss_en,
                    COALESCE(NULLIF(t.stressed_surface, ''), wf.stressed_form, '') AS stressed_form,
                    COALESCE(NULLIF(t.stress_confidence, ''), wf.stress_confidence, 'unknown') AS stress_confidence,
                    COALESCE(NULLIF(t.stress_source, ''), wf.stress_source, '') AS stress_source,
@@ -391,26 +464,41 @@ def get_video(video_id: int, study: bool = False):
                    COALESCE(NULLIF(t.stress_alternatives_json, '[]'), wf.stress_alternatives_json, '[]') AS stress_alternatives_json,
                    COALESCE(NULLIF(t.stress_conflict, ''), wf.stress_conflict, '') AS stress_conflict,
                    wf.is_ambiguous
-            FROM token_occurrences t
-            LEFT JOIN lemmas l ON l.id = t.lemma_id
-            LEFT JOIN word_forms wf ON wf.id = t.word_form_id
+            FROM main.token_occurrences t
+            LEFT JOIN main.lemmas cl ON cl.id = t.lemma_id
+            LEFT JOIN main.lemmas ul
+                   ON ul.user_id = ?
+                  AND ul.language_code = cl.language_code
+                  AND ul.lemma = cl.lemma
+                  AND ul.pos = cl.pos
+            LEFT JOIN main.word_forms wf ON wf.id = t.word_form_id
             WHERE t.video_id = ?
             ORDER BY t.sentence_id ASC, t.token_index ASC
             """,
-            (video_id,),
+            (1 if is_owner else 0, 1 if is_owner else 0, uid, video_id),
         ).fetchall()
 
         raw_filter = "track_lang != 'zh'" if (video["language_code"] or "ru") == "en" else "track_lang NOT IN ('zh', 'en')"
         raw_cue_rows = conn.execute(
             f"""
             SELECT id, start_ms, end_ms, raw_text
-            FROM raw_cues
+            FROM main.raw_cues
             WHERE video_id = ? AND {raw_filter}
             ORDER BY cue_index ASC, id ASC
             """,
             (video_id,),
         ).fetchall()
 
+        uls = conn.execute(
+            "SELECT * FROM main.user_lesson_state WHERE user_id = ? AND video_id = ?",
+            (uid, video_id),
+        ).fetchone()
+        mark_rows = conn.execute(
+            "SELECT sentence_id, bookmarked, note FROM main.user_sentence_marks WHERE user_id = ? AND video_id = ?",
+            (uid, video_id),
+        ).fetchall()
+
+    marks_by_sid = {r["sentence_id"]: r for r in mark_rows}
     raw_cues_by_id = {r["id"]: dict(r) for r in raw_cue_rows}
     tokens_by_sentence: dict[int, list[dict]] = {}
     for tr in token_rows:
@@ -423,10 +511,15 @@ def get_video(video_id: int, study: bool = False):
             d["is_ambiguous"] = 1
         tokens_by_sentence.setdefault(d["sentence_id"], []).append(d)
 
+    read_only_content = bool((not is_owner) and is_catalog)
     sentence_list = []
     for s in sentences:
         sd = dict(s)
         sd["raw_cue_ids"] = json.loads(sd.pop("raw_cue_ids_json", "[]") or "[]")
+        if read_only_content:
+            mark = marks_by_sid.get(sd["id"])
+            sd["bookmarked"] = int(mark["bookmarked"]) if mark else 0
+            sd["note"] = mark["note"] if mark else ""
         toks = tokens_by_sentence.get(sd["id"], [])
         sub_cues = [raw_cues_by_id[cid] for cid in sd["raw_cue_ids"] if cid in raw_cues_by_id]
         sd["tokens"] = fill_estimated_token_timings(sd["start_ms"], sd["end_ms"], toks, sub_cues=sub_cues)
@@ -435,6 +528,14 @@ def get_video(video_id: int, study: bool = False):
     rebalance_sentence_dicts(sentence_list)
 
     vid_dict = dict(video)
+    if read_only_content:
+        vid_dict["last_position_ms"] = int(uls["last_position_ms"]) if uls else 0
+        vid_dict["playback_rate"] = float(uls["playback_rate"]) if uls else 1.0
+        vid_dict["subtitle_offset_ms"] = int(uls["subtitle_offset_ms"]) if uls else 0
+        vid_dict["lead_ms"] = int(uls["lead_ms"]) if uls else 0
+        vid_dict["lag_ms"] = int(uls["lag_ms"]) if uls else 0
+    vid_dict["in_shelf"] = bool(uls["in_shelf"]) if uls else False
+    vid_dict["read_only_content"] = read_only_content
     try:
         vid_dict["caption_diagnostics"] = json.loads(vid_dict.pop("caption_diagnostics_json", "{}") or "{}")
     except Exception:
@@ -449,31 +550,124 @@ def update_video(video_id: int, payload: VideoUpdate):
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
         return get_video(video_id)["video"]
-    updates["updated_at"] = utc_now()
+    uid = user_id()
+    now = utc_now()
     with get_conn() as conn:
-        if "language_code" in updates and "title" not in updates:
-            prev = conn.execute(
-                "SELECT title, youtube_id, (SELECT COUNT(*) FROM sentences WHERE video_id = videos.id) AS sc FROM videos WHERE id = ?",
-                (video_id,),
-            ).fetchone()
-            if prev and prev["sc"] == 0 and f"({prev['youtube_id']})" in (prev["title"] or ""):
-                adapter = get_adapter(updates["language_code"])
-                updates["title"] = f"YouTube {adapter.display_name}学习单元 ({prev['youtube_id']})"
-        cols = ", ".join(f"{k} = ?" for k in updates)
-        vals = list(updates.values()) + [video_id]
-        cur = conn.execute(f"UPDATE main.videos SET {cols} WHERE user_id=current_user_id() AND id = ?", vals)
-        if cur.rowcount == 0:
+        existing_video, is_owner, is_catalog = fetch_accessible_video(conn, video_id)
+        if not existing_video:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
+
+        if (not is_owner) and is_catalog:
+            forbidden = set(updates.keys()) - _USER_STATE_FIELDS
+            if forbidden:
+                raise HTTPException(status_code=403, detail="精选课程内容仅管理员可编辑")
+            existing_state = conn.execute(
+                "SELECT * FROM main.user_lesson_state WHERE user_id = ? AND video_id = ?",
+                (uid, video_id),
+            ).fetchone()
+            state = {
+                "last_position_ms": int(existing_state["last_position_ms"]) if existing_state else 0,
+                "playback_rate": float(existing_state["playback_rate"]) if existing_state else 1.0,
+                "subtitle_offset_ms": int(existing_state["subtitle_offset_ms"]) if existing_state else 0,
+                "lead_ms": int(existing_state["lead_ms"]) if existing_state else 0,
+                "lag_ms": int(existing_state["lag_ms"]) if existing_state else 0,
+                "in_shelf": int(existing_state["in_shelf"]) if existing_state else 0,
+            }
+            for k, v in updates.items():
+                if k == "in_shelf":
+                    state[k] = 1 if v else 0
+                elif v is not None:
+                    state[k] = v
+            conn.execute(
+                """
+                INSERT INTO main.user_lesson_state (
+                    user_id, video_id, last_position_ms, playback_rate, subtitle_offset_ms,
+                    lead_ms, lag_ms, in_shelf, last_opened_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, video_id) DO UPDATE SET
+                    last_position_ms = excluded.last_position_ms,
+                    playback_rate = excluded.playback_rate,
+                    subtitle_offset_ms = excluded.subtitle_offset_ms,
+                    lead_ms = excluded.lead_ms,
+                    lag_ms = excluded.lag_ms,
+                    in_shelf = excluded.in_shelf,
+                    last_opened_at = excluded.last_opened_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    uid,
+                    video_id,
+                    state["last_position_ms"],
+                    state["playback_rate"],
+                    state["subtitle_offset_ms"],
+                    state["lead_ms"],
+                    state["lag_ms"],
+                    state["in_shelf"],
+                    now,
+                    now,
+                ),
+            )
+            result = dict(existing_video)
+            result.update(
+                {
+                    "last_position_ms": state["last_position_ms"],
+                    "playback_rate": state["playback_rate"],
+                    "subtitle_offset_ms": state["subtitle_offset_ms"],
+                    "lead_ms": state["lead_ms"],
+                    "lag_ms": state["lag_ms"],
+                    "in_shelf": bool(state["in_shelf"]),
+                    "read_only_content": True,
+                }
+            )
+            return result
+
+        in_shelf_val = updates.pop("in_shelf", None)
+        if in_shelf_val is not None:
+            conn.execute(
+                """
+                INSERT INTO main.user_lesson_state (user_id, video_id, in_shelf, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, video_id) DO UPDATE SET
+                    in_shelf = excluded.in_shelf,
+                    updated_at = excluded.updated_at
+                """,
+                (uid, video_id, 1 if in_shelf_val else 0, now),
+            )
+
+        if updates:
+            updates["updated_at"] = now
+            if "language_code" in updates and "title" not in updates:
+                prev = conn.execute(
+                    "SELECT title, youtube_id, (SELECT COUNT(*) FROM sentences WHERE video_id = videos.id) AS sc FROM videos WHERE id = ?",
+                    (video_id,),
+                ).fetchone()
+                if prev and prev["sc"] == 0 and f"({prev['youtube_id']})" in (prev["title"] or ""):
+                    adapter = get_adapter(updates["language_code"])
+                    updates["title"] = f"YouTube {adapter.display_name}学习单元 ({prev['youtube_id']})"
+            cols = ", ".join(f"{k} = ?" for k in updates)
+            vals = list(updates.values()) + [video_id]
+            cur = conn.execute(f"UPDATE main.videos SET {cols} WHERE user_id=current_user_id() AND id = ?", vals)
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="视频学习单元不存在")
         row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
-    return dict(row)
+        uls = conn.execute(
+            "SELECT in_shelf FROM main.user_lesson_state WHERE user_id = ? AND video_id = ?",
+            (uid, video_id),
+        ).fetchone()
+    res = dict(row)
+    res["in_shelf"] = bool(uls["in_shelf"]) if uls else False
+    res["read_only_content"] = False
+    return res
 
 
 @router.delete("/{video_id}")
 def delete_video(video_id: int):
     with get_conn() as conn:
-        row = conn.execute("SELECT id, caption_job FROM videos WHERE id = ?", (video_id,)).fetchone()
+        row, is_owner, is_catalog = fetch_accessible_video(conn, video_id)
         if not row:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
+        if (not is_owner) and is_catalog:
+            raise HTTPException(status_code=403, detail="精选课程不可删除")
         if row["caption_job"]:
             cancel_job(conn, video_id, row["caption_job"])
         cur = conn.execute("DELETE FROM main.videos WHERE user_id=current_user_id() AND id = ?", (video_id,))

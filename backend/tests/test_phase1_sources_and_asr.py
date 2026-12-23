@@ -1,0 +1,229 @@
+import socket
+import wave
+from unittest.mock import Mock
+
+import pytest
+import requests
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from app.db import init_db
+from app.main import app
+from app.services import asr, billing, cloud_asr, translation
+from app.services.captions import ParsedCue, TimedWord
+from app.services.media_sources import registry
+from app.services.media_sources.base import MediaMetadata, media_session
+from app.services.media_sources.bilibili_provider import BilibiliProvider
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("SLUSHAY_DB_PATH", str(tmp_path / "sources.db"))
+    monkeypatch.setenv("SLUSHAY_AUTH_MODE", "local")
+    for key in ("ASR_PROVIDER", "ASR_API_KEY", "ASR_BASE_URL", "ASR_MODEL", "GROQ_API_KEY",
+                "OPENAI_API_KEY", "DISABLE_ASR", "BILIBILI_SESSDATA"):
+        monkeypatch.delenv("SLUSHAY_" + key, raising=False)
+
+
+@pytest.mark.parametrize("raw,platform,ident", [
+    ("https://youtu.be/M7lc1UVf-VE?t=4", "youtube", "M7lc1UVf-VE"),
+    ("M7lc1UVf-VE", "youtube", "M7lc1UVf-VE"),
+    ("BV1xx411c7mD", "bilibili", "BV1xx411c7mD"),
+    ("https://www.bilibili.com/video/BV1xx411c7mD/?p=2", "bilibili", "BV1xx411c7mD:p2"),
+    ("av1234", "bilibili", "av1234"),
+    ("https://podcasts.apple.com/us/podcast/name/id123", "podcast", None),
+    ("https://feeds.example.net/show.xml", "podcast", None),
+    ("https://vimeo.com/1234", "generic", None),
+] + [(f"https://cdn.example/clip.{ext}?token=x", "direct", None)
+     for ext in ("mp3", "m4a", "mp4", "webm", "ogg", "wav")])
+def test_detection(raw, platform, ident):
+    ref = registry.detect_media_source(raw)
+    assert ref.platform == platform
+    assert registry.detect_media_source(ref.canonical_url).source_id == ref.source_id
+    if ident:
+        assert ref.source_id == ident
+    else:
+        assert len(ref.source_id) == 16 and int(ref.source_id, 16)
+
+
+def test_b23_share_text_and_redirect_boundaries(monkeypatch):
+    redirect = requests.Response()
+    redirect.status_code = 302
+    redirect.headers["Location"] = "https://www.bilibili.com/video/BV1xx411c7mD?p=2"
+    redirect.raw = Mock()
+    get = Mock(return_value=redirect)
+    monkeypatch.setattr(requests.Session, "get", get)
+    raw = "【访谈】 https://b23.tv/abc 复制分享"
+    ref = registry.detect_media_source(raw)
+    assert ref.source_id == "BV1xx411c7mD:p2" and ref.title_hint == "访谈"
+    assert get.call_args.kwargs["allow_redirects"] is False
+    redirect.headers["Location"] = "https://bilibili.com.evil.example/video/av123"
+    with pytest.raises(ValueError):
+        registry.detect_media_source(raw)
+    assert get.call_count == 2
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1", "http://169.254.169.254/meta", "https://10.0.0.1/x.mp3",
+                                 "http://[::1]", "http://192.168.1.1", "http://240.0.0.1", "file:///c:/temp",
+                                 "http://user@localhost/", "ftp://example.com"])
+def test_ssrf(url, monkeypatch):
+    monkeypatch.setenv("SLUSHAY_AUTH_MODE", "multi")
+    with pytest.raises(ValueError):
+        registry.detect_media_source(url)
+
+
+def test_dns_change_rechecked_at_connection(monkeypatch):
+    monkeypatch.setenv("SLUSHAY_AUTH_MODE", "multi")
+    answers = iter(["8.8.8.8", "127.0.0.1"])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", (next(answers), 443))])
+    url = registry.validate_public_url("https://example.net/audio.mp3")
+    with media_session() as session, pytest.raises(ValueError):
+        session.get(url)
+
+
+def test_cc_selects_page_and_language(monkeypatch):
+    def api(url, params, proxy):
+        if url.endswith("/view"):
+            return {"data": {"aid": 123, "pages": [{"cid": 45}, {"cid": 46}]}}
+        if url.endswith("/v2"):
+            assert params == {"aid": 123, "cid": 46}
+            return {"data": {"subtitle": {"subtitles": [
+                {"lan": "zh"}, {"lan": "ru", "subtitle_url": "//i.hdslb.com/ru.json"}]}}}
+        assert url == "https://i.hdslb.com/ru.json"
+        return {"body": [{"from": 0.125, "to": 2.75, "content": "Привет!"}]}
+
+    provider = BilibiliProvider()
+    monkeypatch.setattr(provider, "_json", api)
+    ref = registry.detect_media_source("av123?p=2")
+    assert provider.fetch_captions(ref, "ru") == ([ParsedCue(0, 125, 2750, "Привет!")], [], "ru")
+    assert provider.fetch_captions(ref, "es") is None
+
+
+@pytest.mark.parametrize("raw,native", [("BV1xx411c7mD", True), ("av456?p=2", False),
+                                         ("https://cdn.example/news.mp3", False),
+                                         ("https://podcasts.example/program", False),
+                                         ("https://vimeo.com/1234", False)])
+def test_first_import_via_shared_pipeline(raw, native, monkeypatch):
+    cues = [ParsedCue(0, 0, 1000, "Привет мир!")]
+    words = [TimedWord("Привет", 0, 500, "asr"), TimedWord("мир", 500, 1000, "asr")]
+    provider = Mock()
+    provider.fetch_captions.return_value = (cues, [], "ru") if native else None
+    provider.download_audio.return_value = ("clip", MediaMetadata(duration_ms=1000))
+    get = Mock(return_value=provider)
+    monkeypatch.setattr(registry, "get_provider", get)
+    transcribe = Mock(return_value=(cues, words, 1000, 0.9, "groq"))
+    monkeypatch.setattr(asr, "transcribe_audio_auto", transcribe)
+    translated = []
+
+    async def translate(video_id, **kwargs):
+        translated.append(video_id)
+        return {"translated": 0}
+
+    monkeypatch.setattr(translation, "translate_video_sentences", translate)
+    with TestClient(app) as client:
+        response = client.post("/api/videos", json={"url": raw, "language_code": "ru"})
+        vid = response.json()["id"]
+        detail = client.get(f"/api/videos/{vid}").json()
+        get.assert_called_once_with(registry.detect_media_source(raw).platform)
+        assert detail["video"]["caption_state"] == "ready", detail["video"]["caption_diagnostics_json"]
+        assert detail["sentences"][0]["text_ru"] == "Привет мир!"
+        assert translated == [vid]
+        assert detail["video"]["word_timing_source"] == ("estimated" if native else "asr")
+        assert provider.download_audio.call_count == transcribe.call_count == int(not native)
+
+
+def test_auto_fallback_and_disable(monkeypatch, tmp_path):
+    local = Mock(return_value=([], [], 10, 0.1))
+    monkeypatch.setattr(asr, "transcribe_audio_with_whisper", local)
+    path = tmp_path / "test"
+    assert asr.transcribe_audio_auto(path, "es")[-1] == "local"
+    monkeypatch.setenv("SLUSHAY_ASR_API_KEY", "test")
+    cloud = Mock(side_effect=HTTPException(502))
+    monkeypatch.setattr(cloud_asr, "transcribe_path", cloud)
+    assert asr.transcribe_audio_auto(path, "es")[-1] == "local"
+    monkeypatch.setenv("SLUSHAY_DISABLE_ASR", "1")
+    with pytest.raises(HTTPException):
+        asr.transcribe_audio_auto(path, "es")
+    monkeypatch.setenv("SLUSHAY_ASR_PROVIDER", "local")
+    with pytest.raises(asr.TranscriptionUnavailableError):
+        asr.transcribe_audio_auto(path, "es")
+    assert local.call_count == 2
+
+
+@pytest.mark.parametrize("name,model,rate,width,seconds,offsets", [
+    ("groq", "whisper-large-v3-turbo", 8000, 1, 1201, [0, 600000, 1200000]),
+    ("openai", "whisper-1", 48000, 2, 220, [0, 110000]),
+])
+def test_chunk_offsets_and_quota(tmp_path, monkeypatch, name, model, rate, width, seconds, offsets):
+    init_db()
+    path = tmp_path / "sound.wav"
+    with wave.open(str(path), "wb") as writer:
+        writer.setparams((1, width, rate, 0, "NONE", ""))
+        writer.writeframes(bytes(rate * width * seconds))
+    monkeypatch.setenv("SLUSHAY_ASR_API_KEY", "test")
+    monkeypatch.setenv("SLUSHAY_ASR_PROVIDER", name)
+    monkeypatch.setenv("SLUSHAY_DISABLE_ASR", "1")
+    monkeypatch.setenv("SLUSHAY_ASR_DAILY_SECONDS", str(seconds))
+    calls = []
+
+    def request(provider, audio, lang):
+        assert provider["model"] == model and name in provider["base_url"]
+        assert audio.startswith(b"fLaC") and len(audio) < 20_000_000
+        calls.append(lang)
+        return {"segments": [{"text": "Привет!", "start": 0.1, "end": 0.95}],
+                "words": [{"word": "Привет", "start": 0.175, "end": 0.9, "probability": 0.9}]}
+
+    monkeypatch.setattr(cloud_asr, "_request", request)
+    cues, words, duration, confidence, engine = asr.transcribe_audio_auto(path, "ru", duration_ms=1)
+    assert duration == seconds * 1000 and engine == name and confidence == pytest.approx(0.9)
+    assert [c.start_ms for c in cues] == [t + 100 for t in offsets]
+    assert [w.start_ms for w in words] == [t + 175 for t in offsets]
+    assert [w.end_ms for w in words] == [t + 900 for t in offsets]
+    assert billing.quota()["asr"]["used"] == seconds
+    with pytest.raises(HTTPException) as error:
+        asr.transcribe_audio_auto(path, "ru")
+    assert error.value.status_code == 429 and len(calls) == len(offsets)
+
+
+def test_bilibili_cookie_scope(monkeypatch, capsys, caplog):
+    from app.services.media_sources.generic_provider import _Downloader
+
+    monkeypatch.setenv("SLUSHAY_BILIBILI_SESSDATA", "dummy-private-cookie")
+    provider = BilibiliProvider()
+    with _Downloader({"quiet": True, "cachedir": False}) as downloader:
+        provider._configure(downloader)
+        cookie = downloader.cookiejar.get_cookie_header
+        assert cookie("https://api.bilibili.com/") == "SESSDATA=dummy-private-cookie"
+        for url in ("https://b23.tv/", "https://bilibili.com.evil.example/", "https://i.hdslb.com/",
+                    "http://www.bilibili.com/"):
+            assert not cookie(url)
+    observed = []
+
+    def capture(session, url, **kwargs):
+        observed.append(session.cookies.get("SESSDATA"))
+        return Mock(json=lambda: {})
+
+    monkeypatch.setattr(requests.Session, "get", capture)
+    provider._json("https://api.bilibili.com/x/player/wbi/v2", {}, "")
+    provider._json("https://i.hdslb.com/subtitles", {}, "")
+    assert observed == ["dummy-private-cookie", None]
+    assert "dummy-private-cookie" not in caplog.text + "".join(capsys.readouterr())
+
+
+def test_cancel_after_first_upload_keeps_only_actual_usage(tmp_path, monkeypatch):
+    init_db()
+    path = tmp_path / "short.wav"
+    with wave.open(str(path), "wb") as writer:
+        writer.setparams((1, 2, 16000, 0, "NONE", ""))
+        writer.writeframes(bytes(64000))
+    monkeypatch.setenv("SLUSHAY_ASR_API_KEY", "test")
+    monkeypatch.setenv("SLUSHAY_ASR_DAILY_SECONDS", "2")
+    monkeypatch.setattr(cloud_asr, "CHUNK_SAMPLES", 16000)
+    request = Mock(return_value={"segments": [{"text": "Hola", "start": 0, "end": 1}]})
+    monkeypatch.setattr(cloud_asr, "_request", request)
+    with pytest.raises(InterruptedError):
+        asr.transcribe_audio_auto(path, "es", cancel_check=lambda: request.called)
+    assert request.call_count == 1
+    assert billing.quota()["asr"]["used"] == 1
+    with billing.reserve("asr", 1):
+        pass

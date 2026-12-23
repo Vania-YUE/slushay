@@ -191,6 +191,8 @@ def classify_caption_error(exc: Exception) -> tuple[str, str]:
     """Map any exception to the unified error taxonomy + clear Chinese user message (no secrets/URLs)."""
     if isinstance(exc, CaptionFetchError):
         return exc.error_code, exc.user_message
+    if getattr(exc, "status_code", None) == 429 and "额度" in str(getattr(exc, "detail", "")):
+        return "TRANSCRIPTION_UNAVAILABLE", "今日云端转写额度不足，请稍后重试或导入字幕。"
     raw = str(exc or "").strip()
     low = raw.lower()
     if isinstance(exc, (JobCancelled, InterruptedError)):
@@ -2516,6 +2518,10 @@ def load_caption_cache(
         )
     except Exception:
         return None
+    if ext_level.startswith(("bilibili_", "podcast_", "direct_", "generic_")):
+        if words and ext_level.endswith("_asr"):
+            bundle.word_timing_source = "asr"
+        bundle.verification_summary = f"{ext_level.split('_')[0]} · {len(bundle.sentences)} 句"
     bundle.verification_summary = f"本地字幕缓存命中 · {bundle.verification_summary}"
     if tracer:
         tracer.final_source = f"caption_cache ({bundle.language_code})"
@@ -2652,7 +2658,7 @@ def list_low_precision_videos(conn: sqlite3.Connection, video_ids: list[int] | N
         FROM videos v
         WHERE v.caption_state = 'ready'
           AND v.channel != 'Слушай Built-in Fixture'
-          AND LENGTH(v.youtube_id) = 11
+          AND v.source_platform = 'youtube' AND LENGTH(v.youtube_id) = 11
           AND COALESCE(v.caption_job, '') = ''
           AND EXISTS (SELECT 1 FROM sentences s WHERE s.video_id = v.id)
           AND (
@@ -2927,6 +2933,66 @@ def _retrieve_with_recovery(yt, lang, job, tracer, progress):
         return retrieve(yt, lang)
 
 
+def _media_source(video):
+    from app.services.media_sources.base import MediaSourceRef
+    from app.services.media_sources.registry import get_provider
+
+    platform = video["source_platform"]
+    ref = MediaSourceRef(platform, video.get("source_id") or video["youtube_id"], video["url"],
+                         video.get("title", ""), video.get("thumbnail_url", ""),
+                         json.loads(video.get("source_meta_json") or "{}"))
+    return get_provider(platform), ref
+
+
+def _retrieve_media(video, lang, job, tracer, progress):
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from requests import RequestException
+
+    provider, ref = _media_source(video)
+    progress("FETCHING_CAPTION_BODY", 15, "正在查找原生字幕…")
+    try:
+        native = provider.fetch_captions(ref, lang)
+    except (RequestException, ValueError, OSError):
+        native = None
+    duration = video.get("duration_ms") or 0
+    title, channel = "", ""
+    if native and native[0]:
+        cues, words, code = native
+        lang = base(code) if lang == "auto" else lang
+        source = ref.platform + "_cc"
+        timing = "caption"
+        if base(code) != lang:
+            raise InvalidTrack("字幕轨道与课程语言不一致")
+    else:
+        progress("TRANSCRIBING", 25, "未找到可用字幕，正在下载音轨…")
+        with TemporaryDirectory(prefix="slushay_asr_") as tmp:
+            path, meta = provider.download_audio(ref, Path(tmp), job)
+            title, channel = meta.title, meta.channel
+            cues, words, duration, _, engine = asr.transcribe_audio_auto(
+                path, lang, video=video, duration_ms=meta.duration_ms or duration,
+                progress_cb=lambda pct, msg: progress("TRANSCRIBING", 35 + int(pct * .38), msg),
+                cancel_check=lambda: is_cancelled(job),
+            )
+        if lang == "auto":
+            lang = video.get("detected_language")
+        source = f"{ref.platform}_{engine}_asr"
+        timing = "asr"
+    if lang not in SUPPORTED_LANGS:
+        raise InvalidTrack("无法确定课程语言，请指定俄语、西语或英语")
+    sentences = SemanticSentenceSegmenter(lang).segment(cues, words, strict_words=bool(words))
+    aligned = sum(w.timing_source != "estimated" for s in sentences for w in s.words)
+    coverage = min(1.0, aligned / max(1, sum(len(c.text.split()) for c in cues)))
+    bundle = TrackBundle(
+        video_id=video["youtube_id"], course_lang=lang, language_code=lang, is_generated=timing == "asr",
+        extractor_level=source, title=title, channel=channel, duration_ms=duration,
+        raw_cues=cues, sentences=sentences, verification_summary=f"{ref.platform} · {len(sentences)} 句",
+        word_timing_source=timing if aligned else "estimated", word_timing_coverage=coverage, job_id=job,
+    )
+    _verify_bundle_stage1(bundle, tracer)
+    return bundle
+
+
 def process(video: dict[str, Any], job: str, action: str = "full", force: bool = False):
     from app.routers.captions import (
         _upsert_tokens_for_sentence,
@@ -2938,6 +3004,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
     vid = video["id"]
     yt = video["youtube_id"]
     lang = video.get("language_code") or "ru"
+    external = video.get("source_platform") in {"bilibili", "podcast", "direct", "generic"}
     tracer = _JobTracer(job, yt, lang)
     if action == "retranslate":
         # Replacing a translation never changes the source or precision of the cues.
@@ -3027,7 +3094,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                 missing_trans = missing_count(conn, vid, lang)
 
             # Repair missing metadata title if placeholder
-            if action != "retranslate" and (not vrow["title"] or f"({yt})" in vrow["title"]):
+            if not external and action != "retranslate" and (not vrow["title"] or f"({yt})" in vrow["title"]):
                 meta = fetch_youtube_metadata(yt)
                 if meta["title"]:
                     with get_conn() as conn:
@@ -3045,14 +3112,22 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                     mark("ready" if basic_saved else "checking", "字幕已就绪 · 正在后台补全单词级时间戳…", stage="ALIGNING", progress=60)
                     try:
                         status_out: dict[str, Any] = {}
-                        asr_words = _call_word_stream_fetcher(yt, lang, status_out=status_out)
+                        asr_words = [] if external else _call_word_stream_fetcher(yt, lang, status_out=status_out)
                         if not asr_words and action == "align_words":
                             audio_p = None
                             try:
-                                audio_p, _ = asr.download_youtube_audio(yt, f"align_{job}", proxy=get_effective_youtube_proxy())
-                                _, asr_words, _, _ = asr.transcribe_audio_with_whisper(
-                                    audio_p, lang, vrow["duration_ms"], cancel_check=lambda: is_cancelled(job)
-                                )
+                                if external:
+                                    provider, ref = _media_source(video)
+                                    audio_p, _ = provider.download_audio(ref, asr.get_tmp_audio_dir(), f"align_{job}")
+                                    _, asr_words, _, _, _ = asr.transcribe_audio_auto(
+                                        audio_p, lang, video=video, duration_ms=vrow["duration_ms"],
+                                        cancel_check=lambda: is_cancelled(job),
+                                    )
+                                else:
+                                    audio_p, _ = asr.download_youtube_audio(yt, f"align_{job}", proxy=get_effective_youtube_proxy())
+                                    _, asr_words, _, _ = asr.transcribe_audio_with_whisper(
+                                        audio_p, lang, vrow["duration_ms"], cancel_check=lambda: is_cancelled(job)
+                                    )
                                 word_src = "asr"
                             finally:
                                 asr.cleanup_audio_file(audio_p)
@@ -3085,7 +3160,8 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                                 tok_map.setdefault(t["sentence_id"], []).append(dict(t))
                             for r in rows_s:
                                 r["tokens"] = tok_map.get(r["id"], [])
-                        ver = asr.verify_audio_samples(yt, lang, rows_s, vrow["duration_ms"], job)
+                        ver = asr.verify_audio_samples(yt, lang, rows_s, vrow["duration_ms"], job,
+                                                       **({"media": _media_source(video)} if external else {}))
                         with get_conn() as conn:
                             conn.execute(
                                 "UPDATE main.videos SET verification_level = ?, caption_message = ?, updated_at = ? WHERE user_id=current_user_id() AND id = ?",
@@ -3181,7 +3257,10 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             # Full pipeline: retrieve captions -> validate -> atomic save basic captions -> isolated background translation
             mark("fetching", "正在读取视频信息…", stage="FETCHING_METADATA", progress=8)
             try:
-                fetched = _retrieve_with_recovery(yt, lang, job, tracer, update_progress)
+                if external:
+                    fetched = _retrieve_media(video, lang, job, tracer, update_progress)
+                else:
+                    fetched = _retrieve_with_recovery(yt, lang, job, tracer, update_progress)
             except CaptionFetchError as mm_exc:
                 det_lang = base(mm_exc.detected_language)
                 if (
@@ -3302,7 +3381,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                 """,
                 ("partial" if still_missing else "completed", final_msg, tracer.to_json(), utc_now(), vid, job),
             )
-        if bundle.word_timing_source not in ("caption", "asr") or (bundle.word_timing_coverage or 0.0) < 0.85:
+        if not external and (bundle.word_timing_source not in ("caption", "asr") or (bundle.word_timing_coverage or 0.0) < 0.85):
             word_timing_healer.wake(force=False, video_ids=[vid])
     except (JobCancelled, InterruptedError):
         tracer.record("CANCELLED", status="cancelled", error_code="TASK_INTERRUPTED")

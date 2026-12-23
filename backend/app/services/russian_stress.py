@@ -8,9 +8,16 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
-from app.db import utc_now
+from app.db import get_db_path, utc_now
 
 LEXICON = Path(__file__).resolve().parents[3] / "data/ru_stress_lexicon.db"
+
+
+def get_stress_lexicon_path() -> Path:
+    candidate = get_db_path().parent / "ru_stress_lexicon.db"
+    if candidate.exists():
+        return candidate
+    return LEXICON
 SOURCE = "OpenRussian (CC BY-SA 4.0)"
 ACUTE = "\u0301"
 VOWELS = "аеёиоуыэюя"
@@ -226,9 +233,9 @@ def candidates(path, version, word):
 
 
 class RussianStressResolver:
-    def __init__(self, conn=None, lexicon_path=LEXICON):
+    def __init__(self, conn=None, lexicon_path=None):
         self.conn = conn
-        self.path = Path(lexicon_path).resolve()
+        self.path = Path(lexicon_path if lexicon_path is not None else get_stress_lexicon_path()).resolve()
         self.version = str(self.path.stat().st_mtime_ns) if self.path.exists() else ""
 
     def resolve_batch(self, words, sentence="", *, refresh=False):

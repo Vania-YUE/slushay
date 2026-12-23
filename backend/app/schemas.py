@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 
 class VideoCreate(BaseModel):
@@ -23,6 +23,7 @@ class VideoUpdate(BaseModel):
     lag_ms: int | None = None
     embed_status: str | None = None
     language_code: Literal["ru", "en", "es"] | None = None
+    in_shelf: bool | None = None
 
 
 class CaptionImportRequest(BaseModel):
@@ -209,3 +210,52 @@ class YouTubeProxyTestRequest(BaseModel):
 
 class BatchAlignWordsRequest(BaseModel):
     video_ids: list[int] = Field(default_factory=list)
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: SecretStr = Field(min_length=16, max_length=512)
+    device_label: str = Field(default="", max_length=120)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: SecretStr | None = None
+    all_devices: bool = False
+
+
+class CatalogTopicCreate(BaseModel):
+    language_code: Literal["ru", "en", "es"]
+    slug: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,47}$")
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=240)
+    icon: str = Field(default="", max_length=40)
+    accent_color: str = Field(default="", max_length=32)
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class CatalogTopicUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=240)
+    icon: str | None = Field(default=None, max_length=40)
+    accent_color: str | None = Field(default=None, max_length=32)
+    sort_order: int | None = None
+    is_active: bool | None = None
+
+
+class CatalogPublishRequest(BaseModel):
+    topic_slug: str = Field(min_length=1, max_length=48)
+    cefr_level: Literal["", "A1", "A2", "B1", "B2", "C1"] = ""
+    catalog_order: int = 0
+    max_video_height: int = Field(default=720, ge=240, le=1080)
+    audio_bitrate: str = Field(default="96k", max_length=16)
+    video_bitrate: str = Field(default="800k", max_length=16)
+    include_video: bool = True
+    sync: bool = False
+
+
+class CatalogUnpublishRequest(BaseModel):
+    delete_media: bool = False
+
+
+class CatalogShelfToggleRequest(BaseModel):
+    in_shelf: bool = True

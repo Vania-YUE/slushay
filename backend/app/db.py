@@ -108,8 +108,73 @@ CREATE TABLE IF NOT EXISTS videos (
     pipeline_progress INTEGER NOT NULL DEFAULT 0,
     word_timing_coverage REAL NOT NULL DEFAULT 0,
     language_code TEXT NOT NULL DEFAULT 'ru',
-    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    source_platform TEXT NOT NULL DEFAULT 'youtube',
+    source_id TEXT NOT NULL DEFAULT '',
+    source_meta_json TEXT NOT NULL DEFAULT '{}',
+    visibility TEXT NOT NULL DEFAULT 'private',
+    topic_slug TEXT NOT NULL DEFAULT '',
+    cefr_level TEXT NOT NULL DEFAULT '',
+    catalog_order INTEGER NOT NULL DEFAULT 0,
+    published_at TEXT NOT NULL DEFAULT '',
+    media_audio_key TEXT NOT NULL DEFAULT '',
+    media_video_key TEXT NOT NULL DEFAULT '',
+    cover_key TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS catalog_topics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    language_code TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    icon TEXT NOT NULL DEFAULT '',
+    accent_color TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(language_code, slug)
+);
+
+CREATE TABLE IF NOT EXISTS user_lesson_state (
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id) ON DELETE CASCADE,
+    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    last_position_ms INTEGER NOT NULL DEFAULT 0,
+    playback_rate REAL NOT NULL DEFAULT 1.0,
+    subtitle_offset_ms INTEGER NOT NULL DEFAULT 0,
+    lead_ms INTEGER NOT NULL DEFAULT 0,
+    lag_ms INTEGER NOT NULL DEFAULT 0,
+    in_shelf INTEGER NOT NULL DEFAULT 0,
+    last_opened_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, video_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_sentence_marks (
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id) ON DELETE CASCADE,
+    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+    bookmarked INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, sentence_id)
+);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    family_id TEXT NOT NULL,
+    device_label TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    replaced_by_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id, revoked_at);
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family ON refresh_tokens(family_id);
 
 CREATE TABLE IF NOT EXISTS raw_cues (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -278,8 +343,73 @@ CREATE TABLE IF NOT EXISTS corpus_items (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     language_code TEXT NOT NULL DEFAULT 'ru',
-    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id)
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
+    source_platform TEXT NOT NULL DEFAULT 'youtube',
+    source_id TEXT NOT NULL DEFAULT '',
+    source_meta_json TEXT NOT NULL DEFAULT '{}',
+    visibility TEXT NOT NULL DEFAULT 'private',
+    topic_slug TEXT NOT NULL DEFAULT '',
+    cefr_level TEXT NOT NULL DEFAULT '',
+    catalog_order INTEGER NOT NULL DEFAULT 0,
+    published_at TEXT NOT NULL DEFAULT '',
+    media_audio_key TEXT NOT NULL DEFAULT '',
+    media_video_key TEXT NOT NULL DEFAULT '',
+    cover_key TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS catalog_topics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    language_code TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    icon TEXT NOT NULL DEFAULT '',
+    accent_color TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(language_code, slug)
+);
+
+CREATE TABLE IF NOT EXISTS user_lesson_state (
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id) ON DELETE CASCADE,
+    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    last_position_ms INTEGER NOT NULL DEFAULT 0,
+    playback_rate REAL NOT NULL DEFAULT 1.0,
+    subtitle_offset_ms INTEGER NOT NULL DEFAULT 0,
+    lead_ms INTEGER NOT NULL DEFAULT 0,
+    lag_ms INTEGER NOT NULL DEFAULT 0,
+    in_shelf INTEGER NOT NULL DEFAULT 0,
+    last_opened_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, video_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_sentence_marks (
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id) ON DELETE CASCADE,
+    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+    bookmarked INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, sentence_id)
+);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    family_id TEXT NOT NULL,
+    device_label TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    replaced_by_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id, revoked_at);
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family ON refresh_tokens(family_id);
 CREATE INDEX IF NOT EXISTS idx_corpus_lemma ON corpus_items(user_id, lemma_id);
 CREATE INDEX IF NOT EXISTS idx_corpus_normalized ON corpus_items(user_id, normalized);
 
@@ -453,8 +583,54 @@ OPTIONAL_BACKUP_TABLES = [
 ]
 
 
-PRIVATE_TABLES = BACKUP_TABLES + OPTIONAL_BACKUP_TABLES + ["ai_providers", "stress_cache", "caption_cache"]
-SCHEMA_VERSION = 2
+PRIVATE_TABLES = BACKUP_TABLES + OPTIONAL_BACKUP_TABLES + [
+    "ai_providers",
+    "stress_cache",
+    "caption_cache",
+    "user_lesson_state",
+    "user_sentence_marks",
+]
+SCHEMA_VERSION = 3
+
+DEFAULT_CATALOG_TOPICS = [
+    ("news", "新闻时事", "国内外新闻播报、时事评论与真实语速精听", "newspaper", "#4f8cff", 1),
+    ("daily", "日常对话", "高频生活场景、街头采访与地道口语表达", "message-circle", "#38b2ac", 2),
+    ("film", "影视访谈", "电影片段、人物访谈与纪录片精听", "film", "#a78bfa", 3),
+    ("culture", "文学文化", "文学朗读、历史人文与深度专题", "book-open", "#f59e0b", 4),
+    ("podcast", "播客电台", "自然聊播、双人对话与慢速/常速电台", "radio", "#ec4899", 5),
+    ("exam", "考级备考", "分级别真题听力、高频词块与专项强化", "graduation-cap", "#10b981", 6),
+]
+
+VIDEO_V3_COLUMNS: list[tuple[str, str]] = [
+    ("source_platform", "TEXT NOT NULL DEFAULT 'youtube'"),
+    ("source_id", "TEXT NOT NULL DEFAULT ''"),
+    ("source_meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("visibility", "TEXT NOT NULL DEFAULT 'private'"),
+    ("topic_slug", "TEXT NOT NULL DEFAULT ''"),
+    ("cefr_level", "TEXT NOT NULL DEFAULT ''"),
+    ("catalog_order", "INTEGER NOT NULL DEFAULT 0"),
+    ("published_at", "TEXT NOT NULL DEFAULT ''"),
+    ("media_audio_key", "TEXT NOT NULL DEFAULT ''"),
+    ("media_video_key", "TEXT NOT NULL DEFAULT ''"),
+    ("cover_key", "TEXT NOT NULL DEFAULT ''"),
+]
+
+CATALOG_REF_TABLES = {"corpus_items", "phrases", "user_lesson_state", "user_sentence_marks"}
+
+
+def seed_catalog_topics(conn: sqlite3.Connection) -> None:
+    now = utc_now()
+    rows = [
+        (lang, slug, name, desc, icon, color, order, 1, now, now)
+        for lang in ("ru", "es", "en")
+        for slug, name, desc, icon, color, order in DEFAULT_CATALOG_TOPICS
+    ]
+    conn.executemany(
+        """INSERT OR IGNORE INTO main.catalog_topics
+        (language_code, slug, name, description, icon, accent_color, sort_order, is_active, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        rows,
+    )
 
 
 def seed_dictionaries(conn, uid):
@@ -465,33 +641,143 @@ def seed_dictionaries(conn, uid):
     )
 
 
-def _owner_constraints(conn):
-    for table in PRIVATE_TABLES:
+def _install_owner_triggers(conn: sqlite3.Connection, tables: list[str]) -> None:
+    for table in tables:
         if not any(conn.execute(f"PRAGMA index_info({idx['name']})").fetchone()["name"] == "user_id"
                    for idx in conn.execute(f"PRAGMA index_list({table})")):
-            conn.execute(f"CREATE INDEX idx_{table}_owner ON {table}(user_id)")
+            conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_owner ON {table}(user_id)")
         # A plain FK only proves existence. Check ownership too, including nullable
         # references whose ON DELETE SET NULL must leave the child's owner intact.
         checks = []
+        allow_catalog = table in CATALOG_REF_TABLES
         for fk in conn.execute(f"PRAGMA foreign_key_list({table})"):
             parent, col = fk["table"], fk["from"]
-            if parent != "users":
-                checks.append(f"(NEW.{col} IS NOT NULL AND NOT EXISTS "
-                              f"(SELECT 1 FROM {parent} WHERE id=NEW.{col} AND user_id=NEW.user_id))")
+            if parent == "users":
+                continue
+            if allow_catalog and parent == "videos":
+                checks.append(
+                    f"(NEW.{col} IS NOT NULL AND NOT EXISTS "
+                    f"(SELECT 1 FROM videos WHERE id=NEW.{col} AND (user_id=NEW.user_id OR visibility='catalog')))"
+                )
+            elif allow_catalog and parent == "sentences":
+                checks.append(
+                    f"(NEW.{col} IS NOT NULL AND NOT EXISTS "
+                    f"(SELECT 1 FROM sentences s JOIN videos v ON v.id=s.video_id "
+                    f"WHERE s.id=NEW.{col} AND (s.user_id=NEW.user_id OR v.visibility='catalog')))"
+                )
+            else:
+                checks.append(
+                    f"(NEW.{col} IS NOT NULL AND NOT EXISTS "
+                    f"(SELECT 1 FROM {parent} WHERE id=NEW.{col} AND user_id=NEW.user_id))"
+                )
+        if table == "user_sentence_marks":
+            checks.append(
+                "(NOT EXISTS (SELECT 1 FROM sentences s WHERE s.id=NEW.sentence_id AND s.video_id=NEW.video_id))"
+            )
         if table == "learning_records":
             for kind, parent in (("lemma", "lemmas"), ("corpus", "corpus_items")):
                 checks.append(f"(NEW.target_type='{kind}' AND NOT EXISTS "
                               f"(SELECT 1 FROM {parent} WHERE id=NEW.target_id AND user_id=NEW.user_id))")
         for event in ("INSERT", "UPDATE"):
+            conn.execute(f"DROP TRIGGER IF EXISTS {table}_owner_{event}")
             conditions = checks + (["NEW.user_id<>OLD.user_id"] if event == "UPDATE" else [])
             if conditions:
                 conn.execute(f"""CREATE TRIGGER {table}_owner_{event} BEFORE {event} ON {table}
                     WHEN {" OR ".join(conditions)}
                     BEGIN SELECT RAISE(ABORT, 'Invalid owner reference'); END""")
-    conn.execute("CREATE INDEX idx_videos_source ON videos(user_id,language_code,youtube_id)")
-    conn.execute("CREATE INDEX idx_lemmas_lang_norm ON lemmas(user_id,language_code,normalized)")
-    conn.execute("CREATE INDEX idx_corpus_lang ON corpus_items(user_id,language_code)")
-    conn.execute("CREATE INDEX idx_dict_lang ON dictionary_sources(user_id,language_code,enabled)")
+
+
+def _owner_constraints(conn):
+    _install_owner_triggers(conn, PRIVATE_TABLES)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_videos_source ON videos(user_id,language_code,youtube_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_videos_visibility_lang ON videos(visibility,language_code,topic_slug,catalog_order)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_videos_platform_source ON videos(user_id,source_platform,source_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_lemmas_lang_norm ON lemmas(user_id,language_code,normalized)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_corpus_lang ON corpus_items(user_id,language_code)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dict_lang ON dictionary_sources(user_id,language_code,enabled)")
+
+
+def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
+    existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(videos)")}
+    for col_name, col_def in VIDEO_V3_COLUMNS:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE videos ADD COLUMN {col_name} {col_def}")
+    conn.execute(
+        """
+        UPDATE videos
+        SET source_platform = CASE WHEN COALESCE(source_platform, '') = '' THEN 'youtube' ELSE source_platform END,
+            source_id = CASE WHEN COALESCE(source_id, '') = '' THEN youtube_id ELSE source_id END
+        """
+    )
+    v3_tables_sql = [
+        """
+        CREATE TABLE IF NOT EXISTS catalog_topics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            language_code TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            icon TEXT NOT NULL DEFAULT '',
+            accent_color TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(language_code, slug)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS user_lesson_state (
+            user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id) ON DELETE CASCADE,
+            video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+            last_position_ms INTEGER NOT NULL DEFAULT 0,
+            playback_rate REAL NOT NULL DEFAULT 1.0,
+            subtitle_offset_ms INTEGER NOT NULL DEFAULT 0,
+            lead_ms INTEGER NOT NULL DEFAULT 0,
+            lag_ms INTEGER NOT NULL DEFAULT 0,
+            in_shelf INTEGER NOT NULL DEFAULT 0,
+            last_opened_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, video_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS user_sentence_marks (
+            user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id) ON DELETE CASCADE,
+            video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+            sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+            bookmarked INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, sentence_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS refresh_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL UNIQUE,
+            family_id TEXT NOT NULL,
+            device_label TEXT NOT NULL DEFAULT '',
+            expires_at TEXT NOT NULL,
+            revoked_at TEXT,
+            replaced_by_hash TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            last_used_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id, revoked_at)",
+        "CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family ON refresh_tokens(family_id)",
+        "CREATE INDEX IF NOT EXISTS idx_videos_visibility_lang ON videos(visibility,language_code,topic_slug,catalog_order)",
+        "CREATE INDEX IF NOT EXISTS idx_videos_platform_source ON videos(user_id,source_platform,source_id)",
+    ]
+    for stmt in v3_tables_sql:
+        conn.execute(stmt)
+    _install_owner_triggers(conn, sorted(CATALOG_REF_TABLES))
+    seed_catalog_topics(conn)
+    if conn.execute("PRAGMA foreign_key_check").fetchone() or conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise RuntimeError("v2->v3 migration integrity check failed")
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
 def _migrate(conn):
@@ -526,9 +812,18 @@ def _migrate(conn):
         conn.execute(f"DROP TABLE old_{table}")
         if table in high_water:
             conn.execute("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name=?", (high_water[table], table))
+    if "videos" in legacy:
+        conn.execute(
+            """
+            UPDATE videos
+            SET source_platform = CASE WHEN COALESCE(source_platform, '') = '' THEN 'youtube' ELSE source_platform END,
+                source_id = CASE WHEN COALESCE(source_id, '') = '' THEN youtube_id ELSE source_id END
+            """
+        )
     _owner_constraints(conn)
     if "dictionary_sources" not in existing:
         seed_dictionaries(conn, ADMIN_ID)
+    seed_catalog_topics(conn)
     if conn.execute("PRAGMA foreign_key_check").fetchone() or conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         raise RuntimeError("Migration integrity check failed")
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -543,6 +838,8 @@ FK_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_phrases_sentence_fk ON phrases(context_sentence_id)",
     "CREATE INDEX IF NOT EXISTS idx_corpus_video_fk ON corpus_items(video_id)",
     "CREATE INDEX IF NOT EXISTS idx_corpus_sentence_fk ON corpus_items(sentence_id)",
+    "CREATE INDEX IF NOT EXISTS idx_user_lesson_state_video_fk ON user_lesson_state(video_id)",
+    "CREATE INDEX IF NOT EXISTS idx_user_sentence_marks_video_fk ON user_sentence_marks(video_id)",
 )
 
 
@@ -565,7 +862,7 @@ def init_db(db_path: Path | None = None) -> None:
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
             folder = path.parent / "backups"
             folder.mkdir(exist_ok=True)
-            dest = folder / f"{path.stem}-pre-v2-{datetime.now():%Y%m%d-%H%M%S-%f}.db"
+            dest = folder / f"{path.stem}-pre-v{SCHEMA_VERSION}-{datetime.now():%Y%m%d-%H%M%S-%f}.db"
             backup = sqlite3.connect(dest)
             try:
                 conn.backup(backup)
@@ -576,8 +873,13 @@ def init_db(db_path: Path | None = None) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=OFF")
         conn.execute("BEGIN IMMEDIATE")
-        if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        if current == 0:
             _migrate(conn)
+        elif current == 2:
+            _migrate_v2_to_v3(conn)
+        elif current != SCHEMA_VERSION:
+            raise RuntimeError(f"Unsupported database migration path from v{current}")
         _ensure_fk_indexes(conn)
 
 def export_backup(db_path: Path | None = None) -> dict[str, Any]:
@@ -628,7 +930,20 @@ def restore_backup(payload: dict[str, Any], db_path: Path | None = None) -> dict
                     raise ValueError("备份主键错误")
                 for key, parent in refs.items():
                     if row.get(key) is not None:
-                        row[key] = ids[parent][row[key]]
+                        old_ref = row[key]
+                        if old_ref in ids.get(parent, {}):
+                            row[key] = ids[parent][old_ref]
+                        elif table in CATALOG_REF_TABLES and parent == "videos" and conn.execute(
+                            "SELECT 1 FROM main.videos WHERE id=? AND visibility='catalog'", (old_ref,)
+                        ).fetchone():
+                            row[key] = old_ref
+                        elif table in CATALOG_REF_TABLES and parent == "sentences" and conn.execute(
+                            "SELECT 1 FROM main.sentences s JOIN main.videos v ON v.id=s.video_id WHERE s.id=? AND v.visibility='catalog'",
+                            (old_ref,),
+                        ).fetchone():
+                            row[key] = old_ref
+                        else:
+                            row[key] = ids[parent][old_ref]
                 if table == "sentences":
                     cues = json.loads(row.get("raw_cue_ids_json", "[]"))
                     row["raw_cue_ids_json"] = json.dumps([ids["raw_cues"][i] for i in cues])

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from app.db import ROOT_DIR
+from app.db import get_db_path
 from app.services.captions import ParsedCue, TimedWord, clean_caption_text, norm_match_token
 
 _MODEL_LOCK = threading.Lock()
@@ -56,8 +56,9 @@ def get_asr_capabilities() -> dict[str, Any]:
     fw_installed = False
     av_installed = False
     try:
-        import faster_whisper  # noqa: F401
-        fw_installed = True
+        if os.getenv("SLUSHAY_DISABLE_ASR") != "1":
+            import faster_whisper  # noqa: F401
+            fw_installed = True
     except Exception:
         pass
     try:
@@ -81,12 +82,14 @@ def get_asr_capabilities() -> dict[str, Any]:
 
 
 def get_tmp_audio_dir() -> Path:
-    d = ROOT_DIR / "data" / "tmp_audio"
+    d = get_db_path().parent / "tmp_audio"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def get_whisper_model(model_size: str | None = None):
+    if os.getenv("SLUSHAY_DISABLE_ASR") == "1":
+        raise TranscriptionUnavailableError("已禁用本地语音转写")
     size = (model_size or os.environ.get("SLUSHAY_WHISPER_MODEL", "base")).strip() or "base"
     with _MODEL_LOCK:
         if size in _MODELS:
@@ -172,11 +175,12 @@ def cleanup_stale_tmp_audio(max_age_sec: int = 7200) -> int:
     return removed
 
 
-def download_youtube_audio(yt_id: str, job_id: str, proxy: str = "") -> tuple[Path, dict[str, Any]]:
+def download_youtube_audio(yt_id: str, job_id: str, proxy: str = "", *, dest_dir: Path | None = None) -> tuple[Path, dict[str, Any]]:
     import yt_dlp
 
-    cleanup_stale_tmp_audio()
-    tmp_dir = get_tmp_audio_dir()
+    if dest_dir is None:
+        cleanup_stale_tmp_audio()
+    tmp_dir = dest_dir or get_tmp_audio_dir()
     outtmpl = str(tmp_dir / f"{yt_id}_{job_id}.%(ext)s")
     ydl_opts = {
         "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
@@ -217,7 +221,9 @@ def _decode_audio_window(audio_path: Path, start_ms: int = 0, window_ms: int | N
     import av
     import numpy as np
 
-    container = av.open(str(audio_path))
+    # A remote file can be a disguised playlist. Never let FFmpeg fetch its references.
+    container = av.open(str(audio_path), options={"protocol_whitelist": "file", "format_whitelist":
+                        "wav,mp3,ogg,flac,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,aac"})
     try:
         stream = next((s for s in container.streams if s.type == "audio"), None)
         if stream is None:
@@ -258,6 +264,7 @@ def transcribe_audio_with_whisper(
     duration_ms: int = 0,
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    *, language_result: dict | None = None,
 ) -> tuple[list[ParsedCue], list[TimedWord], int, float]:
     """Run CPU INT8 / GPU faster-whisper transcription with word timestamps and cooperative cancellation."""
     if cancel_check and cancel_check():
@@ -278,13 +285,15 @@ def transcribe_audio_with_whisper(
         beam_size = 1 if device == "cpu" else 5
     segments_iter, info = model.transcribe(
         pcm,
-        language=lang,
+        language=None if lang == "auto" else lang,
         beam_size=beam_size,
         word_timestamps=True,
         vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 450},
         condition_on_previous_text=False,
     )
+    if language_result is not None:
+        language_result["detected_language"] = info.language
     est_dur_ms = duration_ms or pcm_dur_ms or int((getattr(info, "duration", 0) or 0) * 1000)
 
     cues: list[ParsedCue] = []
@@ -313,9 +322,11 @@ def transcribe_audio_with_whisper(
                 we = max(ws + 80, round(w.end * 1000))
                 prob = float(getattr(w, "probability", 0.85) or 0.85)
                 probs.append(prob)
-                if words and ws < words[-1].start_ms:
+                if words and ws <= words[-1].start_ms:
                     ws = words[-1].start_ms + 30
                     we = max(ws + 80, we)
+                if words:
+                    words[-1].end_ms = min(words[-1].end_ms, ws)
                 words.append(
                     TimedWord(
                         text=w_txt,
@@ -338,12 +349,71 @@ def transcribe_audio_with_whisper(
     return cues, words, est_dur_ms, avg_conf
 
 
+def _cloud_provider():
+    mode = os.getenv("SLUSHAY_ASR_PROVIDER", "auto").strip().lower() or "auto"
+    if mode == "local":
+        return None
+    if mode not in {"auto", "groq", "openai"}:
+        raise TranscriptionUnavailableError("未知语音转写服务")
+    url = os.getenv("SLUSHAY_ASR_BASE_URL", "").strip()
+    key = os.getenv("SLUSHAY_ASR_API_KEY", "").strip()
+    model = os.getenv("SLUSHAY_ASR_MODEL", "").strip()
+    name = mode
+    if mode == "auto":
+        name = "groq" if "groq.com" in url or (not url and model.startswith("whisper-large")) else "openai"
+    if not key and not url:
+        for candidate in (("groq", "openai") if mode == "auto" else (mode,)):
+            key = os.getenv("SLUSHAY_" + candidate.upper() + "_API_KEY", "").strip()
+            if key:
+                name = candidate
+                break
+    if not key:
+        if mode == "auto":
+            return None
+        raise TranscriptionUnavailableError("未配置云端转写密钥")
+    groq = name == "groq"
+    return {"id": "env", "name": name, "api_key": key,
+            "base_url": url or ("https://api.groq.com/openai/v1" if groq else "https://api.openai.com/v1"),
+            "model": model or ("whisper-large-v3-turbo" if groq else "whisper-1")}
+
+
+def transcribe_audio_auto(
+    audio_path: Path, lang: str, *, video: dict[str, Any] | None = None, duration_ms: int = 0,
+    progress_cb=None, cancel_check=None,
+) -> tuple[list[ParsedCue], list[TimedWord], int, float, str]:
+    from fastapi import HTTPException
+
+    if cancel_check and cancel_check():
+        raise InterruptedError("cancelled")
+    provider = _cloud_provider()
+    disabled = os.getenv("SLUSHAY_DISABLE_ASR") == "1"
+    if provider:
+        from app.services.cloud_asr import transcribe_path
+
+        try:
+            cues, words, duration, detected = transcribe_path(audio_path, lang, provider, progress_cb, cancel_check)
+            if lang == "auto" and video is not None:
+                video["detected_language"] = detected
+            confidence = sum(w.confidence for w in words) / max(1, len(words))
+            return cues, words, duration, confidence, provider["name"]
+        except HTTPException as exc:
+            if exc.status_code != 502 or disabled or os.getenv("SLUSHAY_ASR_PROVIDER", "auto") != "auto":
+                raise
+    if disabled:
+        raise TranscriptionUnavailableError("本地语音转写已禁用，且未配置云端转写")
+    options = {"language_result": video} if lang == "auto" else {}
+    result = transcribe_audio_with_whisper(audio_path, lang, duration_ms=duration_ms,
+                                           progress_cb=progress_cb, cancel_check=cancel_check, **options)
+    return (*result, "local")
+
+
 def verify_audio_samples(
     yt_id: str,
     lang: str,
     sentences: list[dict],
     duration_ms: int,
     job_id: str,
+    *, media=None,
 ) -> dict[str, Any]:
     """Stage 3 real audio verification: sample start/middle/end windows, run Whisper on 16kHz windows, and measure match & drift."""
     if not sentences:
@@ -351,7 +421,12 @@ def verify_audio_samples(
 
     audio_path: Path | None = None
     try:
-        audio_path, meta = download_youtube_audio(yt_id, f"verify_{job_id}")
+        if media:
+            provider, ref = media
+            audio_path, info = provider.download_audio(ref, get_tmp_audio_dir(), f"verify_{job_id}")
+            meta = {"duration_ms": info.duration_ms}
+        else:
+            audio_path, meta = download_youtube_audio(yt_id, f"verify_{job_id}")
         dur = duration_ms or meta.get("duration_ms") or sentences[-1]["end_ms"]
         if dur <= 20000:
             sample_starts = [0]

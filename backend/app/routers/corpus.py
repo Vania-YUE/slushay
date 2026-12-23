@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from app.db import get_conn, utc_now
 from app.languages.registry import get_adapter, list_languages
 from app.schemas import CorpusItemCreate, CorpusItemUpdate, LemmaStatusUpdate
+from app.tenancy import fetch_accessible_sentence, fetch_accessible_video, user_id
 
 router = APIRouter(prefix="/api/corpus", tags=["corpus"])
 
@@ -57,14 +58,18 @@ def create_corpus_item(payload: CorpusItemCreate):
         if analysis.get("primary"):
             lemma_text = analysis["primary"]["lemma"]
 
+    uid = user_id()
     with get_conn() as conn:
-        if payload.video_id is not None and not conn.execute(
-            "SELECT 1 FROM videos WHERE id=?", (payload.video_id,)
-        ).fetchone():
-            raise HTTPException(404, "课程不存在")
+        if payload.video_id is not None:
+            accessible_video, _, _ = fetch_accessible_video(conn, payload.video_id)
+            if not accessible_video:
+                raise HTTPException(404, "课程不存在")
+        sentence_row = None
+        sent_is_owner = False
+        sent_is_catalog = False
         if payload.sentence_id is not None:
-            sentence = conn.execute("SELECT video_id FROM sentences WHERE id=?", (payload.sentence_id,)).fetchone()
-            if not sentence or (payload.video_id is not None and sentence["video_id"] != payload.video_id):
+            sentence_row, sent_is_owner, sent_is_catalog = fetch_accessible_sentence(conn, payload.sentence_id)
+            if not sentence_row or (payload.video_id is not None and sentence_row["video_id"] != payload.video_id):
                 raise HTTPException(404, "句子不存在")
         if lemma_text:
             row = conn.execute(
@@ -95,15 +100,30 @@ def create_corpus_item(payload: CorpusItemCreate):
 
         note = payload.note
         if payload.item_type == "sentence" and payload.sentence_id:
-            source = conn.execute(
-                "SELECT s.note FROM sentences s JOIN videos v ON v.id=s.video_id WHERE s.id=? AND v.language_code=?",
-                (payload.sentence_id, adapter.language_code),
-            ).fetchone()
-            if not source:
+            if not sentence_row or sentence_row["video_language_code"] != adapter.language_code:
                 raise HTTPException(404, "原句不存在")
-            note = source["note"] or note
-            if note and not source["note"]:
-                conn.execute("UPDATE main.sentences SET note=? WHERE user_id=current_user_id() AND id=?", (note, payload.sentence_id))
+            if sent_is_owner:
+                note = sentence_row["note"] or note
+                if note and not sentence_row["note"]:
+                    conn.execute("UPDATE main.sentences SET note=? WHERE user_id=current_user_id() AND id=?", (note, payload.sentence_id))
+            elif sent_is_catalog:
+                mark = conn.execute(
+                    "SELECT note FROM main.user_sentence_marks WHERE user_id = ? AND sentence_id = ?",
+                    (uid, payload.sentence_id),
+                ).fetchone()
+                existing_note = mark["note"] if mark else ""
+                note = existing_note or note
+                conn.execute(
+                    """
+                    INSERT INTO main.user_sentence_marks (user_id, video_id, sentence_id, bookmarked, note, updated_at)
+                    VALUES (?, ?, ?, 1, ?, ?)
+                    ON CONFLICT(user_id, sentence_id) DO UPDATE SET
+                        bookmarked = 1,
+                        note = CASE WHEN excluded.note != '' THEN excluded.note ELSE main.user_sentence_marks.note END,
+                        updated_at = excluded.updated_at
+                    """,
+                    (uid, sentence_row["video_id"], payload.sentence_id, note, now),
+                )
 
         cur = conn.execute(
             """
@@ -153,7 +173,20 @@ def update_corpus_item(item_id: int, payload: CorpusItemUpdate):
             raise HTTPException(status_code=404, detail="语料条目不存在")
         row = conn.execute("SELECT * FROM corpus_items WHERE id = ?", (item_id,)).fetchone()
         if "note" in updates and row["item_type"] == "sentence" and row["sentence_id"]:
-            conn.execute("UPDATE main.sentences SET note=? WHERE user_id=current_user_id() AND id=?", (updates["note"], row["sentence_id"]))
+            sent_row, sent_is_owner, sent_is_catalog = fetch_accessible_sentence(conn, row["sentence_id"])
+            if sent_row and sent_is_owner:
+                conn.execute("UPDATE main.sentences SET note=? WHERE user_id=current_user_id() AND id=?", (updates["note"], row["sentence_id"]))
+            elif sent_row and sent_is_catalog:
+                conn.execute(
+                    """
+                    INSERT INTO main.user_sentence_marks (user_id, video_id, sentence_id, bookmarked, note, updated_at)
+                    VALUES (?, ?, ?, 1, ?, ?)
+                    ON CONFLICT(user_id, sentence_id) DO UPDATE SET
+                        note = excluded.note,
+                        updated_at = excluded.updated_at
+                    """,
+                    (user_id(), sent_row["video_id"], row["sentence_id"], updates["note"], updates["updated_at"]),
+                )
             conn.execute(
                 "UPDATE main.corpus_items SET note=? WHERE user_id=current_user_id() AND sentence_id=? AND item_type='sentence'",
                 (updates["note"], row["sentence_id"]),
@@ -179,6 +212,12 @@ def delete_corpus_item(item_id: int):
                 """UPDATE main.sentences SET bookmarked=0 WHERE user_id=current_user_id() AND id=?
                    AND NOT EXISTS (SELECT 1 FROM corpus_items WHERE sentence_id=? AND item_type='sentence')""",
                 (removed["sentence_id"], removed["sentence_id"]),
+            )
+            conn.execute(
+                """UPDATE main.user_sentence_marks SET bookmarked=0, updated_at=?
+                   WHERE user_id=current_user_id() AND sentence_id=?
+                   AND NOT EXISTS (SELECT 1 FROM corpus_items WHERE sentence_id=? AND item_type='sentence')""",
+                (utc_now(), removed["sentence_id"], removed["sentence_id"]),
             )
         conn.execute("DELETE FROM main.learning_records WHERE user_id=current_user_id() AND target_type='corpus' AND target_id=?", (item_id,))
     return {"deleted": True}
@@ -325,14 +364,23 @@ def vocabulary_stats(video_id: int | None = None, language_code: str | None = No
 
 @router.get("/notes")
 def sentence_notes(language_code: Literal["ru", "es", "en", "all"]):
+    uid = user_id()
     with get_conn() as conn:
         rows = conn.execute(
             """
             SELECT s.id, s.video_id, s.start_ms, s.text_ru, s.note, v.title AS video_title, v.language_code
             FROM sentences s JOIN videos v ON v.id=s.video_id
             WHERE (?='all' OR v.language_code=?) AND TRIM(s.note) <> ''
-            ORDER BY s.video_id DESC, s.start_ms
-            """, (language_code, language_code),
+            UNION ALL
+            SELECT s.id, s.video_id, s.start_ms, s.text_ru, m.note, v.title AS video_title, v.language_code
+            FROM main.user_sentence_marks m
+            JOIN main.sentences s ON s.id = m.sentence_id
+            JOIN main.videos v ON v.id = s.video_id
+            WHERE m.user_id = ? AND v.user_id <> ? AND v.visibility = 'catalog'
+              AND (?='all' OR v.language_code=?) AND TRIM(m.note) <> ''
+            ORDER BY video_id DESC, start_ms
+            """,
+            (language_code, language_code, uid, uid, language_code, language_code),
         ).fetchall()
     return [dict(row) for row in rows]
 

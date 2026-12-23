@@ -10,6 +10,9 @@ data/*.db
 data/*.db-*
 data/*.sqlite
 data/*.sqlite3
+data/dicts/
+data/media_cache/
+data/local_s3/
 data/backups/
 data/tmp_audio/
 data/lexicon_raw/

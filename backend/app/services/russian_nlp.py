@@ -8,9 +8,18 @@ from typing import Any
 
 import pymorphy3
 
+from app.db import get_db_path
+
 from .russian_stress import RussianStressResolver, links
 
 _GLOSS_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "ru_gloss_lexicon.db"
+
+
+def get_gloss_db_path() -> Path:
+    candidate = get_db_path().parent / "ru_gloss_lexicon.db"
+    if candidate.exists():
+        return candidate
+    return _GLOSS_DB_PATH
 
 # High-frequency Russian acronyms & abbreviations that pymorphy3 otherwise mis-lemmatizes (e.g. ИИ -> ия Genitive!)
 RUSSIAN_ACRONYMS: dict[str, dict[str, str]] = {
@@ -71,12 +80,13 @@ RUSSIAN_ACRONYMS: dict[str, dict[str, str]] = {
 def lookup_openrussian_gloss(lemma: str, pos: str = "") -> str:
     """Return authoritative English glosses from the local OpenRussian SQLite index (45k+ lemmas)."""
     clean = normalize_ru(lemma, fold_yo=True)
-    if not clean or not _GLOSS_DB_PATH.exists():
+    gloss_path = get_gloss_db_path()
+    if not clean or not gloss_path.exists():
         return ""
     pos_map = {"NOUN": "nouns", "VERB": "verbs", "INFN": "verbs", "ADJF": "adjectives", "ADJS": "adjectives"}
     target_pos = pos_map.get(pos.upper(), "")
     try:
-        conn = sqlite3.connect(f"file:{_GLOSS_DB_PATH}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{gloss_path}?mode=ro", uri=True)
         try:
             if target_pos:
                 rows = conn.execute(

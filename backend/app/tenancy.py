@@ -51,3 +51,47 @@ def scope_connection(conn, tables):
     # DML explicitly targets main.* for lastrowid, RETURNING and UPSERT semantics.
     for table in tables:
         conn.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} WHERE user_id=current_user_id()")
+
+
+def fetch_accessible_video(conn, video_id: int):
+    """Return a video row from main.videos iff owned by current user or published to catalog.
+
+    Returns (row, is_owner, is_catalog) or (None, False, False).
+    """
+    uid = user_id()
+    row = conn.execute(
+        "SELECT * FROM main.videos WHERE id = ? AND (user_id = ? OR visibility = 'catalog')",
+        (video_id, uid),
+    ).fetchone()
+    if not row:
+        return None, False, False
+    is_owner = int(row["user_id"]) == uid
+    is_catalog = (row["visibility"] or "private") == "catalog"
+    return row, is_owner, is_catalog
+
+
+def can_read_video(conn, video_id: int) -> bool:
+    row, _, _ = fetch_accessible_video(conn, video_id)
+    return row is not None
+
+
+def fetch_accessible_sentence(conn, sentence_id: int):
+    """Return a sentence row from main.sentences iff its video is owned by current user or catalog.
+
+    Returns (row, is_owner, is_catalog) or (None, False, False).
+    """
+    uid = user_id()
+    row = conn.execute(
+        """
+        SELECT s.*, v.user_id AS video_owner_id, v.visibility AS video_visibility, v.language_code AS video_language_code
+        FROM main.sentences s
+        JOIN main.videos v ON v.id = s.video_id
+        WHERE s.id = ? AND (v.user_id = ? OR v.visibility = 'catalog')
+        """,
+        (sentence_id, uid),
+    ).fetchone()
+    if not row:
+        return None, False, False
+    is_owner = int(row["video_owner_id"]) == uid
+    is_catalog = (row["video_visibility"] or "private") == "catalog"
+    return row, is_owner, is_catalog

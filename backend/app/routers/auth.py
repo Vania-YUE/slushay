@@ -1,7 +1,9 @@
+import hashlib
 import os
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -9,11 +11,58 @@ from pydantic import BaseModel, Field, SecretStr
 from pwdlib import PasswordHash
 
 from app.db import get_conn, seed_dictionaries, utc_now
+from app.schemas import LogoutRequest, RefreshTokenRequest
 from app.tenancy import ADMIN_ID, as_user, local_mode
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 passwords = PasswordHash.recommended()
 TOKEN_SECONDS = 86400
+REFRESH_TOKEN_DAYS = 30
+
+
+def _access_ttl_seconds() -> int:
+    raw = os.getenv("SLUSHAY_ACCESS_TTL_SECONDS", "").strip()
+    if raw.isdigit() and int(raw) >= 60:
+        return int(raw)
+    return TOKEN_SECONDS
+
+
+def _refresh_ttl_seconds() -> int:
+    raw = os.getenv("SLUSHAY_REFRESH_TTL_DAYS", "").strip()
+    if raw.isdigit() and 1 <= int(raw) <= 365:
+        return int(raw) * 86400
+    return REFRESH_TOKEN_DAYS * 86400
+
+
+def _hash_refresh(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _issue_access_token(uid: int, now: datetime) -> tuple[str, int]:
+    ttl = _access_ttl_seconds()
+    token = jwt.encode(
+        {"sub": str(uid), "iat": now, "iss": "slushay", "exp": now + timedelta(seconds=ttl)},
+        signing_key(),
+        algorithm="HS256",
+    )
+    return token, ttl
+
+
+def _create_refresh_token(conn: sqlite3.Connection, uid: int, now: datetime, *, family_id: str | None = None, device_label: str = "") -> tuple[str, str, int]:
+    raw = secrets.token_urlsafe(48)
+    token_hash = _hash_refresh(raw)
+    ttl = _refresh_ttl_seconds()
+    now_iso = now.isoformat()
+    exp_iso = (now + timedelta(seconds=ttl)).isoformat()
+    fam = family_id or uuid4().hex
+    conn.execute(
+        """
+        INSERT INTO refresh_tokens (user_id, token_hash, family_id, device_label, expires_at, revoked_at, replaced_by_hash, created_at, last_used_at)
+        VALUES (?, ?, ?, ?, ?, NULL, '', ?, ?)
+        """,
+        (uid, token_hash, fam, (device_label or "")[:120], exp_iso, now_iso, now_iso),
+    )
+    return raw, token_hash, ttl
 
 
 class Credentials(BaseModel):
@@ -111,18 +160,136 @@ def register(payload: Registration):
 
 
 @router.post("/login")
-def login(payload: Credentials):
+def login(payload: Credentials, request: Request):
     if local_mode():
         raise HTTPException(403, "本地模式无需登录")
     with get_conn(system=True) as conn:
         row = conn.execute("SELECT * FROM users WHERE username=? AND is_active=1", (payload.username,)).fetchone()
-    if not row or not row["password_hash"] or not passwords.verify(payload.password.get_secret_value(), row["password_hash"]):
-        raise HTTPException(401, "用户名或密码错误")
+        if not row or not row["password_hash"] or not passwords.verify(payload.password.get_secret_value(), row["password_hash"]):
+            raise HTTPException(401, "用户名或密码错误")
+        now = datetime.now(timezone.utc)
+        token, access_ttl = _issue_access_token(row["id"], now)
+        device_label = (request.headers.get("x-device-label") or request.headers.get("user-agent") or "")[:120]
+        refresh_token, _, refresh_ttl = _create_refresh_token(conn, row["id"], now, device_label=device_label)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": access_ttl,
+        "refresh_token": refresh_token,
+        "refresh_expires_in": refresh_ttl,
+        "user": {k: row[k] for k in ("id", "username", "role")},
+    }
+
+
+@router.post("/refresh")
+def refresh(payload: RefreshTokenRequest, request: Request):
+    if local_mode():
+        raise HTTPException(403, "本地模式无需刷新令牌")
+    raw = payload.refresh_token.get_secret_value()
+    token_hash = _hash_refresh(raw)
     now = datetime.now(timezone.utc)
-    token = jwt.encode({"sub": str(row["id"]), "iat": now, "iss": "slushay",
-                        "exp": now + timedelta(seconds=TOKEN_SECONDS)}, signing_key(), algorithm="HS256")
-    return {"access_token": token, "token_type": "bearer", "expires_in": TOKEN_SECONDS,
-            "user": {k: row[k] for k in ("id", "username", "role")}}
+    now_iso = now.isoformat()
+    with get_conn(system=True) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM refresh_tokens WHERE token_hash = ?", (token_hash,)).fetchone()
+        if not row:
+            raise HTTPException(401, "无效的刷新令牌", headers={"WWW-Authenticate": "Bearer"})
+        if row["revoked_at"] is not None:
+            # Reuse of an already-rotated/revoked refresh token compromises the entire family.
+            conn.execute(
+                "UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE family_id = ?",
+                (now_iso, row["family_id"]),
+            )
+            conn.commit()
+            raise HTTPException(401, "刷新令牌已失效，请重新登录", headers={"WWW-Authenticate": "Bearer"})
+        try:
+            exp_dt = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            exp_dt = now - timedelta(seconds=1)
+        if exp_dt <= now:
+            conn.execute("UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?", (now_iso, row["id"]))
+            conn.commit()
+            raise HTTPException(401, "刷新令牌已过期，请重新登录", headers={"WWW-Authenticate": "Bearer"})
+        user = conn.execute("SELECT id, username, role FROM users WHERE id = ? AND is_active = 1", (row["user_id"],)).fetchone()
+        if not user:
+            conn.execute(
+                "UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE family_id = ?",
+                (now_iso, row["family_id"]),
+            )
+            conn.commit()
+            raise HTTPException(401, "账号不可用", headers={"WWW-Authenticate": "Bearer"})
+        device_label = (payload.device_label or row["device_label"] or request.headers.get("x-device-label") or "")[:120]
+        new_raw, new_hash, refresh_ttl = _create_refresh_token(
+            conn, user["id"], now, family_id=row["family_id"], device_label=device_label
+        )
+        conn.execute(
+            "UPDATE refresh_tokens SET revoked_at = ?, replaced_by_hash = ?, last_used_at = ? WHERE id = ?",
+            (now_iso, new_hash, now_iso, row["id"]),
+        )
+        access_token, access_ttl = _issue_access_token(user["id"], now)
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "expires_in": access_ttl,
+        "refresh_token": new_raw,
+        "refresh_expires_in": refresh_ttl,
+        "user": dict(user),
+    }
+
+
+@router.post("/logout")
+def logout(request: Request, payload: LogoutRequest | None = None):
+    if local_mode():
+        return {"ok": True, "revoked": 0}
+    body = payload or LogoutRequest()
+    now_iso = utc_now()
+    uid: int | None = None
+    scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() == "bearer" and bearer:
+        try:
+            claims = jwt.decode(
+                bearer,
+                signing_key(),
+                algorithms=["HS256"],
+                issuer="slushay",
+                options={"require": ["sub", "exp", "iat"]},
+            )
+            uid = int(claims["sub"])
+        except (jwt.InvalidTokenError, ValueError, TypeError):
+            uid = None
+
+    revoked = 0
+    with get_conn(system=True) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if body.refresh_token is not None:
+            th = _hash_refresh(body.refresh_token.get_secret_value())
+            row = conn.execute("SELECT id, user_id, family_id FROM refresh_tokens WHERE token_hash = ?", (th,)).fetchone()
+            if row:
+                if uid is None:
+                    uid = int(row["user_id"])
+                if body.all_devices:
+                    cur = conn.execute(
+                        "UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                        (now_iso, row["user_id"]),
+                    )
+                    revoked += cur.rowcount
+                else:
+                    cur = conn.execute(
+                        "UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL",
+                        (now_iso, row["family_id"]),
+                    )
+                    revoked += cur.rowcount
+        elif body.all_devices:
+            if uid is None:
+                raise HTTPException(401, "需要有效的登录凭据", headers={"WWW-Authenticate": "Bearer"})
+            cur = conn.execute(
+                "UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                (now_iso, uid),
+            )
+            revoked += cur.rowcount
+    return {"ok": True, "revoked": revoked}
 
 
 @router.get("/me")

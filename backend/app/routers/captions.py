@@ -11,6 +11,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 
 from app.db import get_conn, utc_now
 from app.languages.registry import get_adapter
+from app.tenancy import fetch_accessible_sentence, user_id
 from app.schemas import (
     CaptionImportRequest,
     CaptionPreviewRequest,
@@ -814,12 +815,97 @@ def update_sentence(sentence_id: int, payload: SentenceUpdate):
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(status_code=400, detail="无更新字段")
+    uid = user_id()
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM sentences WHERE id = ?", (sentence_id,)).fetchone()
+        row, is_owner, is_catalog = fetch_accessible_sentence(conn, sentence_id)
         if not row:
             raise HTTPException(status_code=404, detail="句子不存在")
         if any(value is None for value in updates.values()):
             raise HTTPException(422, "更新字段不能为空值")
+
+        if (not is_owner) and is_catalog:
+            if any(k not in ("bookmarked", "note") for k in updates):
+                raise HTTPException(status_code=403, detail="精选课程句子正文与时间轴仅管理员可编辑")
+            now = utc_now()
+            existing = conn.execute(
+                "SELECT bookmarked, note FROM main.user_sentence_marks WHERE user_id = ? AND sentence_id = ?",
+                (uid, sentence_id),
+            ).fetchone()
+            new_bookmarked = (
+                (1 if updates["bookmarked"] else 0)
+                if "bookmarked" in updates
+                else (int(existing["bookmarked"]) if existing else 0)
+            )
+            new_note = (
+                updates["note"]
+                if "note" in updates
+                else (existing["note"] if existing else "")
+            )
+            conn.execute(
+                """
+                INSERT INTO main.user_sentence_marks (user_id, video_id, sentence_id, bookmarked, note, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, sentence_id) DO UPDATE SET
+                    bookmarked = excluded.bookmarked,
+                    note = excluded.note,
+                    updated_at = excluded.updated_at
+                """,
+                (uid, row["video_id"], sentence_id, new_bookmarked, new_note, now),
+            )
+            if "bookmarked" in updates and new_bookmarked == 0:
+                conn.execute(
+                    """DELETE FROM main.learning_records WHERE user_id=current_user_id() AND target_type='corpus' AND target_id IN
+                       (SELECT id FROM corpus_items WHERE sentence_id=? AND item_type='sentence')""",
+                    (sentence_id,),
+                )
+                conn.execute(
+                    "DELETE FROM main.corpus_items WHERE user_id=current_user_id() AND sentence_id=? AND item_type='sentence'",
+                    (sentence_id,),
+                )
+            elif new_bookmarked:
+                vid = conn.execute(
+                    "SELECT title, language_code FROM main.videos WHERE id = ?",
+                    (row["video_id"],),
+                ).fetchone()
+                lang = vid["language_code"]
+                text = row["text_ru"]
+                norm = get_adapter(lang).normalize(text)
+                cur = conn.execute(
+                    """UPDATE main.corpus_items SET text_ru=?,normalized=?,sentence_text=?,timestamp_ms=?,
+                       note=CASE WHEN ? THEN ? ELSE note END, updated_at=?
+                       WHERE user_id=current_user_id() AND item_type='sentence' AND sentence_id=?""",
+                    (text, norm, text, row["start_ms"], "note" in updates, new_note, now, sentence_id),
+                )
+                if not cur.rowcount:
+                    conn.execute(
+                        """INSERT INTO main.corpus_items(language_code,item_type,text_ru,normalized,sentence_text,
+                           video_id,video_title,sentence_id,timestamp_ms,meaning_zh,meaning_en,note,created_at,updated_at)
+                           VALUES (?,'sentence',?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            lang,
+                            text,
+                            norm,
+                            text,
+                            row["video_id"],
+                            vid["title"],
+                            sentence_id,
+                            row["start_ms"],
+                            row["text_zh"],
+                            row["text_en"],
+                            new_note,
+                            now,
+                            now,
+                        ),
+                    )
+            result = {
+                k: row[k]
+                for k in row.keys()
+                if k not in ("video_owner_id", "video_visibility", "video_language_code")
+            }
+            result["bookmarked"] = new_bookmarked
+            result["note"] = new_note
+            return result
+
         if updates.get("start_ms", row["start_ms"]) < 0 or updates.get("end_ms", row["end_ms"]) <= updates.get("start_ms", row["start_ms"]):
             raise HTTPException(422, "结束时间应晚于开始时间")
         if "bookmarked" in updates:

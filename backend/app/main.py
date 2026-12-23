@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -10,8 +11,27 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
 from app.db import ROOT_DIR, init_db
-from app.routers import auth, backup, captions, corpus, nlp, translate, videos
+from app.routers import auth, backup, captions, catalog, corpus, nlp, translate, videos
 from app.schemas import YouTubeProxyTestRequest, YouTubeSettingsUpdate
+
+
+def build_allowed_origins() -> list[str]:
+    defaults = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8765",
+        "http://127.0.0.1:8765",
+    ]
+    raw = os.getenv("SLUSHAY_ALLOWED_ORIGINS", "").strip()
+    seen: list[str] = list(defaults)
+    if raw:
+        for item in raw.split(","):
+            origin = item.strip().rstrip("/")
+            if not origin or origin == "*":
+                continue
+            if origin not in seen:
+                seen.append(origin)
+    return seen
 
 
 @asynccontextmanager
@@ -63,14 +83,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+class _DynamicCORSMiddleware(CORSMiddleware):
+    def is_allowed_origin(self, origin: str) -> bool:
+        return origin.rstrip("/") in build_allowed_origins()
+
+
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:8765",
-        "http://127.0.0.1:8765",
-    ],
+    _DynamicCORSMiddleware,
+    allow_origins=build_allowed_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -92,6 +112,7 @@ app.include_router(nlp.router, dependencies=protected)
 app.include_router(translate.router, dependencies=protected)
 app.include_router(corpus.router, dependencies=protected)
 app.include_router(backup.router, dependencies=protected)
+app.include_router(catalog.router, dependencies=protected)
 
 
 @app.get("/api/health")
