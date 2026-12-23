@@ -657,6 +657,36 @@ STAGE_NOISE_RE = re.compile(r"^\[[^\]]{1,24}\]$|^♪.*♪$")
 
 _INVISIBLE_TEXT_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff\xad]")
 
+# Bracketed non-speech music cues across RU/EN/ES/ZH (plus standalone musical notes).
+# Strictly limited to bracketed tags or musical note symbols so spoken words like "музыка"/"music"/"音乐" stay intact.
+_MUSIC_CORE = (
+    r"(?:(?:[а-яё\u0301]+\s+){0,2}му\u0301?зык[а-яё\u0301]*(?:\s+[а-яё\u0301]+)?"
+    r"|(?:[a-z]+\s+){0,2}music(?:\s+[a-z]+)?"
+    r"|(?:[a-záéíóúüñ]+\s+){0,2}m[uú]sica(?:\s+[a-záéíóúüñ]+){0,2}"
+    r"|(?:[\u4e00-\u9fff]{0,2})音[乐樂](?:[\u4e00-\u9fff]{0,2})"
+    r"|[♪♫♬🎵🎶]+)"
+)
+MUSIC_TAG_RE = re.compile(
+    rf"(?:"
+    rf"\[\s*[♪♫♬🎵🎶\s]*{_MUSIC_CORE}[♪♫♬🎵🎶\s]*\]"
+    rf"|【\s*[♪♫♬🎵🎶\s]*{_MUSIC_CORE}[♪♫♬🎵🎶\s]*】"
+    rf"|\(\s*[♪♫♬🎵🎶\s]*{_MUSIC_CORE}[♪♫♬🎵🎶\s]*\)"
+    rf"|（\s*[♪♫♬🎵🎶\s]*{_MUSIC_CORE}[♪♫♬🎵🎶\s]*）"
+    rf"|[♪♫♬🎵🎶]+"
+    rf")",
+    re.IGNORECASE,
+)
+
+
+def strip_music_tags(raw: str) -> str:
+    """Remove auto-generated music markers ([музыка], [Music], [Música], [音乐], 【音乐】, ♪) cleanly."""
+    if not raw or not MUSIC_TAG_RE.search(raw):
+        return raw or ""
+    text = MUSIC_TAG_RE.sub("", raw)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\s+([,.;:!?…，。；：！？])", r"\1", text)
+    return text.strip()
+
 
 def clean_caption_text(raw: str) -> str:
     text = raw or ""
@@ -668,6 +698,7 @@ def clean_caption_text(raw: str) -> str:
         text = unescaped
     text = HTML_TAG_RE.sub("", text)
     text = _INVISIBLE_TEXT_RE.sub("", text).replace("\xa0", " ")
+    text = strip_music_tags(text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
 

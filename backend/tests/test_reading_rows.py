@@ -354,3 +354,65 @@ def test_segmenter_preserves_compounds_with_adjacent_punct_and_rejects_space_spl
     ]
     with pytest.raises(ValueError):
         seg.segment(bad_cues, bad_words, strict_words=True)
+
+
+def test_music_tags_stripped_in_new_imports_and_existing_study_rows():
+    from app.services.captions import ParsedCue, clean_caption_text, sanitize_cues, strip_music_tags
+    from app.services.russian_nlp import tokenize_sentence
+
+    # 1) New imports: inline & standalone music markers removed across RU/EN/ES/ZH, spoken words preserved
+    assert clean_caption_text("[музыка]") == ""
+    assert clean_caption_text("【音乐】") == ""
+    assert clean_caption_text("♪ [Music] ♪") == ""
+    assert clean_caption_text("но [му\u0301зыка] у ИИ вообще нет воли.") == "но у ИИ вообще нет воли."
+    assert strip_music_tags("但[音乐]AI根本没有自己的意志。") == "但AI根本没有自己的意志。"
+    assert strip_music_tags("but [music] AI has no will.") == "but AI has no will."
+    assert strip_music_tags("hola [Música] mundo") == "hola mundo"
+    # Spoken word "музыка" / "music" / "音乐" outside brackets must never be deleted
+    assert clean_caption_text("Мне нравится эта музыка.") == "Мне нравится эта музыка."
+    assert clean_caption_text("I love music.") == "I love music."
+    assert clean_caption_text("我喜欢听音乐。") == "我喜欢听音乐。"
+
+    cues = sanitize_cues(
+        [
+            ParsedCue(0, 0, 1200, "[музыка]"),
+            ParsedCue(1, 1300, 3500, "но [музыка] у ИИ нет воли."),
+            ParsedCue(2, 3600, 4500, "【背景音乐】"),
+        ]
+    )
+    assert len(cues) == 1
+    assert cues[0].text == "но у ИИ нет воли."
+
+    # 2) Existing stored videos: study reading_rows strips music tags from text_ru, text_zh, text_en AND tokens
+    raw_ru = "но [музыка] у ИИ вообще нет воли."
+    toks = tokenize_sentence(raw_ru)
+    existing_rows = [
+        {"id": 1, "start_ms": 0, "end_ms": 1200, "text_ru": "[музыка]", "text_ru_stressed": "[му́зыка]", "text_zh": "【音乐】", "text_en": "[music]", "tokens": tokenize_sentence("[музыка]")},
+        {
+            "id": 2,
+            "start_ms": 1300,
+            "end_ms": 4000,
+            "text_ru": raw_ru,
+            "text_ru_stressed": "но [му́зыка] у ИИ вообще́ нет во́ли.",
+            "text_zh": "但[音乐]AI根本没有意志。",
+            "text_en": "but [music] AI has no will.",
+            "tokens": toks,
+        },
+    ]
+    cleaned_ru = reading_rows(existing_rows, "ru")
+    assert len(cleaned_ru) == 1
+    assert cleaned_ru[0]["text_ru"] == "но у ИИ вообще нет воли."
+    assert cleaned_ru[0]["text_ru_stressed"] == "но у ИИ вообще́ нет во́ли."
+    assert cleaned_ru[0]["text_zh"] == "但AI根本没有意志。"
+    assert cleaned_ru[0]["text_en"] == "but AI has no will."
+    assert [t["surface"] for t in cleaned_ru[0]["tokens"]] == ["но", "у", "ИИ", "вообще", "нет", "воли", "."]
+
+    # Also works for English and Spanish videos
+    en_rows = [
+        {"id": 10, "start_ms": 0, "end_ms": 1000, "text_ru": "[Music]", "text_zh": "[音乐]", "text_en": ""},
+        {"id": 11, "start_ms": 1100, "end_ms": 3000, "text_ru": "Hello [Music] world.", "text_zh": "你好【音乐】世界。", "text_en": ""},
+    ]
+    cleaned_en = reading_rows(en_rows, "en")
+    assert len(cleaned_en) == 1
+    assert cleaned_en[0]["text_ru"] == "Hello world."
+    assert cleaned_en[0]["text_zh"] == "你好世界。"

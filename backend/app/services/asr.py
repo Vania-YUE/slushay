@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.db import ROOT_DIR
-from app.services.captions import ParsedCue, TimedWord, norm_match_token
+from app.services.captions import ParsedCue, TimedWord, clean_caption_text, norm_match_token
 
 _MODEL_LOCK = threading.Lock()
 _MODELS: dict[str, Any] = {}
@@ -296,7 +296,7 @@ def transcribe_audio_with_whisper(
     for seg in segments_iter:
         if cancel_check and cancel_check():
             raise InterruptedError("cancelled")
-        text = (seg.text or "").strip()
+        text = clean_caption_text(seg.text or "")
         if not text:
             continue
         s_ms = max(0, round(seg.start * 1000))
@@ -306,7 +306,7 @@ def transcribe_audio_with_whisper(
         seg_words = getattr(seg, "words", None) or []
         if seg_words:
             for w in seg_words:
-                w_txt = (w.word or "").strip()
+                w_txt = clean_caption_text(w.word or "")
                 if not w_txt:
                     continue
                 ws = max(0, round(w.start * 1000))

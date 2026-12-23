@@ -156,8 +156,8 @@ def caption_status(video_id: int, study: bool = False):
         except Exception:
             d["diagnostics"] = {}
         language = d.get("language_code") or "ru"
-        if study and language == "ru" and d["sentence_count"]:
-            visible = reading_counts(conn, video_id, d)
+        if study and d["sentence_count"]:
+            visible = reading_counts(conn, video_id, d, language)
             if d["pipeline_stage"] == "TRANSLATING":
                 d["translations"] = [{k: s[k] for k in ("id", "text_zh", "text_en")}
                                      for s in visible if s["text_zh"] or s["text_en"]]

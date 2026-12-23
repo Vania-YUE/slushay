@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from app.services.captions import MUSIC_TAG_RE, strip_music_tags
+
 _RU = re.compile("[А-Яа-яЁё]")
 _EN = re.compile("[A-Za-z]")
 _ZH = re.compile("[\u3400-\u9fff]")
@@ -46,13 +48,44 @@ def _source(row: dict) -> dict:
     return result
 
 
+def _strip_music_from_row(row: dict) -> dict | None:
+    """Non-destructively hide [музыка]/[Music]/[音乐]/【音乐】/♪ from stored sentences & tokens."""
+    fields = ("text_ru", "text_ru_stressed", "text_zh", "text_en")
+    if not any(MUSIC_TAG_RE.search(str(row.get(k) or "")) for k in fields):
+        return row
+    out = dict(row)
+    token_src = str(row.get("source_line") or row.get("text_ru") or "")
+    for k in fields:
+        if k in out and out[k]:
+            out[k] = strip_music_tags(str(out[k]))
+    if not str(out.get("text_ru") or "").strip():
+        return None
+    if "tokens" in row and isinstance(row["tokens"], list) and MUSIC_TAG_RE.search(token_src):
+        spans = [(m.start(), m.end()) for m in MUSIC_TAG_RE.finditer(token_src)]
+        kept: list[dict] = []
+        skipped_prev = False
+        for tok in row["tokens"]:
+            sc = tok.get("start_char")
+            ec = tok.get("end_char")
+            if sc is not None and ec is not None and any(sc < hi and ec > lo for lo, hi in spans):
+                skipped_prev = True
+                continue
+            if skipped_prev and kept and tok.get("is_punctuation") and str(tok.get("surface") or "") in ",.;:!?…":
+                tok = dict(tok)
+                tok["start_char"] = kept[-1]["end_char"]
+            skipped_prev = False
+            kept.append(tok)
+        out["tokens"] = kept
+    return out
+
+
 def reading_rows(rows: list[dict], language: str) -> list[dict]:
-    """One selectable row per Russian sentence, even on bilingual source tracks."""
+    """One selectable row per sentence, stripping non-speech music tags across all languages."""
     if language != "ru":
-        return rows
+        return [item for r in rows if (item := _strip_music_from_row(r)) is not None]
     texts = [_SOUND.sub("", r["text_ru"]).strip() for r in rows]
     if not any(_RU.search(t) for t in texts):
-        return rows  # A wrong-language import must still be recoverable.
+        return [item for r in rows if (item := _strip_music_from_row(r)) is not None]  # A wrong-language import must still be recoverable.
     visible: list[dict] = []
     mixed = any(_EN.search(t) and not _RU.search(t) for t in texts)
     attached: set[str] = set()
@@ -62,7 +95,9 @@ def reading_rows(rows: list[dict], language: str) -> list[dict]:
         if english_frame and len(_EN.findall(text)) >= len(_RU.findall(text)) and _RU.search(text):
             text = _RU.sub("", text).strip()
         if _RU.search(text) or (text and not any(c.isalpha() for c in text) and any(c.isdigit() for c in text)):
-            visible.append(_source(row))
+            cleaned = _strip_music_from_row(_source(row))
+            if cleaned is not None:
+                visible.append(cleaned)
             attached.clear()
             continue
         if not visible or not text:
@@ -78,7 +113,7 @@ def reading_rows(rows: list[dict], language: str) -> list[dict]:
         # a translation. Only directly aligned tracks / translated fields are shown.
         attached.add(column)
         main["follow_end_ms"] = max(end, row["end_ms"])
-    return visible or rows
+    return visible or [item for r in rows if (item := _strip_music_from_row(r)) is not None]
 
 
 def reading_counts(conn, video_id: int, result: dict, language: str = "ru") -> list[dict]:
