@@ -25,7 +25,7 @@ from app.schemas import (
     CatalogTopicUpdate,
     CatalogUnpublishRequest,
 )
-from app.tenancy import fetch_accessible_video, user_id
+from app.tenancy import fetch_accessible_video, local_mode, user_id
 
 router = APIRouter(prefix="/api", tags=["catalog"])
 
@@ -213,6 +213,17 @@ def _serve_range_file(path: Path, request: Request, mode: str) -> Response:
     )
 
 
+def _local_media_url(video_id: int, mode: str, *, include_redirect: bool = False) -> tuple[str, int]:
+    base = f"/api/videos/{video_id}/media?mode={mode}"
+    if include_redirect:
+        base += "&resolve=redirect"
+    if local_mode():
+        return base, 0
+    ttl = 7200
+    token = auth.issue_media_token(user_id(), video_id, mode, ttl_sec=ttl)
+    return f"{base}&mt={token}", ttl
+
+
 def _resolve_cover_url(video_id: int, cover_key: str, thumbnail_url: str) -> str:
     key = (cover_key or "").strip()
     if key:
@@ -224,7 +235,8 @@ def _resolve_cover_url(video_id: int, cover_key: str, thumbnail_url: str) -> str
             if presigned:
                 return presigned
             if storage.resolve_local_path(key):
-                return f"/api/videos/{video_id}/media?mode=cover"
+                url, _ = _local_media_url(video_id, "cover")
+                return url
         except Exception:
             pass
     return thumbnail_url or ""
@@ -511,9 +523,10 @@ def get_video_media(
         if not local_path or not local_path.is_file():
             raise HTTPException(404, "媒体文件不存在")
         if resolve == "json" and not request.headers.get("range"):
+            local_url, ttl = _local_media_url(video_id, mode, include_redirect=True)
             return {
-                "url": f"/api/videos/{video_id}/media?mode={mode}&resolve=redirect",
-                "expires_in": 0,
+                "url": local_url,
+                "expires_in": ttl,
                 "mode": mode,
                 "source": "local",
             }
@@ -522,9 +535,10 @@ def get_video_media(
     cached_path = _ensure_cached_personal_media(video, mode)
     if cached_path and cached_path.is_file():
         if resolve == "json" and not request.headers.get("range"):
+            local_url, ttl = _local_media_url(video_id, mode, include_redirect=True)
             return {
-                "url": f"/api/videos/{video_id}/media?mode={mode}&resolve=redirect",
-                "expires_in": 0,
+                "url": local_url,
+                "expires_in": ttl,
                 "mode": mode,
                 "source": "local",
             }

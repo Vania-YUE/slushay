@@ -1,4 +1,6 @@
 export type LearningLanguage = 'ru' | 'en' | 'es';
+export type SourcePlatform = 'catalog' | 'youtube' | 'bilibili' | 'podcast' | 'generic' | 'direct' | 'local';
+export type CefrLevel = '' | 'A1' | 'A2' | 'B1' | 'B2' | 'C1';
 export type MasteryStatus = 'New' | 'Learning' | 'Reviewing' | 'Known' | 'Ignored';
 export type StressMode = 'off' | 'new_only' | 'reliable';
 export type DisplayMode = 'all' | 'source_zh' | 'source_en' | 'source_only' | 'blind';
@@ -155,6 +157,65 @@ export interface VideoItem {
   sentence_count?: number;
   created_at: string;
   updated_at: string;
+  source_platform?: SourcePlatform;
+  source_id?: string;
+  source_meta_json?: string;
+  visibility?: 'private' | 'catalog';
+  topic_slug?: string;
+  cefr_level?: CefrLevel;
+  catalog_order?: number;
+  published_at?: string;
+  media_audio_key?: string;
+  media_video_key?: string;
+  cover_key?: string;
+  cover_url?: string;
+  in_shelf?: boolean;
+  read_only_content?: boolean;
+}
+
+export interface CatalogTopic {
+  id: number;
+  language_code: LearningLanguage;
+  slug: string;
+  name: string;
+  description: string;
+  icon: string;
+  accent_color: string;
+  sort_order: number;
+  is_active: boolean;
+  lesson_count: number;
+}
+
+export interface CatalogLesson {
+  id: number;
+  title: string;
+  channel: string;
+  language_code: LearningLanguage;
+  source_platform: SourcePlatform;
+  source_id: string;
+  visibility: 'catalog' | 'private';
+  topic_slug: string;
+  cefr_level: CefrLevel;
+  catalog_order: number;
+  published_at: string;
+  duration_ms: number;
+  thumbnail_url: string;
+  cover_url: string;
+  sentence_count: number;
+  translated_count: number;
+  media_audio_available: boolean;
+  media_video_available: boolean;
+  last_position_ms: number;
+  playback_rate: number;
+  subtitle_offset_ms: number;
+  in_shelf: boolean;
+}
+
+export interface MediaResolveResponse {
+  url: string;
+  expires_in: number;
+  mode: 'audio' | 'video' | 'cover';
+  source: 's3' | 'local';
 }
 
 export type StressConfidence = 'VERIFIED' | 'MULTIPLE_ACCEPTED' | 'AMBIGUOUS' | 'PREDICTED' | 'UNKNOWN';

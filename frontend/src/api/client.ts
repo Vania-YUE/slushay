@@ -3,6 +3,9 @@ import type {
   AsrCapabilitiesResponse,
   CaptionDiagnostics,
   CaptionPreviewResponse,
+  CatalogLesson,
+  CatalogTopic,
+  CefrLevel,
   ColloquialExpressionItem,
   CompareTranslationItem,
   CorpusItem,
@@ -11,6 +14,7 @@ import type {
   LearningLanguage,
   LocalDictPackItem,
   MasteryStatus,
+  MediaResolveResponse,
   MorphAnalysisResponse,
   ReverifyStressResponse,
   SemanticResegmentResponse,
@@ -27,35 +31,122 @@ import type {
   YouTubeSettingsResponse,
 } from '../types';
 
-import { request, type Account, type Quota } from './session';
+import { request, type Account, type AuthTokenResult, type Quota } from './session';
+import { offlineCache } from '../offline/offlineCache';
 
 export const api = {
   me: (signal?: AbortSignal) => request<Account>('/api/auth/me', { signal }),
   login: (username: string, password: string) =>
-    request<{ access_token: string; expires_in: number }>('/api/auth/login', {
+    request<AuthTokenResult>('/api/auth/login', {
       method: 'POST', body: JSON.stringify({ username, password }),
     }),
   register: (username: string, password: string, invite_code?: string) =>
     request<Account>('/api/auth/register', {
       method: 'POST', body: JSON.stringify({ username, password, invite_code }),
     }),
+  logout: (refresh_token?: string | null, all_devices = false) =>
+    request<{ ok: boolean; revoked: number }>('/api/auth/logout', {
+      method: 'POST', body: JSON.stringify({ refresh_token: refresh_token || null, all_devices }),
+    }),
   quota: (signal?: AbortSignal) => request<Quota>('/api/quota/me', { signal }),
+
+  // Catalog (Built-in Discover & Hosted Media)
+  listCatalogTopics: (languageCode: LearningLanguage | 'all' = 'all') =>
+    request<CatalogTopic[]>(`/api/catalog/topics?language_code=${encodeURIComponent(languageCode)}`),
+  listCatalogLessons: (params?: {
+    language_code?: LearningLanguage | 'all';
+    topic?: string;
+    level?: CefrLevel | 'all';
+    q?: string;
+    in_shelf?: boolean;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.language_code && params.language_code !== 'all') sp.set('language_code', params.language_code);
+    if (params?.topic && params.topic !== 'all') sp.set('topic', params.topic);
+    if (params?.level && params.level !== 'all') sp.set('level', params.level);
+    if (params?.q?.trim()) sp.set('q', params.q.trim());
+    if (typeof params?.in_shelf === 'boolean') sp.set('in_shelf', String(params.in_shelf));
+    const qs = sp.toString();
+    return request<CatalogLesson[]>(`/api/catalog/lessons${qs ? '?' + qs : ''}`);
+  },
+  toggleCatalogShelf: (videoId: number, inShelf: boolean) =>
+    request<{ video_id: number; in_shelf: boolean }>(`/api/catalog/lessons/${videoId}/shelf`, {
+      method: 'POST',
+      body: JSON.stringify({ in_shelf: inShelf }),
+    }),
+  resolveVideoMedia: (videoId: number, mode: 'audio' | 'video' | 'cover' = 'audio') =>
+    request<MediaResolveResponse>(`/api/videos/${videoId}/media?mode=${mode}&resolve=json`),
+  publishCatalogLesson: (
+    videoId: number,
+    payload: {
+      topic_slug: string;
+      cefr_level?: CefrLevel;
+      catalog_order?: number;
+      max_video_height?: number;
+      audio_bitrate?: string;
+      video_bitrate?: string;
+      include_video?: boolean;
+      sync?: boolean;
+    },
+  ) =>
+    request<Record<string, unknown>>(`/api/catalog/lessons/${videoId}/publish`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  unpublishCatalogLesson: (videoId: number, deleteMedia = false) =>
+    request<{ unpublished: boolean; video_id: number }>(`/api/catalog/lessons/${videoId}/unpublish`, {
+      method: 'POST',
+      body: JSON.stringify({ delete_media: deleteMedia }),
+    }),
 
   // Languages
   listLanguages: () => request<LanguageConfig[]>('/api/languages'),
 
   // Videos
-  listVideos: (languageCode?: LearningLanguage | 'all') =>
-    request<VideoItem[]>(
+  listVideos: async (languageCode?: LearningLanguage | 'all') => {
+    const path =
       languageCode && languageCode !== 'all'
         ? `/api/videos?study=true&language_code=${encodeURIComponent(languageCode)}`
-        : '/api/videos?study=true',
-    ),
+        : '/api/videos?study=true';
+    try {
+      const rows = await request<VideoItem[]>(path);
+      if (!languageCode || languageCode === 'all') {
+        void offlineCache.saveVideos(rows);
+      }
+      return rows;
+    } catch (err) {
+      if (!navigator.onLine) {
+        const cached = await offlineCache.getVideos();
+        if (cached) {
+          return !languageCode || languageCode === 'all'
+            ? cached
+            : cached.filter((v) => v.language_code === languageCode);
+        }
+      }
+      throw err;
+    }
+  },
   createVideo: (payload: { url: string; title?: string; channel?: string; language_code?: LearningLanguage | 'auto' }) =>
     request<VideoItem>('/api/videos', { method: 'POST', body: JSON.stringify(payload) }),
   seedSampleVideo: (languageCode: LearningLanguage = 'ru') =>
     request<VideoItem>(`/api/videos/seed-sample?language_code=${encodeURIComponent(languageCode)}`, { method: 'POST' }),
-  getVideo: (id: number, study = true) => request<{ video: VideoItem; sentences: SentenceItem[] }>(`/api/videos/${id}?study=${study}`),
+  getVideo: async (id: number, study = true) => {
+    try {
+      const data = await request<{ video: VideoItem; sentences: SentenceItem[] }>(`/api/videos/${id}?study=${study}`);
+      if (data?.video && data?.sentences?.length) {
+        void offlineCache.saveLesson(data.video, data.sentences);
+      }
+      return data;
+    } catch (err) {
+      if (!navigator.onLine) {
+        const cached = await offlineCache.getLesson(id);
+        if (cached) {
+          return { video: cached.video, sentences: cached.sentences };
+        }
+      }
+      throw err;
+    }
+  },
   getPipelineStatus: (id: number, study = true) =>
     request<{
       state: string;
@@ -263,18 +354,41 @@ export const api = {
         }
       >
     >(`/api/corpus/notes?language_code=${encodeURIComponent(language)}`),
-  reviewQueue: (language: LearningLanguage | 'all') =>
-    request<CorpusItem[]>(`/api/corpus/review?language_code=${encodeURIComponent(language)}`),
+  reviewQueue: async (language: LearningLanguage | 'all') => {
+    try {
+      const rows = await request<CorpusItem[]>(`/api/corpus/review?language_code=${encodeURIComponent(language)}`);
+      return rows;
+    } catch (err) {
+      if (!navigator.onLine) {
+        const cached = await offlineCache.getCorpusItems(language);
+        if (cached) return cached;
+      }
+      throw err;
+    }
+  },
   rateItem: (id: number, language: LearningLanguage, rating: number) =>
     request<{interval_days: number}>(`/api/corpus/review/${id}?language_code=${encodeURIComponent(language)}&rating=${rating}`, {method:'POST'}),
-  listCorpus: (params?: { item_type?: string; status?: string; q?: string; language_code?: LearningLanguage | 'all' }) => {
+  listCorpus: async (params?: { item_type?: string; status?: string; q?: string; language_code?: LearningLanguage | 'all' }) => {
     const usp = new URLSearchParams();
     if (params?.item_type) usp.set('item_type', params.item_type);
     if (params?.status) usp.set('status', params.status);
     if (params?.q) usp.set('q', params.q);
     if (params?.language_code) usp.set('language_code', params.language_code);
     const qs = usp.toString();
-    return request<CorpusItem[]>(`/api/corpus/items${qs ? `?${qs}` : ''}`);
+    const cacheLang = params?.language_code || 'all';
+    try {
+      const rows = await request<CorpusItem[]>(`/api/corpus/items${qs ? `?${qs}` : ''}`);
+      if (!params?.q && !params?.item_type && !params?.status) {
+        void offlineCache.saveCorpusItems(cacheLang, rows);
+      }
+      return rows;
+    } catch (err) {
+      if (!navigator.onLine) {
+        const cached = await offlineCache.getCorpusItems(cacheLang);
+        if (cached) return cached;
+      }
+      throw err;
+    }
   },
   createCorpusItem: (payload: Partial<CorpusItem> & { text_ru: string }) =>
     request<CorpusItem>('/api/corpus/items', { method: 'POST', body: JSON.stringify(payload) }),

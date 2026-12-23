@@ -1,13 +1,17 @@
-import { preferences } from '../api/session';
+import { preferences, type Account } from '../api/session';
 import { Brand } from './Brand';
+import { CatalogPublishModal } from './CatalogPublishModal';
 import { ModeButtons, Skeleton, Toast } from './Studio';
 import { ThemeToggleButton } from './ThemeToggleButton';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './workbench.css';
 import { LocalMediaAdapter } from '../media/localMediaAdapter';
+import { StreamMediaAdapter, type StreamMediaMode } from '../media/streamMediaAdapter';
 import {
   StickyNote, RotateCw, SlidersHorizontal, X, MonitorPlay, BookOpenText, ArrowLeft,
   BookMarked,
+  CloudUpload,
+  Headphones,
   SkipBack,
   SkipForward,
   ExternalLink,
@@ -23,9 +27,11 @@ import {
   Settings,
   Sparkles,
   Target,
+  Video,
   Volume1,
   Volume2,
   VolumeX,
+  WifiOff,
   Wrench,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -42,6 +48,7 @@ import {
   SubtitleSyncEngine,
 } from '../media/subtitleSyncEngine';
 import type {
+  CatalogTopic,
   CompareTranslationItem,
   DisplayMode,
   LanguageConfig,
@@ -64,6 +71,8 @@ import { VideoInsightsModal } from './VideoInsightsModal';
 import { WordInspector } from './WordPopover';
 
 interface WorkbenchViewProps {
+  user?: Account;
+  catalogTopics?: CatalogTopic[];
   videoId: number;
   initialSeekMs?: number;
   languages: LanguageConfig[];
@@ -175,6 +184,8 @@ function formatOffsetSec(ms: number): string {
 }
 
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
+  user,
+  catalogTopics = [],
   videoId,
   initialSeekMs,
   languages,
@@ -204,6 +215,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const engineRef = useRef<SubtitleSyncEngine>(new SubtitleSyncEngine());
   const loopResumeTimerRef = useRef<number | null>(null);
   const [localFile, setLocalFile] = useState<File | null>(null);
+  const [streamMode, setStreamMode] = useState<StreamMediaMode>('audio');
+  const [streamSwitching, setStreamSwitching] = useState(false);
+  const [showPublishModal, setShowPublishModal] = useState(false);
+  const [isOffline, setIsOffline] = useState(() => typeof navigator !== 'undefined' && !navigator.onLine);
   const [rates, setRates] = useState(RATES);
   const [attempt, setAttempt] = useState(0);
   const [rawLines, setRawLines] = useState(false);
@@ -777,13 +792,69 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     commitActiveHighlight,
   ]);
 
-  // Mount YouTubeAdapter when video loads
+  useEffect(() => {
+    const goOnline = () => setIsOffline(false);
+    const goOffline = () => setIsOffline(true);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  const isStreamHosted = Boolean(
+    video &&
+      video.channel !== 'Слушай Built-in Fixture' &&
+      (video.media_audio_key ||
+        video.media_video_key ||
+        (video.source_platform && video.source_platform !== 'youtube')),
+  );
+  const isReadOnlyContent = Boolean(video?.read_only_content);
+  const isAdmin = user?.role === 'admin';
+  const canSwitchAudioVideo = Boolean(
+    isStreamHosted &&
+      !localFile &&
+      (Boolean(video?.media_audio_key && video?.media_video_key) ||
+        ['bilibili', 'podcast', 'generic', 'direct'].includes(video?.source_platform || '')),
+  );
+
+  const handleSwitchStreamMode = useCallback(async () => {
+    const adapter = adapterRef.current;
+    if (!(adapter instanceof StreamMediaAdapter) || streamSwitching) return;
+    const nextMode: StreamMediaMode = streamMode === 'video' ? 'audio' : 'video';
+    setStreamSwitching(true);
+    try {
+      await adapter.switchMode(nextMode);
+      setStreamMode(nextMode);
+    } catch {
+      setNotice(nextMode === 'video' ? '当前课程暂无视频画面，已保持省流音频模式' : '切换音画模式失败，请稍后重试');
+    } finally {
+      setStreamSwitching(false);
+    }
+  }, [streamMode, streamSwitching]);
+
+  // Mount YouTubeAdapter / LocalMediaAdapter / StreamMediaAdapter when video loads
   useEffect(() => {
     if (!video || !playerContainerRef.current) return;
+    const useStream = !localFile && isStreamHosted;
+    const initialMode: StreamMediaMode = video.media_video_key ? 'video' : 'audio';
+    if (useStream) setStreamMode(initialMode);
+
     const source = localFile ? URL.createObjectURL(localFile) : video.youtube_id;
     const adapter: PlayerAdapter = localFile
       ? new LocalMediaAdapter(playerContainerRef.current)
-      : new YouTubeAdapter(playerContainerRef.current);
+      : useStream
+        ? new StreamMediaAdapter(playerContainerRef.current, {
+            videoId: video.id,
+            title: video.title,
+            channel: video.channel,
+            coverUrl: video.cover_url || video.thumbnail_url,
+            initialMode,
+            resolveMedia: (mode) => api.resolveVideoMedia(video.id, mode),
+            onModeChange: (m) => setStreamMode(m),
+          })
+        : new YouTubeAdapter(playerContainerRef.current);
     playerStateRef.current = 'unstarted';
     setPlayerState('unstarted');
     engineRef.current.onUserSeek();
@@ -854,11 +925,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       adapterRef.current = null;
       if (loopResumeTimerRef.current) window.clearTimeout(loopResumeTimerRef.current);
     };
-  }, [video?.id, video?.youtube_id, localFile, attempt]);
+  }, [video?.id, video?.youtube_id, video?.media_audio_key, video?.media_video_key, video?.source_platform, localFile, isStreamHosted, attempt]);
 
   // 60fps requestAnimationFrame sync while playing; low-frequency fallback when paused/buffering/ended
   useEffect(() => {
-    if (['unstarted', 'error'].includes(playerState) || (playerState === 'cued' && !localFile)) return;
+    if (['unstarted', 'error'].includes(playerState) || (playerState === 'cued' && !localFile && !isStreamHosted)) return;
 
     if (playerState === 'playing') {
       let rafId = 0;
@@ -881,7 +952,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       syncFrame();
     }, 250);
     return () => window.clearInterval(timer);
-  }, [playerState, localFile, syncFrame]);
+  }, [playerState, localFile, isStreamHosted, syncFrame]);
 
   // Maintain a small pending patch and flush even when the clock never stops advancing.
   const flush = useCallback(async () => {
@@ -2416,6 +2487,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
         <div className="flex items-center gap-1.5 shrink-0">
           <ModeButtons focus={focusMode} toggle={()=>setFocusMode(v=>!v)}/>
+          {isAdmin && !isReadOnlyContent && video.channel !== 'Слушай Built-in Fixture' && (
+            <button
+              aria-label={video.visibility === 'catalog' ? '管理精选设置' : '发布到精选库'}
+              data-tip={video.visibility === 'catalog' ? '管理精选设置' : '发布到精选库'}
+              onClick={() => setShowPublishModal(true)}
+              className="px-2.5 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer"
+              style={{ borderColor: video.visibility === 'catalog' ? 'var(--accent)' : 'var(--border-subtle)', color: video.visibility === 'catalog' ? 'var(--accent)' : undefined }}
+            >
+              <CloudUpload size={13} />
+              {video.visibility === 'catalog' ? '已精选' : '发布精选'}
+            </button>
+          )}
           <button
             aria-label="深度分析" data-tip="深度分析" onClick={() => setShowInsights(true)}
             className="px-2.5 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer"
@@ -2450,6 +2533,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       </header>
 
       {/* Main Resizable Split Pane (45% / 55% default) */}
+      {isOffline && (
+        <div className="study-offline-bar" role="status">
+          <WifiOff size={14} />
+          <span>离线只读模式 · 已加载本地缓存字幕与词卡</span>
+        </div>
+      )}
       {(notice || savingFailed) && <div className="study-warning" role="alert">
         {notice || '进度尚未保存，正在重试连接…'}
         {notice && <button onClick={() => setNotice('')} aria-label="关闭提示"><X size={16}/></button>}
@@ -2665,10 +2754,24 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               </button>
 
               <button className="study-options" aria-label="练习设置及音量" data-tip="练习设置及音量" onClick={() => setDrillOptions(v => !v)} aria-expanded={drillOptions}><SlidersHorizontal size={14}/>练习设置</button>
-              <button className="study-local" aria-label={localFile ? "切回 YouTube" : "本地播放"} title={localFile?.name || "临时播放本地音视频，仅在本机读取"} onClick={() => {
+              {canSwitchAudioVideo && (
+                <button
+                  type="button"
+                  className="study-options"
+                  aria-label={streamMode === 'video' ? '切到省流音频模式' : '切到视频画面模式'}
+                  aria-busy={streamSwitching}
+                  disabled={streamSwitching}
+                  data-tip={streamMode === 'video' ? '省流音频模式' : '视频画面模式'}
+                  onClick={() => void handleSwitchStreamMode()}
+                >
+                  {streamMode === 'video' ? <Headphones size={14} /> : <Video size={14} />}
+                  <span>{streamSwitching ? '切换中…' : streamMode === 'video' ? '切音频' : '看视频'}</span>
+                </button>
+              )}
+              <button className="study-local" aria-label={localFile ? (isStreamHosted ? "切回托管媒体" : "切回 YouTube") : "本地播放"} title={localFile?.name || "临时播放本地音视频，仅在本机读取"} onClick={() => {
                 if (localFile) setLocalFile(null);
                 else document.getElementById('study-file')?.click();
-              }}><MonitorPlay size={14}/><span>{localFile ? "切回 YouTube" : "本地播放"}</span></button>
+              }}><MonitorPlay size={14}/><span>{localFile ? (isStreamHosted ? "切回托管媒体" : "切回 YouTube") : "本地播放"}</span></button>
               <input id="study-file" type="file" hidden accept="audio/*,video/*" onChange={e => {
                 if (e.target.files?.[0]) setLocalFile(e.target.files[0]); e.target.value='';
               }}/>
@@ -2975,7 +3078,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </div>
 
             </div>}
-            {sentences.length > 0 && <div className="caption-actions" role="group" aria-label="字幕管理">
+            {sentences.length > 0 && !isReadOnlyContent && <div className="caption-actions" role="group" aria-label="字幕管理">
             {readingOptions && <button
               onClick={() => openImportModal('youtube_transcript')} data-tip="手动添加字幕" aria-label="导入字幕"
               className="px-2.5 py-1 rounded border flex items-center gap-1 cursor-pointer"
@@ -3400,6 +3503,61 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           applyResult={upgradeResult}
           onApply={applySemanticUpgrade}
           onClose={() => setShowUpgradeModal(false)}
+        />
+      )}
+
+      {/* Mobile One-Hand Intensive Listening Bar (<= 760px) */}
+      <nav className="study-mobile-bar" aria-label="移动端精听控制">
+        <button type="button" aria-label="上一句" onClick={playPrev}>
+          <SkipBack size={18} />
+        </button>
+        <button type="button" aria-label="重播当前句" onClick={replayCurrent}>
+          <RotateCcw size={17} />
+        </button>
+        <button
+          type="button"
+          className="mobile-play-btn"
+          aria-label="播放/暂停"
+          aria-pressed={playerState === 'playing'}
+          onClick={togglePlay}
+        >
+          {playerState === 'playing' ? <Pause size={18} /> : <Play size={18} />}
+        </button>
+        <button
+          type="button"
+          aria-label="单句循环"
+          aria-pressed={singleLoop}
+          onClick={() => setSingleLoop((v) => !v)}
+        >
+          <Repeat size={17} />
+        </button>
+        <button
+          type="button"
+          aria-label="切换倍速"
+          onClick={() => {
+            const mobileRates = [0.75, 1, 1.25, 1.5];
+            const idx = mobileRates.indexOf(playbackRate);
+            const next = mobileRates[(idx + 1) % mobileRates.length];
+            handleChangePlaybackRate(next);
+          }}
+        >
+          {playbackRate}x
+        </button>
+        <button
+          type="button"
+          aria-label="偏移微调"
+          onClick={() => adjustSubtitleOffset(subtitleOffsetMs === 0 ? -200 : subtitleOffsetMs < 0 ? 200 : 0)}
+        >
+          {subtitleOffsetMs === 0 ? '0s' : formatOffsetSec(subtitleOffsetMs)}
+        </button>
+      </nav>
+
+      {showPublishModal && video && (
+        <CatalogPublishModal
+          video={video}
+          topics={catalogTopics}
+          onClose={() => setShowPublishModal(false)}
+          onUpdated={() => loadData(true)}
         />
       )}
 

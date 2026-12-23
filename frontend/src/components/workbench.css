@@ -505,3 +505,47 @@
   .study:has(.study-inspector.is-open) .study-return{bottom:calc(min(46dvh,420px) + 12px)}
   .study .study-fixture[data-idle=true] > span{display:none}
 }
+
+/* Phase 3: Offline Banner & Mobile One-Hand Intensive Listening Bar */
+.study-offline-bar{display:flex;align-items:center;justify-content:center;gap:8px;padding:6px 12px;font-size:12px;font-weight:600;background:var(--accent-soft);color:var(--accent);border-bottom:var(--line)}
+.study-mobile-bar{display:none}
+@media (max-width:760px){
+  .study-mobile-bar{
+    display:grid;
+    grid-template-columns:repeat(6,minmax(0,1fr));
+    gap:4px;
+    position:fixed;
+    left:0;
+    right:0;
+    bottom:0;
+    z-index:24;
+    padding:6px 8px calc(6px + env(safe-area-inset-bottom));
+    background:color-mix(in srgb,var(--bg-panel) 95%,transparent);
+    backdrop-filter:blur(10px);
+    border-top:var(--line);
+    box-shadow:0 -6px 24px #0002;
+  }
+  .study-mobile-bar button{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    min-height:44px;
+    border:0;
+    border-radius:10px;
+    color:var(--text-secondary);
+    font-size:12px;
+    font-weight:650;
+    font-variant-numeric:tabular-nums;
+  }
+  .study-mobile-bar button[aria-pressed=true]:not(.mobile-play-btn){
+    background:var(--accent-soft);
+    color:var(--accent);
+  }
+  .study-mobile-bar .mobile-play-btn{
+    background:var(--accent);
+    color:var(--study-on-accent);
+  }
+  .study .study-transcript{padding-bottom:calc(78px + env(safe-area-inset-bottom))}
+  .study .study-return{bottom:calc(68px + env(safe-area-inset-bottom))}
+  .study:has(.study-inspector.is-open) .study-mobile-bar{display:none}
+}

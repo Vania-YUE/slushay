@@ -48,6 +48,23 @@ def _issue_access_token(uid: int, now: datetime) -> tuple[str, int]:
     return token, ttl
 
 
+def issue_media_token(uid: int, video_id: int, mode: str, ttl_sec: int = 7200) -> str:
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {
+            "sub": str(uid),
+            "iat": now,
+            "iss": "slushay",
+            "purpose": "media",
+            "vid": int(video_id),
+            "mode": str(mode),
+            "exp": now + timedelta(seconds=max(60, int(ttl_sec))),
+        },
+        signing_key(),
+        algorithm="HS256",
+    )
+
+
 def _create_refresh_token(conn: sqlite3.Connection, uid: int, now: datetime, *, family_id: str | None = None, device_label: str = "") -> tuple[str, str, int]:
     raw = secrets.token_urlsafe(48)
     token_hash = _hash_refresh(raw)
@@ -111,12 +128,32 @@ def lookup(request: Request):
         uid = ADMIN_ID
     else:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        media_token = (request.query_params.get("mt") or "").strip()
+        is_media_route = (
+            request.method in ("GET", "HEAD")
+            and request.url.path.startswith("/api/videos/")
+            and request.url.path.endswith("/media")
+        )
         try:
-            if scheme.lower() != "bearer":
+            if scheme.lower() == "bearer" and token:
+                claims = jwt.decode(token, signing_key(), algorithms=["HS256"], issuer="slushay",
+                                    options={"require": ["sub", "exp", "iat"]})
+                if claims.get("purpose") == "media":
+                    raise ValueError("media token cannot be used as bearer")
+                uid = int(claims["sub"])
+            elif is_media_route and media_token:
+                claims = jwt.decode(media_token, signing_key(), algorithms=["HS256"], issuer="slushay",
+                                    options={"require": ["sub", "exp", "iat", "purpose", "vid", "mode"]})
+                if claims.get("purpose") != "media":
+                    raise ValueError("invalid media token purpose")
+                parts = request.url.path.strip("/").split("/")
+                req_vid = int(parts[2]) if len(parts) == 4 else -1
+                req_mode = (request.query_params.get("mode") or "audio").strip()
+                if int(claims["vid"]) != req_vid or str(claims["mode"]) != req_mode:
+                    raise ValueError("media token scope mismatch")
+                uid = int(claims["sub"])
+            else:
                 raise ValueError
-            claims = jwt.decode(token, signing_key(), algorithms=["HS256"], issuer="slushay",
-                                options={"require": ["sub", "exp", "iat"]})
-            uid = int(claims["sub"])
         except (jwt.InvalidTokenError, ValueError, TypeError):
             raise HTTPException(401, "需要有效的登录凭据", headers={"WWW-Authenticate": "Bearer"})
         if not 0 < uid < 2**63:

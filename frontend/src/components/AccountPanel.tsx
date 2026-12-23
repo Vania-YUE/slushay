@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowDownToLine, LogOut, RefreshCw, AudioLines, Languages } from 'lucide-react';
 import { api } from '../api/client';
-import { accessToken, signOut, type Account, type Quota } from '../api/session';
+import { hasPersistentSession, signOut, type Account, type Quota } from '../api/session';
 import { useInstallPrompt } from '../pwa';
 
 function duration(seconds: number) {
@@ -40,8 +40,10 @@ export function AccountPanel({ user }: { user: Account }) {
       <div className="account-user">
         <span className="account-avatar" aria-hidden="true">{user.username[0].toUpperCase()}</span>
         <strong>{user.username}</strong>
-        <span className="account-role">{!accessToken ? '本机免登录' : user.role === 'admin' ? '管理员' : '个人账号'}</span>
-        {accessToken && <button onClick={signOut}><LogOut size={16}/>退出登录</button>}
+        <span className="account-role">{!hasPersistentSession() ? '本机免登录' : user.role === 'admin' ? '管理员' : '个人账号'}</span>
+        {hasPersistentSession() && (
+          <button onClick={() => signOut(false)}><LogOut size={16}/>退出登录</button>
+        )}
       </div>
       <div className="quota-heading">
         <h4>今日剩余 · 站长额度</h4>

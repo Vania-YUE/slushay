@@ -142,3 +142,36 @@ def test_media_range_and_signed_redirect(course, tmp_path, monkeypatch):
     redirect = c.get(url, headers=alice, follow_redirects=False)
     assert redirect.status_code == 302 and redirect.headers["location"] == signed
     store.presign_get.assert_called_with(key)
+
+
+def test_media_scoped_token_auth_in_multi_mode(course, tmp_path):
+    c, admin, alice, _, vid = course
+    key = "catalog/stream_token.mp3"
+    path = tmp_path / "stream_token.mp3"
+    path.write_bytes(b"abcdefghij")
+    object_storage.get_storage().put_file(key, path)
+    with get_conn(system=True) as db:
+        db.execute("UPDATE main.videos SET media_audio_key=? WHERE id=?", (key, vid))
+    assert c.post(f"/api/catalog/lessons/{vid}/publish", headers=admin,
+                  json={"topic_slug": "news", "sync": True}).is_success
+    resolved = c.get(f"/api/videos/{vid}/media?mode=audio&resolve=json", headers=alice).json()
+    assert resolved["source"] == "local"
+    assert "&mt=" in resolved["url"] and resolved["expires_in"] > 0
+
+    # Native <video>/<audio> request without Authorization header succeeds via ?mt=
+    direct = c.get(resolved["url"])
+    assert direct.status_code == 200 and direct.content == b"abcdefghij"
+
+    # Range request with ?mt= succeeds
+    part = c.get(resolved["url"], headers={"Range": "bytes=1-4"})
+    assert part.status_code == 206 and part.content == b"bcde"
+
+    # Scope mismatch (wrong mode or wrong video id) is rejected
+    wrong_mode = resolved["url"].replace("mode=audio", "mode=video")
+    assert c.get(wrong_mode).status_code == 401
+    wrong_vid = resolved["url"].replace(f"/videos/{vid}/", f"/videos/{vid + 999}/")
+    assert c.get(wrong_vid).status_code == 401
+
+    # Media token cannot be reused as general Bearer token
+    mt = resolved["url"].split("&mt=")[1]
+    assert c.get("/api/videos", headers={"Authorization": f"Bearer {mt}"}).status_code == 401

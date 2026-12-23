@@ -1,7 +1,20 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { AudioLines, Eye, EyeOff, ArrowRight, RotateCw, WifiOff } from 'lucide-react';
 import { api } from '../api/client';
-import { ApiError, accessToken, expiresAt, preferences, signIn, signOut, type Account } from '../api/session';
+import {
+  ApiError,
+  cacheAccount,
+  expiresAt,
+  getAccessToken,
+  getRefreshToken,
+  hasPersistentSession,
+  preferences,
+  readCachedAccount,
+  refreshSession,
+  signIn,
+  signOut,
+  type Account,
+} from '../api/session';
 import { App } from '../App';
 import { Brand } from './Brand';
 import { StudioTabs } from './Studio';
@@ -99,10 +112,23 @@ export function SessionGate() {
     api.me(controller.signal).then(user => {
       if (controller.signal.aborted) return;
       if (!user?.id || !user.username) throw new Error('Invalid user');
+      cacheAccount(user);
       preferences.bind(user);
       setState(user);
     }).catch(err => {
-      if (!controller.signal.aborted) setState(err instanceof ApiError && err.status === 401 ? 'login' : 'offline');
+      if (controller.signal.aborted) return;
+      if (err instanceof ApiError && err.status === 401) {
+        setState('login');
+        return;
+      }
+      // Allow offline access to cached lessons & corpus when the user already has a valid local identity
+      const cached = readCachedAccount();
+      if (cached && (!navigator.onLine || hasPersistentSession())) {
+        preferences.bind(cached);
+        setState(cached);
+        return;
+      }
+      setState('offline');
     }).finally(() => clearTimeout(timeout));
     return () => {
       clearTimeout(timeout);
@@ -118,15 +144,28 @@ export function SessionGate() {
   }, [state]);
 
   useEffect(() => {
-    if (!accessToken || !expiresAt) return;
-    const check = () => { if (Date.now() >= expiresAt) signOut(); };
-    const timer = window.setTimeout(signOut, Math.max(0, expiresAt - Date.now()));
-    document.addEventListener('visibilitychange', check);
+    if (!getAccessToken() || !expiresAt) return;
+    const ensureFresh = async () => {
+      const currentExpiry = expiresAt;
+      if (!currentExpiry || Date.now() < currentExpiry - 120_000) return;
+      if (getRefreshToken()) {
+        const ok = await refreshSession();
+        if (!ok && navigator.onLine) signOut();
+      } else if (Date.now() >= currentExpiry) {
+        signOut();
+      }
+    };
+    const delay = Math.max(5_000, expiresAt - Date.now() - 120_000);
+    const timer = window.setTimeout(() => { void ensureFresh(); }, delay);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void ensureFresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearTimeout(timer);
-      document.removeEventListener('visibilitychange', check);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, []);
+  }, [state]);
 
   if (state === 'login') return <AccessForm/>;
   if (state === 'checking') return <main className="access dark" aria-label="正在连接"><AudioLines size={36}/></main>;

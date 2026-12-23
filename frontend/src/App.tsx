@@ -17,7 +17,8 @@ import {
   SPLASH_ENABLED_KEY,
   SPLASH_SOUND_KEY,
 } from './splash/themeSelector';
-import type { LanguageConfig, LearningLanguage, VideoItem } from './types';
+import type { CatalogLesson, CatalogTopic, LanguageConfig, LearningLanguage, VideoItem } from './types';
+import { offlineCache } from './offline/offlineCache';
 import { applyTheme, readInitialDark, toggleThemeWithReveal } from './theme/toggleTheme';
 
 function routeVideo() {
@@ -36,6 +37,8 @@ function parseLibraryFilter(value: string | null, fallback: LearningLanguage | '
 
 export function App({ user }: { user: Account }) {
   const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [catalogTopics, setCatalogTopics] = useState<CatalogTopic[]>([]);
+  const [catalogLessons, setCatalogLessons] = useState<CatalogLesson[]>([]);
   const [languages, setLanguages] = useState<LanguageConfig[]>([]);
   const [activeLanguage, setActiveLanguage] = useState<LearningLanguage>(() =>
     parseLearningLanguage(preferences.getItem('slushay_lang')),
@@ -117,6 +120,24 @@ export function App({ user }: { user: Account }) {
     }
   }, []);
 
+  const refreshCatalog = useCallback(async () => {
+    try {
+      const [topics, lessons] = await Promise.all([
+        api.listCatalogTopics('all'),
+        api.listCatalogLessons({ language_code: 'all' }),
+      ]);
+      setCatalogTopics(topics);
+      setCatalogLessons(lessons);
+      void offlineCache.saveCatalog('all', topics, lessons);
+    } catch {
+      const cached = await offlineCache.getCatalog('all');
+      if (cached) {
+        setCatalogTopics(cached.topics);
+        setCatalogLessons(cached.lessons);
+      }
+    }
+  }, []);
+
   const refreshVideos = useCallback(async () => {
     const id = ++pending.current;
     try {
@@ -130,7 +151,8 @@ export function App({ user }: { user: Account }) {
     } finally {
       if(id === pending.current) setBooting(false);
     }
-  }, []);
+    void refreshCatalog();
+  }, [refreshCatalog]);
 
   useEffect(() => {
     refreshLanguages();
@@ -160,7 +182,7 @@ export function App({ user }: { user: Account }) {
   }, [refreshVideos]);
 
   const handleOpenVideo = (id: number, seekMs?: number) => {
-    const target = videos.find((v) => v.id === id);
+    const target = videos.find((v) => v.id === id) || catalogLessons.find((v) => v.id === id);
     if (target?.language_code) {
       setActiveLanguage(target.language_code);
     }
@@ -189,8 +211,11 @@ export function App({ user }: { user: Account }) {
       <Tooltips/>
       {activeVideoId === null && booting ? <Skeleton/> : activeVideoId === null ? (
         <LibraryView
+          user={user}
           onOpenProxy={user.role === 'admin' ? () => setSettingsTab('sync') : undefined}
           videos={videos}
+          catalogTopics={catalogTopics}
+          catalogLessons={catalogLessons}
           activeLanguage={activeLanguage}
           libraryFilter={libraryFilter}
           languages={languages}
@@ -206,6 +231,8 @@ export function App({ user }: { user: Account }) {
       ) : (
         <WorkbenchView
           key={navigation}
+          user={user}
+          catalogTopics={catalogTopics}
           videoId={activeVideoId}
           initialSeekMs={initialSeekMs}
           languages={languages}
