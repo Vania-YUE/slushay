@@ -394,20 +394,61 @@ function renderTsoiIglaScene(
   drawSnowLayer(ctx, tSec, dark, true, 22);
 }
 
+export interface TroikaMotionState {
+  dist: number;
+  postDist: number;
+  gaitPhase: number;
+}
+
+export const TROIKA_CYCLE_SPAN = HORIZON_W + 96;
+export const TROIKA_POST_SPAN = 95;
+
+/**
+ * Pure frame-delta integrator for the 3-horse Troika.
+ * Guarantees zero position/post/gait teleportation when clicking to boost or when boost eases back down.
+ */
+export function stepTroikaMotion(
+  state: TroikaMotionState,
+  dtSec: number,
+  boosting: boolean,
+  boostElapsedMs: number,
+): { state: TroikaMotionState; speed: number; boostFactor: number } {
+  const clampedDt = Math.max(0, Math.min(0.05, dtSec));
+  const boostFactor =
+    boosting && boostElapsedMs >= 0 && boostElapsedMs < 2200
+      ? Math.sin((boostElapsedMs / 2200) * Math.PI)
+      : 0;
+  const speed = 34 + 48 * boostFactor;
+  const cadenceMs = 185 - 70 * boostFactor;
+  const nextDist = (state.dist + speed * clampedDt) % TROIKA_CYCLE_SPAN;
+  const nextPostDist = (state.postDist + speed * 0.75 * clampedDt) % TROIKA_POST_SPAN;
+  const nextGaitPhase = state.gaitPhase + (clampedDt * 1000) / cadenceMs;
+  return {
+    state: {
+      dist: nextDist,
+      postDist: nextPostDist,
+      gaitPhase: nextGaitPhase,
+    },
+    speed,
+    boostFactor,
+  };
+}
+
 function renderTroikaScene(
   ctx: CanvasRenderingContext2D,
   elapsedMs: number,
   stage: number,
   stageElapsedMs: number,
   dark: boolean,
+  motion: TroikaMotionState,
+  boostFactor: number,
 ): void {
   const tSec = elapsedMs / 1000;
-  const boosting = stage > 0 && stageElapsedMs < 2200;
-  const speed = boosting ? 78 : 34;
+  const boosting = stage > 0 && boostFactor > 0.04;
 
   // Rushing Russian striped verst milestone posts (верстовой столб)
-  const postOffset = Math.floor((tSec * speed * 0.75) % 95);
-  for (let px = HORIZON_W - postOffset; px > -12; px -= 95) {
+  const postOffset = Math.floor(motion.postDist);
+  for (let px = HORIZON_W - postOffset; px > -12; px -= TROIKA_POST_SPAN) {
     ctx.fillStyle = dark ? 'rgba(210, 218, 224, 0.32)' : 'rgba(74, 84, 92, 0.34)';
     ctx.fillRect(px, BASELINE_Y - 11, 3, 11);
     ctx.fillStyle = dark ? '#161a19' : '#ebe6da';
@@ -416,12 +457,10 @@ function renderTroikaScene(
   }
 
   // Galloping 3-horse Troika: sleigh (Chichikov + Selifan) + 3 distinct staggered galloping horses!
-  const cycleSpan = HORIZON_W + 96;
-  const troikaX = ((tSec * speed) % cycleSpan) - 82;
-  const cadence = boosting ? 115 : 185;
-  const f0 = Math.floor(elapsedMs / cadence) % 2;
-  const f1 = Math.floor((elapsedMs + cadence * 0.45) / cadence) % 2;
-  const f2 = Math.floor((elapsedMs + cadence * 0.8) / cadence) % 2;
+  const troikaX = motion.dist - 82;
+  const f0 = Math.floor(motion.gaitPhase) % 2;
+  const f1 = Math.floor(motion.gaitPhase + 0.45) % 2;
+  const f2 = Math.floor(motion.gaitPhase + 0.8) % 2;
 
   const sleighX = Math.round(troikaX);
   const horseWhiteX = sleighX + 54;    // Far outer leading snow-white horse
@@ -510,6 +549,8 @@ export const HorizonPixelFrieze: React.FC = () => {
   const stageRef = useRef(stage);
   stageRef.current = stage;
   const stageStartRef = useRef<number>(performance.now());
+  const troikaMotionRef = useRef<TroikaMotionState>({ dist: 150, postDist: 0, gaitPhase: 0 });
+  const renderOnceRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
@@ -520,6 +561,11 @@ export const HorizonPixelFrieze: React.FC = () => {
     obs.observe(root, { attributes: true, attributeFilter: ['class'] });
     return () => obs.disconnect();
   }, []);
+
+  // Re-render a single frame on stage change when reduced-motion disables the rAF loop
+  useEffect(() => {
+    renderOnceRef.current?.();
+  }, [stage, isDark]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -533,10 +579,13 @@ export const HorizonPixelFrieze: React.FC = () => {
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const startMs = performance.now();
+    let prevNowMs = startMs;
     let rafId = 0;
 
-    const tick = (nowMs: number) => {
+    const drawFrame = (nowMs: number) => {
       const elapsedMs = nowMs - startMs;
+      const dtSec = Math.max(0, (nowMs - prevNowMs) / 1000);
+      prevNowMs = nowMs;
       const stageElapsedMs = nowMs - stageStartRef.current;
       const dark = darkRef.current;
       const curStage = stageRef.current;
@@ -551,9 +600,31 @@ export const HorizonPixelFrieze: React.FC = () => {
       } else if (scene.id === 'tsoi_igla') {
         renderTsoiIglaScene(ctx, elapsedMs, curStage, stageElapsedMs, dark);
       } else {
-        renderTroikaScene(ctx, elapsedMs, curStage, stageElapsedMs, dark);
+        const stepped = stepTroikaMotion(
+          troikaMotionRef.current,
+          reducedMotion ? 0 : dtSec,
+          curStage > 0,
+          stageElapsedMs,
+        );
+        troikaMotionRef.current = stepped.state;
+        renderTroikaScene(
+          ctx,
+          elapsedMs,
+          curStage,
+          stageElapsedMs,
+          dark,
+          stepped.state,
+          stepped.boostFactor,
+        );
       }
+    };
 
+    renderOnceRef.current = () => {
+      if (reducedMotion) drawFrame(performance.now());
+    };
+
+    const tick = (nowMs: number) => {
+      drawFrame(nowMs);
       if (!reducedMotion) {
         rafId = window.requestAnimationFrame(tick);
       }
@@ -561,9 +632,10 @@ export const HorizonPixelFrieze: React.FC = () => {
 
     tick(startMs);
     return () => {
+      renderOnceRef.current = null;
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [scene.id, isDark, stage]);
+  }, [scene.id]);
 
   const handleStageClick = () => {
     stageStartRef.current = performance.now();

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TROIKA_CYCLE_SPAN, stepTroikaMotion } from '../HorizonPixelFrieze';
 import {
   CATHERINE_THRONE,
   GUARD_SOLDIER,
@@ -83,5 +84,23 @@ describe('horizonScenes panoramic Russian cultural sprites & dialogues', () => {
     expect(getHorizonScene(null).id).toBe('catherine_salute');
     expect(getHorizonScene('missing').id).toBe('catherine_salute');
     expect(getHorizonScene('tsoi_igla').maxStage).toBe(4);
+  });
+
+  it('integrates troika motion continuously across click-boost transitions without teleportation', () => {
+    let state = { dist: 140, postDist: 20, gaitPhase: 3 };
+    const dt = 1 / 60;
+
+    // Cruise for 30 frames, then click boost, then cruise out of boost
+    for (let i = 0; i < 180; i += 1) {
+      const prev = state;
+      const boosting = i >= 30;
+      const boostElapsedMs = boosting ? (i - 30) * (1000 / 60) : 0;
+      const next = stepTroikaMotion(prev, dt, boosting, boostElapsedMs);
+      const delta = (next.state.dist - prev.dist + TROIKA_CYCLE_SPAN) % TROIKA_CYCLE_SPAN;
+      expect(delta).toBeGreaterThan(0);
+      expect(delta).toBeLessThan(2.0);
+      expect(next.state.gaitPhase).toBeGreaterThan(prev.gaitPhase);
+      state = next.state;
+    }
   });
 });
