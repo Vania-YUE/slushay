@@ -288,8 +288,8 @@ export const LiterarySplashOverlay: React.FC<LiterarySplashOverlayProps> = ({
         >
           <PixelSignatureCanvas
             durationMs={SPLASH_WRITE_MS}
-            inkColor="#12463a"
-            nibColor="#0c8a69"
+            inkColor="#111113"
+            nibColor="#52525b"
             onPenTick={handlePenTick}
             onComplete={handleSignatureComplete}
             className="literary-splash-signature-canvas"

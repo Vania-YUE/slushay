@@ -15,10 +15,10 @@
 .literary-splash-backdrop {
   position: absolute;
   inset: 0;
-  background-color: #f7f9f7;
+  background-color: #fafafa;
   background-image:
-    radial-gradient(circle at 50% 42%, rgba(8, 105, 81, 0.05) 0%, rgba(247, 249, 247, 0) 64%),
-    linear-gradient(180deg, #f9fbf9 0%, #f4f7f4 100%);
+    radial-gradient(circle at 50% 42%, rgba(17, 17, 19, 0.045) 0%, rgba(250, 250, 250, 0) 64%),
+    linear-gradient(180deg, #ffffff 0%, #f5f5f7 100%);
   opacity: 1;
   transition: opacity 520ms ease-out;
   will-change: opacity;
@@ -56,15 +56,15 @@
 
 @keyframes splash-sig-bloom {
   0% {
-    filter: drop-shadow(0 0 0 rgba(12, 138, 105, 0));
+    filter: drop-shadow(0 0 0 rgba(17, 17, 19, 0));
     transform: scale(1);
   }
   35% {
-    filter: drop-shadow(0 0 10px rgba(12, 138, 105, 0.28));
+    filter: drop-shadow(0 0 10px rgba(17, 17, 19, 0.22));
     transform: scale(1.022);
   }
   100% {
-    filter: drop-shadow(0 0 2px rgba(12, 138, 105, 0.08));
+    filter: drop-shadow(0 0 2px rgba(17, 17, 19, 0.08));
     transform: scale(1);
   }
 }
@@ -111,18 +111,18 @@
   gap: 5px 6px;
   font-size: 13px;
   letter-spacing: 0.03em;
-  color: #4d635d;
+  color: #63636e;
   font-weight: 500;
   text-align: center;
 }
 
 .literary-splash-author {
-  color: #173c33;
+  color: #111113;
   font-weight: 700;
 }
 
 .literary-splash-work {
-  color: #086951;
+  color: #3a3a42;
   font-weight: 600;
 }
 
@@ -157,7 +157,7 @@
   margin: 0;
   font-size: 14px;
   line-height: 1.65;
-  color: #213732;
+  color: #27272a;
   letter-spacing: 0.02em;
 }
 
@@ -166,7 +166,7 @@
   font-family: "Slushay Script", "Marck Script", "Segoe Script", cursive;
   font-size: 22px;
   line-height: 1.4;
-  color: #0e5744;
+  color: #111113;
   letter-spacing: 0.01em;
 }
 
@@ -175,21 +175,22 @@
   right: 18px;
   bottom: 18px;
   z-index: 4;
-  padding: 6px 12px;
-  border-radius: 9px;
-  border: 1px solid rgba(23, 37, 35, 0.16);
-  background: rgba(255, 255, 255, 0.86);
-  color: #364c46;
+  padding: 7px 16px;
+  border-radius: 9999px;
+  border: 1px solid rgba(17, 17, 19, 0.14);
+  background: rgba(255, 255, 255, 0.9);
+  color: #3f3f46;
   font-size: 12px;
+  font-weight: 550;
   line-height: 1.25;
-  box-shadow: 0 2px 10px rgba(15, 42, 35, 0.06);
-  transition: opacity 280ms ease-out, background-color 150ms ease, border-color 150ms ease;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+  transition: opacity 280ms ease-out, background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .literary-splash-skip:hover {
-  background: #ffffff;
-  border-color: rgba(8, 105, 81, 0.4);
-  color: #086951;
+  background: #111113;
+  border-color: #111113;
+  color: #ffffff;
 }
 
 .literary-splash[data-phase="docking"] .literary-splash-skip {

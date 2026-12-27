@@ -10,18 +10,18 @@
   gap: 11px;
   padding: 6px 18px 18px;
   background:var(--bg-panel);
-  border-radius:5px;
+  border-radius:var(--radius);
   border:1px solid var(--border-subtle);
-  border-top:2px solid var(--accent);
+  border-top:2.5px solid var(--accent);
   box-shadow:var(--surface-sheen),var(--lift);
   grid-template-columns: minmax(0, 1fr);
 }
 .study-hover {
   max-width: min(252px, calc(100vw - 16px));
-  border-radius: 6px;
+  border-radius: var(--radius);
   border: 1px solid var(--border-subtle);
   border-top: 2px solid var(--accent);
-  background: color-mix(in srgb, var(--bg-panel) 94%, transparent);
+  background: color-mix(in srgb, var(--bg-panel) 95%, transparent);
   backdrop-filter: blur(10px);
   box-shadow: var(--surface-sheen), var(--shadow);
 }
@@ -72,9 +72,9 @@
   justify-content: center;
   gap: 6px;
   border: 1px solid var(--border-hairline);
-  padding: 4px 9px;
-  min-height: 32px;
-  border-radius: 7px;
+  padding: 5px 12px;
+  min-height: 34px;
+  border-radius: var(--pill);
   font-size: 12px;
   color: var(--text-secondary);
 }
@@ -98,12 +98,12 @@
 .study-zh { font-size: 15px; font-weight: 500; }
 .study-word small { font-size: 11px; }
 .study-tags span {
-  padding: 2px 7px;
+  padding: 2px 9px;
   font-family: var(--font-mono);
   font-size: 10.5px;
   letter-spacing: .04em;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--bg-subtle) 45%, transparent);
+  border-radius: var(--pill);
+  background: var(--bg-subtle);
   border: var(--line);
   color: var(--text-secondary);
 }
@@ -175,12 +175,12 @@
 }
 .study-sense-pos {
   flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 3px;
+  padding: 1px 8px;
+  border-radius: var(--pill);
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: .04em;
-  background: var(--bg-panel);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   color: var(--accent);
 }
@@ -257,13 +257,15 @@
 .study-word-head{position:sticky;top:0;z-index:1;align-items:stretch;flex-wrap:nowrap}
 .study-word-title strong{font-size:clamp(22px,6.2cqi,27px);line-height:1.45;padding-top:.08em}
 .study-word-head .study-word-actions button{min-width:32px;padding-inline:7px}
-.study-word-actions .save-word{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
-.study-word-actions .save-word[data-saved=true]{background:var(--accent-soft);color:var(--accent);opacity:1}
+.study-word-actions .save-word{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:650;box-shadow:0 4px 12px -4px var(--accent-glow)}
+.study-word-actions .save-word:enabled:hover{background:var(--accent-bright);color:var(--on-accent);border-color:transparent}
+.study-word-actions .save-word[data-saved=true]{background:var(--accent-soft);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 34%,transparent);box-shadow:none;opacity:1}
 .study-word .study-zh{font-size:16px;line-height:1.5}
 .study-sense-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px}
-.study-word-actions[aria-label="掌握程度"]{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;border:1px solid var(--border-subtle);border-radius:5px;overflow:hidden;background:var(--bg-page);box-shadow:var(--surface-sheen)}
-.study-word-actions[aria-label="掌握程度"] button{border:0;border-radius:0;min-height:34px;font-size:12px}
-.study-word-actions[aria-label="掌握程度"] button + button{border-left:var(--line)}
+.study-word-actions[aria-label="掌握程度"]{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:3px;padding:3px;border:1px solid var(--border-subtle);border-radius:var(--pill);overflow:hidden;background:var(--bg-subtle);box-shadow:var(--surface-sheen)}
+.study-word-actions[aria-label="掌握程度"] button{border:0;border-radius:var(--pill);min-height:32px;font-size:12px}
+.study-word-actions[aria-label="掌握程度"] button[aria-pressed=true]{background:var(--accent);color:var(--on-accent);font-weight:650}
+.study-word-actions[aria-label="掌握程度"] button + button{border-left:0}
 .study-paradigm-table{table-layout:fixed}
 .study-paradigm-table th:first-child,.study-paradigm-table td:first-child{width:4.2em}
 .study-paradigm-table td.ru-text,.study-paradigm-cell strong{line-height:1.5}
@@ -279,10 +281,10 @@
   align-items: center;
   gap: 3px;
   min-width: auto;
-  min-height: 28px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 3px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--pill);
   font-size: var(--caption);
   color: var(--text-secondary);
   background: transparent;

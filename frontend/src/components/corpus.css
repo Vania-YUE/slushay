@@ -5,7 +5,7 @@
   box-shadow:var(--surface-sheen),var(--shadow);
 }
 .corpus[open] { animation:corpusIn 220ms var(--ease); }
-.corpus::backdrop { background:rgba(7,11,10,.56); backdrop-filter:blur(5px); }
+.corpus::backdrop { background:rgba(0,0,0,.58); backdrop-filter:blur(6px); }
 @keyframes corpusIn { from {transform:translateX(22px); opacity:.4} }
 @media(prefers-reduced-motion:reduce) { .corpus[open] { animation:none } }
 .corpus-panel {display:flex;flex-direction:column;height:100%;--edge:clamp(14px,4vw,28px)}
@@ -13,7 +13,7 @@
 .corpus header {padding:22px var(--edge) 14px}
 .corpus h2 {font-family:var(--font-editorial);font-size:19px;font-weight:600;margin-right:auto}
 .corpus h2 svg,.corpus h3+small {color:var(--accent)}
-.corpus button {cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 9px;border-radius:var(--control);color:var(--text-secondary);white-space:nowrap}
+.corpus button {cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 12px;border-radius:var(--pill);color:var(--text-secondary);white-space:nowrap}
 .corpus button:hover,.corpus button[aria-pressed=true] {color:var(--accent);background:var(--accent-soft)}
 .corpus button:disabled {opacity:.6;cursor:wait}
 .corpus header select{margin-left:auto;font-size:var(--small)}
@@ -41,12 +41,12 @@
 .corpus .replay {padding-left:0;color:var(--accent);max-width:100%;font-size:13px}
 .corpus .replay span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:260px}
 .corpus .edit {display:flex;font-size:13px;padding-left:0}
-.corpus :is(select,input,textarea) {background:var(--bg-page);border:1px solid var(--border-subtle);border-radius:var(--control);padding:9px 8px;min-width:0}
+.corpus :is(select,input,textarea) {background:var(--bg-page);border:1px solid var(--border-subtle);border-radius:var(--input-radius);padding:9px 12px;min-width:0}
 .corpus input {flex:1}
-.corpus select.status {margin-left:auto;flex-shrink:0;font-size:12px;padding:5px}
+.corpus select.status {margin-left:auto;flex-shrink:0;font-size:12px;padding:5px 10px;border-radius:var(--pill)}
 .corpus textarea {width:100%;resize:vertical}
 .corpus .editor .line {justify-content:flex-end;margin-top:7px}
-.corpus button.primary {background:var(--accent);color:var(--bg-page);padding:10px 15px;font-weight:600}
+.corpus button.primary {background:var(--accent);color:var(--on-accent);padding:10px 20px;font-weight:650;border-radius:var(--pill)}
 .corpus .empty {padding:60px 10%;text-align:center}
 .corpus .empty button {margin-top:18px;color:var(--accent)}
 .corpus .review {text-align:center;display:flex;flex-direction:column;align-items:center;gap:13px;content-visibility:visible}
@@ -54,8 +54,8 @@
 .corpus .review h3 {font-family:var(--font-editorial);font-size:32px;margin:28px auto 0}
 .corpus .review .primary {margin-top:20px}
 .corpus .ratings {display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
-.corpus .ratings button {font-size:13px;background:var(--bg-subtle);border:var(--line);box-shadow:var(--surface-sheen);padding:11px 12px}
-.corpus .ratings button:last-child {background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 34%,transparent);color:var(--accent);font-weight:600}
+.corpus .ratings button {font-size:13px;background:var(--bg-subtle);border:var(--line);box-shadow:var(--surface-sheen);padding:11px 16px;border-radius:var(--pill)}
+.corpus .ratings button:last-child {background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:650}
 .corpus dl {display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:24px}
 .corpus dl div {border-top:1px solid var(--border-subtle);padding:14px 0}
 .corpus dt {font-size:12px;letter-spacing:.03em;color:var(--text-muted)}

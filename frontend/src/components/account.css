@@ -1,12 +1,12 @@
 .access {
   --line:1px solid var(--border-hairline);
   min-height:100dvh; display:grid; place-items:center; padding:28px 18px;
-  background:radial-gradient(ellipse at 50% 18%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 68%),var(--bg-page);
+  background:radial-gradient(ellipse at 50% 16%,color-mix(in srgb,var(--accent) 7%,transparent),transparent 66%),var(--bg-page);
   color:var(--accent);
 }
 .access-box {
-  width:min(408px,100%); padding:32px; border:var(--line); border-top:2px solid var(--accent); border-radius:var(--radius);
-  color:var(--text-primary); background:var(--bg-panel); box-shadow:var(--shadow);
+  width:min(416px,100%); padding:34px; border:var(--line); border-radius:var(--sheet);
+  color:var(--text-primary); background:var(--bg-panel); box-shadow:var(--surface-sheen),var(--shadow);
 }
 .access-box header,.access-submit,.account-user,.account button,.quota-heading,.quota-item h5 {
   display:flex; align-items:center; gap:10px;
@@ -19,16 +19,19 @@
 .access-box form {display:grid;gap:18px}
 .access-box label {display:block;font-size:14px;font-weight:500;color:var(--text-secondary)}
 .access-box input {
-  display:block; width:100%; height:44px; border:var(--line); border-radius:var(--control);
-  margin-top:7px; padding:0 13px; color:var(--text-primary); background:var(--bg-page);
+  display:block; width:100%; height:46px; border:1px solid transparent; border-radius:var(--input-radius);
+  margin-top:7px; padding:0 15px; color:var(--text-primary); background:var(--bg-subtle);
   font-size:16px; font-weight:400;
 }
+.access-box input:focus {
+  background:var(--bg-page); border-color:color-mix(in srgb,var(--accent) 55%,transparent);
+}
 .access-password {position:relative}
-.access-password input {padding-right:46px}
-.access-password button {position:absolute;inset:0 0 0 auto;width:44px;display:grid;place-items:center;color:var(--text-muted)}
-.access-submit {background:var(--accent);color:var(--on-accent);height:44px;justify-content:center;
-  font-size:15px;font-weight:600;border-radius:var(--control);margin-top:6px;padding:0 22px}
-.access-submit:hover {filter:brightness(1.07)}
+.access-password input {padding-right:48px}
+.access-password button {position:absolute;inset:3px 3px 3px auto;width:40px;border-radius:var(--pill);display:grid;place-items:center;color:var(--text-muted)}
+.access-submit {background:var(--accent);color:var(--on-accent);height:48px;justify-content:center;
+  font-size:15px;font-weight:650;border-radius:var(--pill);margin-top:8px;padding:0 24px}
+.access-submit:hover {background:var(--accent-bright)}
 .access-offline {display:grid;justify-items:center;gap:14px}
 .access-offline h1 {font-size:19px;color:var(--text-primary)}
 .access [role=alert],.account [role=alert] {color:var(--danger);font-size:14px}
@@ -54,7 +57,7 @@
 .quota-item progress::-webkit-progress-value {background:var(--accent)}
 .quota-item progress::-moz-progress-bar {background:var(--accent)}
 .account .account-install,.account details {margin-top:18px;color:var(--accent)}
-.account .account-install {border:var(--line);min-height:38px;padding:0 13px}
+.account .account-install {border:var(--line);border-radius:var(--pill);min-height:38px;padding:0 16px}
 .account summary {cursor:pointer}
 @media(max-width:620px) {
   .access-box {padding:24px 20px}

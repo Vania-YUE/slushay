@@ -5,8 +5,8 @@ import { preferences } from '../api/session';
 export type Theme = 'light' | 'dark';
 
 const STORAGE_KEY = 'slushay_dark';
-const THEME_COLOR_DARK = '#0f1211';
-const THEME_COLOR_LIGHT = '#f3efe6';
+const THEME_COLOR_DARK = '#0a0a0b';
+const THEME_COLOR_LIGHT = '#fafafa';
 const REVEAL_DURATION_MS = 480;
 const REVEAL_EASING = 'cubic-bezier(.4, 0, .2, 1)';
 

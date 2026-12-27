@@ -463,7 +463,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               style={
                                 pack.installed
                                   ? { border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }
-                                  : { backgroundColor: 'var(--accent)', color: '#fff' }
+                                  : { backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }
                               }
                             >
                               {pack.installed ? <RefreshCw size={12} /> : <Download size={12} />}

@@ -285,8 +285,8 @@ export interface PixelSignatureCanvasProps {
 
 export const PixelSignatureCanvas: React.FC<PixelSignatureCanvasProps> = ({
   durationMs,
-  inkColor = '#12463a',
-  nibColor = '#0c8a69',
+  inkColor = '#111113',
+  nibColor = '#52525b',
   onPenTick,
   onComplete,
   className,
@@ -454,7 +454,7 @@ export const PixelSignatureCanvas: React.FC<PixelSignatureCanvasProps> = ({
         const ny = Math.round(activeTip.y);
         ctx.fillStyle = nibColor;
         ctx.fillRect(nx - 1, ny - 1, 3, 3);
-        ctx.fillStyle = '#7fe5c6';
+        ctx.fillStyle = '#e4e4e7';
         ctx.fillRect(nx, ny, 1, 1);
       }
 
