@@ -46,3 +46,7 @@ youtube-split-merge.yaml
 # Cloudflare Wrangler local state & secrets
 .wrangler/
 .dev.vars*
+
+# Windows desktop installer staging & build outputs
+packaging/windows/build/
+packaging/windows/dist/

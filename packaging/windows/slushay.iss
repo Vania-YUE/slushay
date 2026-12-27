@@ -1,0 +1,94 @@
+; Inno Setup 6 Script for Слушай (Slushay) Windows Desktop Installer
+; Build with:
+;   ISCC.exe /DAppVersion=1.0.0 /DVariant=Full /DStageDir=build\stage-full /DOutDir=dist slushay.iss
+
+#ifndef AppVersion
+  #define AppVersion "0.1.0"
+#endif
+#ifndef Variant
+  #define Variant "Full"
+#endif
+#ifndef StageDir
+  #define StageDir "build\stage-full"
+#endif
+#ifndef OutDir
+  #define OutDir "dist"
+#endif
+
+#define AppName "Слушай (Slushay)"
+#define AppShortName "Slushay"
+#define AppPublisher "Vania-YUE"
+#define AppURL "https://github.com/Vania-YUE/slushay"
+
+[Setup]
+; Same AppId across Full and Lite so upgrades cleanly replace app files while keeping %LOCALAPPDATA%\Slushay user data
+AppId={{8A4E6D31-5B91-4E2A-9F3C-6E2D941C7B10}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion} ({#Variant})
+AppPublisher={#AppPublisher}
+AppPublisherURL={#AppURL}
+AppSupportURL={#AppURL}/issues
+AppUpdatesURL={#AppURL}/releases
+DefaultDirName={autopf}\{#AppShortName}
+DefaultGroupName={#AppName}
+AllowNoIcons=yes
+LicenseFile={#StageDir}\LICENSE
+OutputDir={#OutDir}
+OutputBaseFilename=Slushay-Setup-{#AppVersion}-{#Variant}
+SetupIconFile={#StageDir}\slushay.ico
+UninstallDisplayIcon={app}\slushay.ico
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+; Per-user installation by default (no Administrator UAC prompt needed)
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+DisableProgramGroupPage=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a Desktop shortcut / 创建桌面快捷方式"; GroupDescription: "Additional icons / 快捷方式:"
+
+[Files]
+Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"""; WorkingDir: "{app}"; IconFilename: "{app}\slushay.ico"; Comment: "Local-first Russian & Spanish intensive listening workbench"
+Name: "{group}\Stop Slushay Server"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"" --stop"; WorkingDir: "{app}"; IconFilename: "{app}\slushay.ico"
+Name: "{group}\Uninstall {#AppShortName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"""; WorkingDir: "{app}"; IconFilename: "{app}\slushay.ico"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"""; WorkingDir: "{app}"; Description: "Launch {#AppName} now / 立即启动 {#AppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"" --stop"; WorkingDir: "{app}"; Flags: runhidden; RunOnceId: "StopSlushayBeforeUninstall"
+
+[Code]
+procedure StopExistingSlushay();
+var
+  PyPath: string;
+  LauncherPath: string;
+  ResultCode: Integer;
+begin
+  PyPath := ExpandConstant('{app}\python\pythonw.exe');
+  LauncherPath := ExpandConstant('{app}\launcher\slushay_desktop.py');
+  if FileExists(PyPath) and FileExists(LauncherPath) then
+  begin
+    Exec(PyPath, '"' + LauncherPath + '" --stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(500);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+  begin
+    StopExistingSlushay();
+  end;
+end;
