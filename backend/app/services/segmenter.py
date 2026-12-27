@@ -354,7 +354,16 @@ class SemanticSentenceSegmenter:
             en_es_clause_break = False
             rem_words = len(texts) - (i + 1)
             if is_en_es and not protected:
-                if not is_punctuated:
+                # Some auto/hybrid captions have punctuation in parts of the video (global is_punctuated=True)
+                # yet contain long stretches with zero punctuation. Detect local unpunctuated runs as well.
+                local_unpunctuated = (not is_punctuated) or (
+                    word_count >= 9
+                    and not any(
+                        re.search(r"[,.;:!?…]$", texts[k])
+                        for k in range(begin, i + 1)
+                    )
+                )
+                if local_unpunctuated:
                     en_es_clause_break = (
                         (word_count >= 7 and gap >= 400 and rem_words >= 3)
                         or (word_count >= 11 and gap >= 220 and rem_words >= 3)

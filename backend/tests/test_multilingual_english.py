@@ -335,6 +335,22 @@ def test_en_es_natural_semantic_segmentation_splits_long_runons():
     check_es = SentenceIntegrityValidator().validate(es_cues, es_segs, es_words)
     assert check_es["ok"] is True, check_es
 
+    # Hybrid video: global punctuation >= 3% (is_punctuated=True) still splits local unpunctuated run at clause starters
+    hybrid_cues = [
+        ParsedCue(0, 0, 2000, "Hello everyone."),
+        ParsedCue(1, 2200, 4200, "Welcome back."),
+        ParsedCue(2, 4400, 6400, "Let us begin."),
+        ParsedCue(3, 6600, 24000, en_clean),
+    ]
+    hybrid_segs = SemanticSentenceSegmenter("en").segment(hybrid_cues)
+    # First 3 punctuated sentences stay intact, and the unpunctuated 4th run splits cleanly into >= 3 clauses (<= 20 words each)
+    assert [s.text for s in hybrid_segs[:3]] == ["Hello everyone.", "Welcome back.", "Let us begin."]
+    tail_segs = hybrid_segs[3:]
+    assert len(tail_segs) >= 3
+    assert all(len(s.text.split()) <= 20 for s in tail_segs)
+    assert tail_segs[1].text.startswith("it's actually")
+    assert SentenceIntegrityValidator().validate(hybrid_cues, hybrid_segs)["ok"] is True
+
 
 def test_filler_words_stripped_across_json3_vtt_and_reading_rows():
     from app.services.captions import clean_caption_text, parse_json3_payload, parse_srv3_payload
