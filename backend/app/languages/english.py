@@ -10,6 +10,119 @@ EN_TOKEN_RE = re.compile(
 )
 EN_WORD_RE = re.compile(r"[A-Za-z]")
 
+# High-frequency modern English acronyms & abbreviations that legacy dictionaries/MT
+# otherwise corrupt (e.g. LLM -> "法学硕士" or lowercased "llm" -> "兆；模；毫；米", AGI -> "国际平面设计联盟").
+ENGLISH_ACRONYMS: dict[str, dict[str, Any]] = {
+    "LLM": {
+        "zh": "大语言模型（Large Language Model）",
+        "en": "Large Language Model",
+        "full": "Large Language Model",
+        "senses": ["大语言模型（Large Language Model）", "法学硕士（LL.M.，法律语境）"],
+    },
+    "AI": {"zh": "人工智能（Artificial Intelligence）", "en": "Artificial Intelligence", "full": "Artificial Intelligence"},
+    "AGI": {"zh": "通用人工智能（Artificial General Intelligence）", "en": "Artificial General Intelligence", "full": "Artificial General Intelligence"},
+    "API": {"zh": "应用程序接口（Application Programming Interface）", "en": "Application Programming Interface", "full": "Application Programming Interface"},
+    "GPU": {"zh": "图形处理器（Graphics Processing Unit）", "en": "Graphics Processing Unit", "full": "Graphics Processing Unit"},
+    "CPU": {"zh": "中央处理器（Central Processing Unit）", "en": "Central Processing Unit", "full": "Central Processing Unit"},
+    "TPU": {"zh": "张量处理器（Tensor Processing Unit）", "en": "Tensor Processing Unit", "full": "Tensor Processing Unit"},
+    "NLP": {"zh": "自然语言处理（Natural Language Processing）", "en": "Natural Language Processing", "full": "Natural Language Processing"},
+    "ML": {"zh": "机器学习（Machine Learning）", "en": "Machine Learning", "full": "Machine Learning"},
+    "DL": {"zh": "深度学习（Deep Learning）", "en": "Deep Learning", "full": "Deep Learning"},
+    "RL": {"zh": "强化学习（Reinforcement Learning）", "en": "Reinforcement Learning", "full": "Reinforcement Learning"},
+    "RLHF": {"zh": "基于人类反馈的强化学习（RLHF）", "en": "Reinforcement Learning from Human Feedback", "full": "Reinforcement Learning from Human Feedback"},
+    "RAG": {"zh": "检索增强生成（Retrieval-Augmented Generation）", "en": "Retrieval-Augmented Generation", "full": "Retrieval-Augmented Generation"},
+    "GPT": {"zh": "生成式预训练变换模型（GPT）", "en": "Generative Pre-trained Transformer", "full": "Generative Pre-trained Transformer"},
+    "LM": {"zh": "语言模型（Language Model）", "en": "Language Model", "full": "Language Model"},
+    "SDK": {"zh": "软件开发工具包（SDK）", "en": "Software Development Kit", "full": "Software Development Kit"},
+    "CLI": {"zh": "命令行界面（Command-Line Interface）", "en": "Command-Line Interface", "full": "Command-Line Interface"},
+    "IDE": {"zh": "集成开发环境（IDE）", "en": "Integrated Development Environment", "full": "Integrated Development Environment"},
+    "SAAS": {"zh": "软件即服务（SaaS）", "en": "Software as a Service", "full": "Software as a Service"},
+    "SQL": {"zh": "结构化查询语言（SQL）", "en": "Structured Query Language", "full": "Structured Query Language"},
+    "UI": {"zh": "用户界面（User Interface）", "en": "User Interface", "full": "User Interface"},
+    "UX": {"zh": "用户体验（User Experience）", "en": "User Experience", "full": "User Experience"},
+    "URL": {"zh": "统一资源定位符；网址（URL）", "en": "Uniform Resource Locator", "full": "Uniform Resource Locator"},
+    "HTTP": {"zh": "超文本传输协议（HTTP）", "en": "Hypertext Transfer Protocol", "full": "Hypertext Transfer Protocol"},
+    "HTTPS": {"zh": "安全超文本传输协议（HTTPS）", "en": "Hypertext Transfer Protocol Secure", "full": "Hypertext Transfer Protocol Secure"},
+    "JSON": {"zh": "JSON 数据交换格式", "en": "JavaScript Object Notation", "full": "JavaScript Object Notation"},
+    "HTML": {"zh": "超文本标记语言（HTML）", "en": "HyperText Markup Language", "full": "HyperText Markup Language"},
+    "CSS": {"zh": "层叠样式表（CSS）", "en": "Cascading Style Sheets", "full": "Cascading Style Sheets"},
+    "OS": {"zh": "操作系统（Operating System）", "en": "Operating System", "full": "Operating System"},
+    "VR": {"zh": "虚拟现实（Virtual Reality）", "en": "Virtual Reality", "full": "Virtual Reality"},
+    "AR": {"zh": "增强现实（Augmented Reality）", "en": "Augmented Reality", "full": "Augmented Reality"},
+    "CEO": {"zh": "首席执行官（Chief Executive Officer）", "en": "Chief Executive Officer", "full": "Chief Executive Officer"},
+    "CFO": {"zh": "首席财务官（Chief Financial Officer）", "en": "Chief Financial Officer", "full": "Chief Financial Officer"},
+    "CTO": {"zh": "首席技术官（Chief Technology Officer）", "en": "Chief Technology Officer", "full": "Chief Technology Officer"},
+    "COO": {"zh": "首席运营官（Chief Operating Officer）", "en": "Chief Operating Officer", "full": "Chief Operating Officer"},
+    "CIO": {"zh": "首席信息官（Chief Information Officer）", "en": "Chief Information Officer", "full": "Chief Information Officer"},
+    "KPI": {"zh": "关键绩效指标（KPI）", "en": "Key Performance Indicator", "full": "Key Performance Indicator"},
+    "OKR": {"zh": "目标与关键成果（OKR）", "en": "Objectives and Key Results", "full": "Objectives and Key Results"},
+    "ROI": {"zh": "投资回报率（Return on Investment）", "en": "Return on Investment", "full": "Return on Investment"},
+    "GDP": {"zh": "国内生产总值（GDP）", "en": "Gross Domestic Product", "full": "Gross Domestic Product"},
+    "CPI": {"zh": "居民消费价格指数（CPI）", "en": "Consumer Price Index", "full": "Consumer Price Index"},
+    "FTE": {"zh": "全职当量；全职员工人数（FTE）", "en": "Full-Time Equivalent", "full": "Full-Time Equivalent"},
+    "IPO": {"zh": "首次公开募股（IPO）", "en": "Initial Public Offering", "full": "Initial Public Offering"},
+    "VC": {"zh": "风险投资；创投（Venture Capital）", "en": "Venture Capital", "full": "Venture Capital"},
+    "B2B": {"zh": "企业对企业商业模式（B2B）", "en": "Business-to-Business", "full": "Business-to-Business"},
+    "B2C": {"zh": "企业对消费者商业模式（B2C）", "en": "Business-to-Consumer", "full": "Business-to-Consumer"},
+    "HR": {"zh": "人力资源（Human Resources）", "en": "Human Resources", "full": "Human Resources"},
+    "PR": {"zh": "公关；公共关系（Public Relations）", "en": "Public Relations", "full": "Public Relations"},
+    "IT": {"zh": "信息技术（Information Technology）", "en": "Information Technology", "full": "Information Technology"},
+    "MBA": {"zh": "工商管理硕士（MBA）", "en": "Master of Business Administration", "full": "Master of Business Administration"},
+    "PHD": {"zh": "哲学博士；博士学位（PhD）", "en": "Doctor of Philosophy", "full": "Doctor of Philosophy"},
+    "STEM": {"zh": "科学、技术、工程与数学（STEM）", "en": "Science, Technology, Engineering, and Mathematics", "full": "Science, Technology, Engineering, and Mathematics"},
+    "NGO": {"zh": "非政府组织（NGO）", "en": "Non-Governmental Organization", "full": "Non-Governmental Organization"},
+    "UN": {"zh": "联合国（United Nations）", "en": "United Nations", "full": "United Nations"},
+    "EU": {"zh": "欧盟（European Union）", "en": "European Union", "full": "European Union"},
+    "US": {"zh": "美国（United States）", "en": "United States", "full": "United States"},
+    "USA": {"zh": "美国（United States of America）", "en": "United States of America", "full": "United States of America"},
+    "UK": {"zh": "英国（United Kingdom）", "en": "United Kingdom", "full": "United Kingdom"},
+    "IMF": {"zh": "国际货币基金组织（IMF）", "en": "International Monetary Fund", "full": "International Monetary Fund"},
+    "WHO": {"zh": "世界卫生组织（WHO）", "en": "World Health Organization", "full": "World Health Organization"},
+    "NATO": {"zh": "北约；北大西洋公约组织（NATO）", "en": "North Atlantic Treaty Organization", "full": "North Atlantic Treaty Organization"},
+    "NASA": {"zh": "美国国家航空航天局（NASA）", "en": "National Aeronautics and Space Administration", "full": "National Aeronautics and Space Administration"},
+    "FBI": {"zh": "美国联邦调查局（FBI）", "en": "Federal Bureau of Investigation", "full": "Federal Bureau of Investigation"},
+    "CIA": {"zh": "美国中央情报局（CIA）", "en": "Central Intelligence Agency", "full": "Central Intelligence Agency"},
+    "MIT": {"zh": "麻省理工学院（MIT）", "en": "Massachusetts Institute of Technology", "full": "Massachusetts Institute of Technology"},
+    "DIY": {"zh": "自己动手做（DIY）", "en": "Do It Yourself", "full": "Do It Yourself"},
+    "FAQ": {"zh": "常见问题解答（FAQ）", "en": "Frequently Asked Questions", "full": "Frequently Asked Questions"},
+    "ASAP": {"zh": "尽快（As Soon As Possible）", "en": "As Soon As Possible", "full": "As Soon As Possible"},
+    "FYI": {"zh": "仅供参考（For Your Information）", "en": "For Your Information", "full": "For Your Information"},
+    "ETA": {"zh": "预计到达/完成时间（ETA）", "en": "Estimated Time of Arrival", "full": "Estimated Time of Arrival"},
+}
+
+# Only unambiguous non-word acronyms may match when lowercased (never "us", "it", "who", "stem", etc.)
+_UNAMBIGUOUS_LOWER_EN_ACRONYMS: set[str] = {
+    "llm", "agi", "api", "gpu", "cpu", "tpu", "nlp", "rlhf", "gpt", "sdk", "cli",
+    "saas", "sql", "url", "http", "https", "json", "html", "css", "ceo", "cfo",
+    "cto", "coo", "cio", "kpi", "okr", "roi", "gdp", "cpi", "fte", "ipo", "b2b",
+    "b2c", "mba", "phd", "ngo", "usa", "imf", "nato", "nasa", "fbi", "cia",
+    "diy", "faq", "asap", "fyi",
+}
+_EN_ACRONYM_SURFACE_RE = re.compile(r"^[A-Z][A-Z0-9]{1,5}s?$")
+
+
+def lookup_english_acronym(word: str) -> tuple[str, dict[str, Any]] | None:
+    """Resolve curated English acronyms while preserving case sensitivity for ambiguous words (US vs us, IT vs it)."""
+    raw = (word or "").strip().strip(".,;:!?\"'()[]{}«»—–-")
+    if not raw:
+        return None
+    if raw in ("PhD", "PhDs"):
+        return "PhD", ENGLISH_ACRONYMS["PHD"]
+    if raw in ("SaaS",):
+        return "SaaS", ENGLISH_ACRONYMS["SAAS"]
+    if _EN_ACRONYM_SURFACE_RE.fullmatch(raw):
+        stem = raw[:-1] if len(raw) >= 3 and raw.endswith("s") and raw[:-1].isupper() else raw
+        if stem in ENGLISH_ACRONYMS:
+            return stem, ENGLISH_ACRONYMS[stem]
+    low = raw.lower()
+    low_stem = low[:-1] if len(low) >= 4 and low.endswith("s") and low[:-1] in _UNAMBIGUOUS_LOWER_EN_ACRONYMS else low
+    if low_stem in _UNAMBIGUOUS_LOWER_EN_ACRONYMS:
+        key = low_stem.upper()
+        canon = "PhD" if key == "PHD" else ("SaaS" if key == "SAAS" else key)
+        if key in ENGLISH_ACRONYMS:
+            return canon, ENGLISH_ACRONYMS[key]
+    return None
+
 EN_CONTRACTIONS: dict[str, dict[str, str]] = {
     "don't": {"lemma": "do", "pos": "AUX", "pos_zh": "助动词缩写", "zh": "不（do not 口语缩写）", "en": "do not", "note": "英语高频否定缩写：do + not"},
     "doesn't": {"lemma": "do", "pos": "AUX", "pos_zh": "助动词缩写", "zh": "不（does not 第三人称单数）", "en": "does not", "note": "第三人称单数否定缩写：does + not"},
@@ -473,7 +586,66 @@ def analyze_en_word(word: str, sentence: str = "", include_paradigm: bool = True
     grammar_features: dict[str, Any] = {}
     paradigm: list[dict[str, str]] = []
 
-    if clean in EN_CONTRACTIONS:
+    acro_hit = lookup_english_acronym(word)
+    raw_stripped = (word or "").strip().strip(".,;:!?\"'()[]{}«»—–-")
+    if acro_hit:
+        canon_key, acro = acro_hit
+        is_plural = raw_stripped.endswith("s") and raw_stripped[:-1].upper() == canon_key.upper()
+        primary = {
+            "lemma": canon_key,
+            "pos": "NOUN",
+            "pos_zh": "缩略词（复数）" if is_plural else "缩略词",
+            "case": "",
+            "case_zh": "",
+            "number": "plur" if is_plural else "sing",
+            "number_zh": "复数" if is_plural else "",
+            "gender": "",
+            "gender_zh": "",
+            "tense": "",
+            "tense_zh": "",
+            "person": "",
+            "person_zh": "",
+            "aspect": "",
+            "aspect_zh": "",
+            "animacy": "",
+            "reflexive": False,
+            "score": 1.0,
+            "raw_tag": "ACRONYM",
+            "gloss_zh": acro["zh"],
+            "gloss_en": acro["full"],
+            "stressed_lemma": "",
+        }
+        disambiguation_note = f"英语高频缩略词：{canon_key} = {acro['full']}"
+        grammar_features = {"acronym": acro["full"]}
+    elif _EN_ACRONYM_SURFACE_RE.fullmatch(raw_stripped):
+        stem = raw_stripped[:-1] if len(raw_stripped) >= 3 and raw_stripped.endswith("s") and raw_stripped[:-1].isupper() else raw_stripped
+        is_plural = stem != raw_stripped
+        primary = {
+            "lemma": stem,
+            "pos": "NOUN",
+            "pos_zh": "缩略词（复数）" if is_plural else "缩略词",
+            "case": "",
+            "case_zh": "",
+            "number": "plur" if is_plural else "sing",
+            "number_zh": "复数" if is_plural else "",
+            "gender": "",
+            "gender_zh": "",
+            "tense": "",
+            "tense_zh": "",
+            "person": "",
+            "person_zh": "",
+            "aspect": "",
+            "aspect_zh": "",
+            "animacy": "",
+            "reflexive": False,
+            "score": 0.9,
+            "raw_tag": "ACRONYM",
+            "gloss_zh": "",
+            "gloss_en": "",
+            "stressed_lemma": "",
+        }
+        grammar_features = {"acronym": stem}
+    elif clean in EN_CONTRACTIONS:
         c = EN_CONTRACTIONS[clean]
         primary = {
             "lemma": c["lemma"],

@@ -10,6 +10,59 @@ ES_TOKEN_RE = re.compile(
 )
 ES_WORD_RE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]")
 
+SPANISH_ACRONYMS: dict[str, dict[str, Any]] = {
+    "IA": {"zh": "人工智能（Inteligencia Artificial）", "en": "Artificial Intelligence (AI)", "full": "Inteligencia Artificial"},
+    "LLM": {
+        "zh": "大语言模型（Large Language Model）",
+        "en": "Large Language Model",
+        "full": "Modelo de lenguaje grande (LLM)",
+        "senses": ["大语言模型（Large Language Model）", "法学硕士（LL.M.，法律语境）"],
+    },
+    "AGI": {"zh": "通用人工智能（AGI）", "en": "Artificial General Intelligence", "full": "Inteligencia Artificial General"},
+    "API": {"zh": "应用程序接口（API）", "en": "Application Programming Interface", "full": "Interfaz de programación de aplicaciones"},
+    "ONU": {"zh": "联合国（Organización de las Naciones Unidas）", "en": "United Nations (UN)", "full": "Organización de las Naciones Unidas"},
+    "UE": {"zh": "欧盟（Unión Europea）", "en": "European Union (EU)", "full": "Unión Europea"},
+    "EEUU": {"zh": "美国（Estados Unidos）", "en": "United States (USA)", "full": "Estados Unidos"},
+    "PIB": {"zh": "国内生产总值（PIB / GDP）", "en": "GDP (Gross Domestic Product)", "full": "Producto Interior Bruto"},
+    "IVA": {"zh": "增值税（IVA / VAT）", "en": "VAT (Value-Added Tax)", "full": "Impuesto sobre el Valor Añadido"},
+    "ONG": {"zh": "非政府组织（ONG / NGO）", "en": "NGO", "full": "Organización no gubernamental"},
+    "OMS": {"zh": "世界卫生组织（OMS / WHO）", "en": "WHO", "full": "Organización Mundial de la Salud"},
+    "OTAN": {"zh": "北约（OTAN / NATO）", "en": "NATO", "full": "Organización del Tratado del Atlántico Norte"},
+    "FMI": {"zh": "国际货币基金组织（FMI / IMF）", "en": "IMF", "full": "Fondo Monetario Internacional"},
+    "RAE": {"zh": "西班牙皇家学院（RAE）", "en": "Royal Spanish Academy", "full": "Real Academia Española"},
+    "DNI": {"zh": "西班牙国民身份证（DNI）", "en": "Spanish National ID", "full": "Documento Nacional de Identidad"},
+    "NIE": {"zh": "外国人居留证号（NIE）", "en": "Foreigner Identity Number", "full": "Número de Identidad de Extranjero"},
+    "IPC": {"zh": "居民消费价格指数（IPC / CPI）", "en": "Consumer Price Index (CPI)", "full": "Índice de Precios de Consumo"},
+    "PYME": {"zh": "中小企业（PYME / SME）", "en": "Small and Medium-sized Enterprise (SME)", "full": "Pequeña y mediana empresa"},
+    "RRHH": {"zh": "人力资源（RR.HH. / HR）", "en": "Human Resources (HR)", "full": "Recursos Humanos"},
+    "TIC": {"zh": "信息与通信技术（TIC / ICT）", "en": "ICT", "full": "Tecnologías de la Información y la Comunicación"},
+    "CEO": {"zh": "首席执行官（CEO）", "en": "Chief Executive Officer", "full": "Director ejecutivo (CEO)"},
+    "GPU": {"zh": "图形处理器（GPU）", "en": "Graphics Processing Unit", "full": "Unidad de procesamiento gráfico"},
+    "CPU": {"zh": "中央处理器（CPU）", "en": "Central Processing Unit", "full": "Unidad central de procesamiento"},
+}
+
+_UNAMBIGUOUS_LOWER_ES_ACRONYMS: set[str] = {
+    "llm", "agi", "api", "onu", "eeuu", "pib", "ong", "oms", "otan", "fmi", "dni", "nie", "pyme", "rrhh", "ceo", "gpu", "cpu",
+}
+_ES_ACRONYM_SURFACE_RE = re.compile(r"^[A-ZÁÉÍÓÚÜÑ]{2,6}s?$")
+
+
+def lookup_spanish_acronym(word: str) -> tuple[str, dict[str, Any]] | None:
+    raw = (word or "").strip().strip(".,;:!?\"'()[]{}«»—–-¡¿")
+    if not raw:
+        return None
+    if _ES_ACRONYM_SURFACE_RE.fullmatch(raw):
+        stem = raw[:-1] if len(raw) >= 3 and raw.endswith("s") and raw[:-1].isupper() else raw
+        if stem in SPANISH_ACRONYMS:
+            return stem, SPANISH_ACRONYMS[stem]
+    low = raw.lower()
+    low_stem = low[:-1] if len(low) >= 4 and low.endswith("s") and low[:-1] in _UNAMBIGUOUS_LOWER_ES_ACRONYMS else low
+    if low_stem in _UNAMBIGUOUS_LOWER_ES_ACRONYMS:
+        key = low_stem.upper()
+        if key in SPANISH_ACRONYMS:
+            return key, SPANISH_ACRONYMS[key]
+    return None
+
 # Diacritic-sensitive homographs that MUST NEVER be merged
 ES_DIACRITIC_HOMOGRAPHS: dict[str, dict[str, str]] = {
     "si": {"lemma": "si", "pos": "CONJ", "pos_zh": "连词", "zh": "如果；是否", "en": "if; whether", "note": "无重音符号：连词（如果/是否），区别于 sí（是/自己）"},
@@ -346,7 +399,64 @@ def analyze_es_word(word: str, sentence: str = "", include_paradigm: bool = True
     grammar_features: dict[str, Any] = {}
     paradigm: list[dict[str, str]] = []
 
-    if clean in ES_DIACRITIC_HOMOGRAPHS:
+    acro_hit = lookup_spanish_acronym(word)
+    raw_stripped = (word or "").strip().strip(".,;:!?\"'()[]{}«»—–-¡¿")
+    if acro_hit:
+        canon_key, acro = acro_hit
+        primary = {
+            "lemma": canon_key,
+            "pos": "NOUN",
+            "pos_zh": "缩略词",
+            "case": "",
+            "case_zh": "",
+            "number": "",
+            "number_zh": "",
+            "gender": "",
+            "gender_zh": "",
+            "tense": "",
+            "tense_zh": "",
+            "person": "",
+            "person_zh": "",
+            "aspect": "",
+            "aspect_zh": "",
+            "animacy": "",
+            "reflexive": False,
+            "score": 1.0,
+            "raw_tag": "ACRONYM",
+            "gloss_zh": acro["zh"],
+            "gloss_en": acro["en"],
+            "stressed_lemma": "",
+        }
+        disambiguation_note = f"西语高频缩略词：{canon_key} = {acro['full']}"
+        grammar_features = {"acronym": acro["full"]}
+    elif _ES_ACRONYM_SURFACE_RE.fullmatch(raw_stripped):
+        stem = raw_stripped[:-1] if len(raw_stripped) >= 3 and raw_stripped.endswith("s") and raw_stripped[:-1].isupper() else raw_stripped
+        primary = {
+            "lemma": stem,
+            "pos": "NOUN",
+            "pos_zh": "缩略词",
+            "case": "",
+            "case_zh": "",
+            "number": "",
+            "number_zh": "",
+            "gender": "",
+            "gender_zh": "",
+            "tense": "",
+            "tense_zh": "",
+            "person": "",
+            "person_zh": "",
+            "aspect": "",
+            "aspect_zh": "",
+            "animacy": "",
+            "reflexive": False,
+            "score": 0.9,
+            "raw_tag": "ACRONYM",
+            "gloss_zh": "",
+            "gloss_en": "",
+            "stressed_lemma": "",
+        }
+        grammar_features = {"acronym": stem}
+    elif clean in ES_DIACRITIC_HOMOGRAPHS:
         h = ES_DIACRITIC_HOMOGRAPHS[clean]
         primary = {
             "lemma": h["lemma"],

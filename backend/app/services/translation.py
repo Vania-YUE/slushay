@@ -15,7 +15,9 @@ from app.tenancy import user_id, local_mode
 
 from app.db import get_conn, utc_now
 from app.services.study_rows import reading_rows
+from app.languages.english import lookup_english_acronym
 from app.languages.registry import get_adapter
+from app.languages.spanish import lookup_spanish_acronym
 from app.services.russian_nlp import OFFLINE_GLOSSARY, RUSSIAN_ACRONYMS, lookup_openrussian_gloss
 from app.services.local_dicts import lookup_local_dictionaries
 
@@ -26,6 +28,51 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _CYR_RE = re.compile(r"[А-Яа-яЁё]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _ES_DIACRITIC_RE = re.compile(r"[¿¡ñÑáéíóúüÁÉÍÓÚÜ]")
+_EN_LEGAL_CTX_RE = re.compile(
+    r"\b(?:law|legal|attorney|lawyer|bar\s+exam|juris|law\s+school|master\s+of\s+laws|ll\.m\.)\b",
+    re.I,
+)
+_EN_AGI_NON_AI_CTX_RE = re.compile(r"\b(?:adjusted\s+gross\s+income|tax|irs|silver\s+iodide|graphic\s+design)\b", re.I)
+_YOUDAO_SINGLE_CHAR_LIST_RE = re.compile(r"^[\u4e00-\u9fff](?:[；;]\s*[\u4e00-\u9fff]){2,}$")
+
+
+def _lookup_curated_acronym(text: str, source_lang: str) -> tuple[str, dict[str, Any]] | None:
+    clean = (text or "").replace("\u0301", "").strip()
+    if not clean or " " in clean:
+        return None
+    if source_lang == "ru":
+        if clean in RUSSIAN_ACRONYMS:
+            return clean, RUSSIAN_ACRONYMS[clean]
+        return None
+    if source_lang == "en":
+        return lookup_english_acronym(clean)
+    if source_lang == "es":
+        return lookup_spanish_acronym(clean)
+    return None
+
+
+def _is_suspicious_youdao_gloss(text: str, zh: str) -> bool:
+    z = (zh or "").strip()
+    if not z:
+        return True
+    if "拉丁字母表中的一个字母" in z:
+        return True
+    if len((text or "").strip()) >= 2 and _YOUDAO_SINGLE_CHAR_LIST_RE.fullmatch(z):
+        return True
+    return False
+
+
+def _prepare_en_for_free_mt(text: str) -> str:
+    """Disambiguate modern AI acronyms for legacy zero-key EN->ZH NMT without mutating stored captions."""
+    out = text
+    if not out:
+        return out
+    if not _EN_LEGAL_CTX_RE.search(out):
+        out = re.sub(r"\bLLMs\b", "large language models", out)
+        out = re.sub(r"(?<!\.)\bLLM\b(?!\.)", "large language model", out)
+    if not _EN_AGI_NON_AI_CTX_RE.search(out):
+        out = re.sub(r"\bAGI\b", "artificial general intelligence", out)
+    return out
 
 
 def is_valid_translation(src: str, translated: str, source_lang: str, target_lang: str) -> bool:
@@ -291,11 +338,13 @@ def _offline_lookup(
     examples: list[str] = []
     source = "unavailable"
     raw_upper = text.replace("\u0301", "").strip()
+    acro_match = _lookup_curated_acronym(raw_upper, source_lang) if translation_type != "sentence" else None
     local_hit = lookup_local_dictionaries(text, source_lang, lemma=lemma) if translation_type != "sentence" else None
-    if source_lang == "ru" and raw_upper in RUSSIAN_ACRONYMS:
-        acro = RUSSIAN_ACRONYMS[raw_upper]
+    if acro_match:
+        _, acro = acro_match
         zh = acro["zh"]
-        en = acro["en"]
+        en = "" if source_lang == "en" else acro.get("en", "")
+        senses = [{"pos": "缩略词", "meanings": list(acro.get("senses") or [acro["zh"], acro["full"]])}]
         source = "offline_glossary"
     elif local_hit:
         zh = local_hit.get("zh", "")
@@ -777,18 +826,93 @@ async def translate_free_gtx_batch(
     if sl == "en" and tl == "en":
         return [""] * len(texts)
     cleaned = [t.replace("\r", " ").replace("\n", " ").strip() for t in texts]
+    mt_inputs = [_prepare_en_for_free_mt(t) for t in cleaned] if (sl == "en" and tl == "zh-CN") else cleaned
     out: list[str] = [""] * len(cleaned)
     last_exc: Exception | None = None
 
-    try:
-        ydx = await translate_free_yandex_batch(cleaned, sl, tl, timeout=timeout)
-        if len(ydx) == len(cleaned):
-            for i, (src_t, tr_t) in enumerate(zip(cleaned, ydx)):
-                tr_clean = str(tr_t or "").strip()
-                if src_t and is_valid_translation(src_t, tr_clean, sl, tl):
-                    out[i] = tr_clean
-    except Exception as exc:
-        last_exc = exc
+    async def _request_youdao_direct(client: httpx.AsyncClient, q_text: str, le: str) -> str:
+        resp = await client.post(
+            "https://dict.youdao.com/jsonapi_s",
+            data={"doctype": "json", "jsonversion": "4", "le": le, "q": q_text},
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        fanyi = data.get("fanyi")
+        if isinstance(fanyi, dict) and fanyi.get("tran"):
+            return str(fanyi["tran"]).strip()
+        for dict_key in ("ec", "multle"):
+            d_obj = data.get(dict_key)
+            if isinstance(d_obj, dict):
+                words = d_obj.get("word") or []
+                if words and isinstance(words[0], dict):
+                    for tr_item in (words[0].get("trs") or []):
+                        for inner in (tr_item.get("tr") or []):
+                            vals = ((inner.get("l") or {}).get("i")) or []
+                            for v in vals:
+                                s = str(v).strip()
+                                if s:
+                                    return s
+        raise TranslationError("YOUDAO_EMPTY")
+
+    # For EN -> ZH, Chinese-native Youdao NMT outperforms Russian-native Yandex on idioms, titles, and Simplified Chinese.
+    if sl == "en" and tl == "zh-CN":
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as yd:
+                pos_yd = 0
+                while pos_yd < len(mt_inputs):
+                    c_idxs: list[int] = []
+                    c_chars = 0
+                    while pos_yd < len(mt_inputs) and len(c_idxs) < 12:
+                        t_in = mt_inputs[pos_yd]
+                        if c_idxs and c_chars + len(t_in) > 1000:
+                            break
+                        if t_in:
+                            c_idxs.append(pos_yd)
+                            c_chars += len(t_in) + 1
+                        pos_yd += 1
+                    if not c_idxs:
+                        continue
+                    sub_in = [mt_inputs[k] for k in c_idxs]
+                    if len(sub_in) > 1:
+                        try:
+                            raw_zh = await _request_youdao_direct(yd, "\n".join(sub_in), "en")
+                            split_zh = [ln.strip() for ln in raw_zh.splitlines()]
+                            if len(split_zh) == len(sub_in):
+                                for k, tr_t in zip(c_idxs, split_zh):
+                                    if is_valid_translation(cleaned[k], tr_t, sl, tl):
+                                        out[k] = tr_t
+                        except Exception:
+                            pass
+                    miss_k = [k for k in c_idxs if not out[k]]
+                    if miss_k:
+                        sem_yd = asyncio.Semaphore(4)
+
+                        async def _yd_single(k: int) -> None:
+                            async with sem_yd:
+                                try:
+                                    cand = (await _request_youdao_direct(yd, mt_inputs[k], "en")).strip()
+                                    if is_valid_translation(cleaned[k], cand, sl, tl):
+                                        out[k] = cand
+                                except Exception:
+                                    return
+
+                        await asyncio.gather(*(_yd_single(k) for k in miss_k))
+        except Exception as exc:
+            last_exc = exc
+
+    missing_before_ydx = [i for i, t in enumerate(cleaned) if t and not out[i]]
+    if missing_before_ydx:
+        try:
+            ydx_in = [mt_inputs[i] for i in missing_before_ydx]
+            ydx = await translate_free_yandex_batch(ydx_in, sl, tl, timeout=timeout)
+            if len(ydx) == len(missing_before_ydx):
+                for i, tr_t in zip(missing_before_ydx, ydx):
+                    tr_clean = str(tr_t or "").strip()
+                    if cleaned[i] and is_valid_translation(cleaned[i], tr_clean, sl, tl):
+                        out[i] = tr_clean
+        except Exception as exc:
+            last_exc = exc
 
     missing_indices = [i for i, t in enumerate(cleaned) if t and not out[i]]
     if not missing_indices:
@@ -1192,13 +1316,16 @@ async def _translate_dictionary_web(text: str, source_lang: str, lemma: str = ""
     clean_text = text.replace("\u0301", "").strip()
     clean_lemma = lemma.replace("\u0301", "").strip()
 
-    # 1) Immediate curated acronym match (never let web dictionaries corrupt ИИ -> 和!)
-    if sl == "ru" and clean_text in RUSSIAN_ACRONYMS:
-        acro = RUSSIAN_ACRONYMS[clean_text]
+    # 1) Immediate curated acronym match (RU/EN/ES — never let web dictionaries corrupt ИИ -> 和 or LLM -> 兆；模；毫；米!)
+    acro_match = _lookup_curated_acronym(clean_text, sl) or (
+        _lookup_curated_acronym(clean_lemma, sl) if clean_lemma and clean_lemma != clean_text else None
+    )
+    if acro_match:
+        _, acro = acro_match
         return {
             "zh": acro["zh"],
-            "en": acro["en"],
-            "senses": [{"pos": "缩略词", "meanings": [acro["zh"], acro["full"]]}],
+            "en": "" if sl == "en" else acro.get("en", ""),
+            "senses": [{"pos": "缩略词", "meanings": list(acro.get("senses") or [acro["zh"], acro["full"]])}],
         }
 
     openru_en = lookup_openrussian_gloss(clean_lemma or clean_text) if sl == "ru" and " " not in clean_text else ""
@@ -1211,9 +1338,9 @@ async def _translate_dictionary_web(text: str, source_lang: str, lemma: str = ""
         yd_res = await _youdao_dictionary_lookup(clean_text, "en", lemma=clean_lemma, timeout=min(timeout, 6.0))
         if yd_res:
             yd_zh = str(yd_res.get("zh") or "").strip()
-            if is_valid_translation(clean_text, yd_zh, "en", "zh-CN"):
+            if is_valid_translation(clean_text, yd_zh, "en", "zh-CN") and not _is_suspicious_youdao_gloss(clean_text, yd_zh):
                 zh = yd_zh
-            senses = list(yd_res.get("senses") or [])
+                senses = list(yd_res.get("senses") or [])
         if not zh:
             try:
                 ydx_zh_list = await translate_free_yandex_batch([clean_text], "en", "zh-CN", timeout=min(timeout, 7.0))
@@ -1948,15 +2075,20 @@ async def translate_text(
     if not clean_text:
         raise TranslationError("待翻译文本为空")
 
-    # Fast authoritative match for curated Russian acronyms (e.g. ИИ -> 人工智能, never mis-translated as "和")
-    if source_lang == "ru" and translation_type == "word" and clean_text in RUSSIAN_ACRONYMS:
-        acro = RUSSIAN_ACRONYMS[clean_text]
+    # Fast authoritative match for curated acronyms across RU/EN/ES (e.g. ИИ -> 人工智能, LLM -> 大语言模型)
+    acro_match = (
+        _lookup_curated_acronym(clean_text, source_lang)
+        or (_lookup_curated_acronym(lemma, source_lang) if lemma and lemma != clean_text else None)
+    ) if translation_type == "word" else None
+    if acro_match:
+        canon_key, acro = acro_match
+        lang_label = {"ru": "俄语", "en": "英语", "es": "西语"}.get(source_lang, "")
         return {
             "zh": acro["zh"],
-            "en": acro["en"],
+            "en": "" if source_lang == "en" else acro.get("en", ""),
             "literal_zh": acro["zh"] if mode in ("literal", "word_order") else "",
-            "context_note": f"俄语高频缩略词：{clean_text} = {acro['full']}",
-            "senses": [{"pos": "缩略词", "meanings": [acro["zh"], acro["full"]]}],
+            "context_note": f"{lang_label}高频缩略词：{canon_key} = {acro['full']}",
+            "senses": [{"pos": "缩略词", "meanings": list(acro.get("senses") or [acro["zh"], acro["full"]])}],
             "collocations": [],
             "register": "neutral",
             "source": "offline_glossary",

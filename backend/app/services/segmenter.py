@@ -20,11 +20,22 @@ ABBR = re.compile(
     re.I,
 )
 JOIN = set(
-    "и но или что чтобы потому если когда хотя который которая которые как так ведь пока где а в на к из от с по за без до для о об не ни то бы ли же вот этот эта это эти этой этого мой моя моё мои наш наша наше наши ваш ваша свой своя добро буду будет нужно можно que porque aunque si como cuando pero y o de en a para por con el la los las un una no ni muy más menos me te se nos os lo le les mi mis tu tus su sus este esta estos estas ese esa voy va and but or that because if when while although which who where to of in on at for with from by about into the a an my your our their his her this these those not don't doesn't didn't can't won't couldn't wouldn't shouldn't i'm you're we're they're it's that's".split()
+    "и но или что чтобы потому если когда хотя который которая которые как так ведь пока где а в на к из от с по за без до для о об не ни то бы ли же вот этот эта это эти этой этого мой моя моё мои наш наша наше наши ваш ваша свой своя добро буду будет нужно можно que porque aunque si como cuando pero y o de en a para por con el la los las un una no ni muy más menos me te se nos os lo le les mi mis tu tus su sus este esta estos estas ese esa voy va entonces mientras además sino cada todo toda todos todas otro otra otros otras algún alguna algunos ningún and but or that because if when while although which who where to of in on at for with from by about into the a an my your our their his her this these those not most very really more less too quite some any every each all both such other another don't doesn't didn't can't won't couldn't wouldn't shouldn't i'm you're we're they're it's that's".split()
 )
 SUB = set(
     "что чтобы потому если когда хотя который которая которые где que porque aunque cuando that because although when while which where unless".split()
 )
+_EN_STRONG_CLAUSE_STARTERS = {
+    "but", "so", "because", "although", "though", "whereas", "however",
+    "actually", "basically", "instead", "otherwise", "meanwhile", "when", "while", "if",
+}
+_EN_SOFT_CLAUSE_STARTERS = {"and", "then", "well", "now", "it's", "that's", "there's", "i'm", "we're", "they're", "you're"}
+_ES_STRONG_CLAUSE_STARTERS = {
+    "pero", "porque", "entonces", "aunque", "cuando", "mientras", "sino", "además", "bueno", "pues",
+}
+_ES_SOFT_CLAUSE_STARTERS = {"y", "así", "luego", "si"}
+_EN_ES_NON_BREAK_TAIL = {"so", "then", "entonces", "además", "sino", "mientras"}
+_EN_REL_SUB = {"that", "which", "who", "where", "que"}
 
 
 @lru_cache(maxsize=4096)
@@ -202,6 +213,9 @@ class SemanticSentenceSegmenter:
             begin = stop
 
         safe = None
+        is_en_es = self.lang in ("en", "es")
+        strong_starters = _EN_STRONG_CLAUSE_STARTERS if self.lang == "en" else _ES_STRONG_CLAUSE_STARTERS
+        soft_starters = _EN_SOFT_CLAUSE_STARTERS if self.lang == "en" else _ES_SOFT_CLAUSE_STARTERS
         for i, current in enumerate(texts):
             offset += len(current) + 1
             if i and units[i][1] - units[begin][0] > self.hard:
@@ -216,6 +230,7 @@ class SemanticSentenceSegmenter:
             a, b = current.lower().strip(".,:;!?"), nxt.lower().strip(".,:;!?")
             gap = units[i + 1][0] - units[i][1]
             duration = units[i][1] - units[begin][0]
+            word_count = i - begin + 1
             change = units[i][2] != units[i + 1][2]
             abbr = ABBR.search(tail) or re.fullmatch(r"[А-ЯЁA-Z]\.", current)
             terminal = bool(re.search(r'\.["»”]*$', current) and not abbr)
@@ -228,7 +243,22 @@ class SemanticSentenceSegmenter:
             filler = current.endswith("...") and nxt[0].islower()
             if filler:
                 terminal = False
-            protected = filler or abbr or a in JOIN or a.isdigit() or b in SUB
+            # For EN/ES, only protect breaking before subordinating conjunctions while the chunk is still short;
+            # on longer clauses, breaking right BEFORE "because/when/while/porque/cuando/aunque" produces natural segments.
+            if is_en_es:
+                sub_protected = (
+                    (b in _EN_REL_SUB and word_count < 14)
+                    or (b in SUB and b not in _EN_REL_SUB and word_count < 10 and duration < 5000)
+                )
+            else:
+                sub_protected = b in SUB
+            tail_protected = (
+                is_en_es
+                and a in _EN_ES_NON_BREAK_TAIL
+                and not prev_ended
+                and not current.endswith((",", ":", ";"))
+            )
+            protected = filler or abbr or a in JOIN or tail_protected or a.isdigit() or sub_protected
             if (
                 self.lang == "ru"
                 and (change or duration >= self.minimum)
@@ -265,6 +295,10 @@ class SemanticSentenceSegmenter:
                 ("tener", "que"),
                 ("darse", "cuenta"),
                 ("lo", "mejor"),
+                ("así", "que"),
+                ("por", "eso"),
+                ("o", "sea"),
+                ("es", "decir"),
                 ("kind", "of"),
                 ("sort", "of"),
                 ("a", "lot"),
@@ -280,6 +314,28 @@ class SemanticSentenceSegmenter:
                 ("figure", "out"),
                 ("turn", "out"),
                 ("end", "up"),
+                ("opposed", "to"),
+                ("related", "to"),
+                ("due", "to"),
+                ("according", "to"),
+                ("compared", "to"),
+                ("close", "to"),
+                ("next", "to"),
+                ("as", "well"),
+                ("right", "now"),
+                ("until", "now"),
+                ("so", "far"),
+                ("even", "though"),
+                ("even", "if"),
+                ("as", "if"),
+                ("back", "and"),
+                ("more", "and"),
+                ("over", "and"),
+                ("up", "and"),
+                ("and", "so"),
+                ("and", "then"),
+                ("but", "actually"),
+                ("so", "actually"),
             }:
                 protected = True
             if not protected:
@@ -295,6 +351,26 @@ class SemanticSentenceSegmenter:
                     )
                 )
             )
+            en_es_clause_break = False
+            rem_words = len(texts) - (i + 1)
+            if is_en_es and not protected:
+                if not is_punctuated:
+                    en_es_clause_break = (
+                        (word_count >= 7 and gap >= 400 and rem_words >= 3)
+                        or (word_count >= 11 and gap >= 220 and rem_words >= 3)
+                        or ((word_count >= 8 or duration >= 4200) and b in strong_starters and rem_words >= 3)
+                        or ((word_count >= 11 or duration >= 5500) and b in soft_starters and rem_words >= 3)
+                        or (change and (word_count >= 13 or duration >= 6500) and rem_words >= 4)
+                        or (word_count >= 18 and rem_words >= 4)
+                        or (duration >= min(self.soft, 9500) and rem_words >= 4)
+                    )
+                else:
+                    en_es_clause_break = (
+                        (current.endswith((",", ":", ";")) and (word_count >= 13 or duration >= 7000) and rem_words >= 4)
+                        or ((word_count >= 16 or duration >= 8500) and b in strong_starters and rem_words >= 4)
+                        or (word_count >= 24 and rem_words >= 4)
+                        or (duration >= min(self.soft, 12000) and rem_words >= 4)
+                    )
             if (
                 turn
                 or terminal
@@ -303,6 +379,7 @@ class SemanticSentenceSegmenter:
                     and (
                         i + 1 in hints
                         or pause_break
+                        or en_es_clause_break
                         or (
                             duration >= self.target
                             and (change or current.endswith((",", ":", ";")))
@@ -312,6 +389,10 @@ class SemanticSentenceSegmenter:
                 )
             ):
                 emit(i + 1)
+                safe = None
+            elif is_en_es and not is_punctuated and word_count >= 24:
+                emit(safe if safe and safe > begin else i + 1)
+                safe = None
         return out
 
 

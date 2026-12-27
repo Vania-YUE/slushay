@@ -1474,8 +1474,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     const curLang = latestVideoRef.current?.language_code || activeLanguage;
     const isEn = curLang === 'en';
     const rawSurface = tok.surface.replace(/\u0301/g, '').trim();
+    const isAcronymSurface = /^[A-ZА-ЯЁÁÉÍÓÚÜÑ][A-Z0-9А-ЯЁÁÉÍÓÚÜÑ]{1,5}s?$/.test(rawSurface);
     const lemma = (tok.lemma || tok.normalized || rawSurface).replace(/\u0301/g, '').trim();
-    const cacheKey = `${curLang}:${(lemma || rawSurface).toLowerCase()}`;
+    const cacheKey = isAcronymSurface
+      ? `${curLang}:${rawSurface}`
+      : `${curLang}:${(lemma || rawSurface).toLowerCase()}`;
     const cached = hoverGlossCacheRef.current.get(cacheKey);
     const cleanGlossEn = (val: string) =>
       val && (!isEn || val.trim().toLowerCase() !== rawSurface.toLowerCase()) ? val.trim() : '';
@@ -1489,7 +1492,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       if (hoverSeqRef.current !== seq) return;
       setHoverTip({
         word: curLang === 'ru' ? (tok.stressed_form || tok.surface) : tok.surface,
-        lemma,
+        lemma: isAcronymSurface && lemma.toLowerCase() === rawSurface.toLowerCase() ? rawSurface : lemma,
         zh: initZh,
         en: initEn,
         loading: needsFetch,
@@ -1500,7 +1503,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       });
 
       if (!needsFetch) return;
-      const queryWord = (lemma || rawSurface).trim();
+      const queryWord = (isAcronymSurface ? rawSurface : (lemma || rawSurface)).trim();
       if (!queryWord) return;
       void api
         .translate({

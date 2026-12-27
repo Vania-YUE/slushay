@@ -678,6 +678,86 @@ MUSIC_TAG_RE = re.compile(
 )
 
 
+# Standalone spoken hesitation fillers (EN/ES/RU) to remove even from official captions.
+# Strictly excludes all-caps acronyms (UM, UH, ER), measurements (5 mm / 5 um), hyphenated words (uh-huh, uh-oh),
+# and lexical words (eh in "¿eh?", Russian "ум", etc.).
+_FILLER_CORE_RE = re.compile(
+    r"^(?:u+m+|u+h+m*|e+r+m+|e+h+m+|e+m{2,}|e+h{2,}|h+m{2,}|m{3,}|э-?э+|э+м+|м{3,}|г+м+)$"
+)
+FILLER_WORD_RE = re.compile(
+    r"(?<![A-Za-zА-Яа-яЁё0-9'’\-])"
+    r"(?<!\d\s)"
+    r"(?P<filler>"
+    r"[Uu][uU]*[mM]+|[Uu][uU]*[hH]+[mM]*|[Ee][eE]*[rR]+[mM]+|[Ee][eE]*[hH]+[mM]+"
+    r"|[Ee][mM]{2,}|[Ee][hH]{2,}|[Hh][mM]{2,}|[Mm]{3,}"
+    r"|[Ээ]-?[Ээ]+|[Ээ]+[Мм]+|[Мм]{3,}|[Гг]+[Мм]+"
+    r")"
+    r"(?![A-Za-zА-Яа-яЁё0-9'’\-])",
+)
+
+
+def is_filler_word(token: str) -> bool:
+    """Return True if a standalone token is a pure hesitation filler (never all-caps acronyms like UM/UH)."""
+    raw = (token or "").strip()
+    if not raw:
+        return False
+    # Never strip hyphenated expressions like uh-huh / uh-oh
+    stripped = raw.strip(".,;:!?…\"'()[]{}«»—–-¡¿")
+    if not stripped or "-" in stripped and not re.fullmatch(r"э-э+", stripped.lower()):
+        return False
+    # Never strip all-caps abbreviations like UM / UH / ER / HM
+    if len(stripped) >= 2 and stripped.isupper():
+        return False
+    return bool(_FILLER_CORE_RE.fullmatch(stripped.lower()))
+
+
+def strip_filler_words(raw: str) -> str:
+    """Remove standalone spoken hesitation fillers (um, uh, erm, uhm, hmm, эээ, etc.) cleanly without breaking punctuation."""
+    if not raw or not FILLER_WORD_RE.search(raw):
+        return raw or ""
+
+    out_parts: list[str] = []
+    pos = 0
+    removed_leading_cap = False
+    for m in FILLER_WORD_RE.finditer(raw):
+        word = m.group("filler")
+        # Protect all-caps acronyms (UM, UH, ER, HM)
+        if len(word) >= 2 and word.isupper():
+            continue
+        start, end = m.start(), m.end()
+        # Check if filler sits at the very start of the string (ignoring leading spaces/quotes/dashes)
+        before = raw[pos:start]
+        if not out_parts and not before.strip(" \t\"'«»—–-"):
+            if word[0].isupper():
+                removed_leading_cap = True
+        out_parts.append(before)
+        # Also consume a trailing comma/ellipsis directly attached to the filler (e.g. "Um, " or "um... ")
+        tail = raw[end:]
+        m_trail = re.match(r"^(?:,\s*|\.{3}\s*|…\s*)", tail)
+        if m_trail:
+            end += m_trail.end()
+        pos = end
+
+    if pos == 0:
+        return raw
+    out_parts.append(raw[pos:])
+    text = "".join(out_parts)
+    # Clean up punctuation & spacing artifacts caused by filler removal
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r",\s*,+", ",", text)
+    text = re.sub(r"\s+([,.;:!?…，。；：！？])", r"\1", text)
+    text = re.sub(r"^(?:[,;:]\s*|\.{3}\s*|…\s*)+", "", text)
+    text = re.sub(r"[,;:]+\s*([.!?…])", r"\1", text)
+    text = text.strip()
+    # If the entire segment was only filler + stray punctuation (e.g. "um," -> ""), drop cleanly
+    if not re.search(r"[A-Za-zА-Яа-яЁёÁÉÍÓÚÜÑáéíóúüñ0-9\u4e00-\u9fff]", text):
+        return ""
+    # Restore sentence-initial capitalization if a capitalized leading filler ("Um, coding") was stripped
+    if removed_leading_cap and text and text[0].islower():
+        text = text[0].upper() + text[1:]
+    return text
+
+
 def strip_music_tags(raw: str) -> str:
     """Remove auto-generated music markers ([музыка], [Music], [Música], [音乐], 【音乐】, ♪) cleanly."""
     if not raw or not MUSIC_TAG_RE.search(raw):
@@ -699,6 +779,7 @@ def clean_caption_text(raw: str) -> str:
     text = HTML_TAG_RE.sub("", text)
     text = _INVISIBLE_TEXT_RE.sub("", text).replace("\xa0", " ")
     text = strip_music_tags(text)
+    text = strip_filler_words(text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
 

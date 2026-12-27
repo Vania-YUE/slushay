@@ -237,3 +237,164 @@ def test_english_translation_validation_and_no_en_to_en():
     # en -> en short-circuits without network
     res = asyncio.run(tr_svc.translate_free_gtx_batch(["Hello world"], "en", "en"))
     assert res == [""]
+
+
+def test_en_es_curated_acronyms_case_safety_and_free_mt_prep(tmp_path: Path, monkeypatch):
+    _setup_client(tmp_path, monkeypatch)
+    en_adapter = get_adapter("en")
+    es_adapter = get_adapter("es")
+
+    # LLM / LLMs / lowercased llm resolve to 大语言模型, never garbled SI-unit strings
+    for form in ("LLM", "LLMs", "llm"):
+        an = en_adapter.analyze_word(form, "Each LLM can help with coding.")
+        assert an["primary"]["lemma"] == "LLM"
+        assert "大语言模型" in an["primary"]["gloss_zh"]
+
+        tr = asyncio.run(
+            tr_svc.translate_text(
+                text=form,
+                source_lang="en",
+                translation_type="word",
+                lemma=an["primary"]["lemma"],
+                allow_mock=True,
+                allow_web_fallback=True,
+                builtin_only=True,
+            )
+        )
+        assert "大语言模型" in tr["zh"]
+        assert "兆" not in tr["zh"]
+        assert tr["is_mock"] is False
+
+    # Case-sensitive guard: uppercase US / IT are acronyms, lowercase us / it stay ordinary words
+    assert "美国" in en_adapter.analyze_word("US")["primary"]["gloss_zh"]
+    assert en_adapter.analyze_word("us")["primary"]["gloss_zh"] == ""
+    assert "信息技术" in en_adapter.analyze_word("IT")["primary"]["gloss_zh"]
+    assert en_adapter.analyze_word("it")["primary"]["gloss_zh"] == ""
+    # Unknown uppercase acronyms keep uppercase stem lemma
+    assert en_adapter.analyze_word("TPUs")["primary"]["lemma"] == "TPU"
+
+    # Spanish acronyms & diacritic isolation
+    assert "人工智能" in es_adapter.analyze_word("IA")["primary"]["gloss_zh"]
+    assert "大语言模型" in es_adapter.analyze_word("LLM")["primary"]["gloss_zh"]
+    assert es_adapter.analyze_word("si")["primary"]["lemma"] == "si"
+    assert es_adapter.analyze_word("sí")["primary"]["lemma"] == "sí"
+
+    # Suspicious Youdao junk filter & free-MT acronym disambiguation
+    assert tr_svc._is_suspicious_youdao_gloss("LLM", "兆；模；毫；米") is True
+    assert tr_svc._is_suspicious_youdao_gloss("llm", "拉丁字母表中的一个字母，叫做ash") is True
+    assert tr_svc._is_suspicious_youdao_gloss("table", "桌子") is False
+    assert "large language models" in tr_svc._prepare_en_for_free_mt("We use LLMs for coding.")
+    assert "large language model" in tr_svc._prepare_en_for_free_mt("Each LLM can help.")
+    assert "large language model" not in tr_svc._prepare_en_for_free_mt("She earned her LLM at Harvard Law School.")
+    assert "artificial general intelligence" in tr_svc._prepare_en_for_free_mt("When will AGI arrive?")
+
+
+def test_en_es_natural_semantic_segmentation_splits_long_runons():
+    from app.services.captions import clean_caption_text
+    from app.services.segmenter import SentenceIntegrityValidator
+
+    en_raw = (
+        "So um coding is obviously dead center call centers parts of sales marketing "
+        "it's actually we find that the most useful way to do it is look at tasks "
+        "as opposed to entire occupations so every job is a bundle of tasks "
+        "like um you know Jeff Hinton the famous uh uh deep learning"
+    )
+    en_clean = clean_caption_text(en_raw)
+    assert " um " not in f" {en_clean.lower()} "
+    assert " uh " not in f" {en_clean.lower()} "
+
+    en_tokens = en_clean.split()
+    en_words = [
+        TimedWord(w, i * 350, i * 350 + 310, "caption", 0.95)
+        for i, w in enumerate(en_tokens)
+    ]
+    en_cues = [ParsedCue(0, 0, len(en_tokens) * 350, en_clean)]
+    en_segs = SemanticSentenceSegmenter("en").segment(en_cues, en_words)
+    assert len(en_segs) >= 3
+    assert all(len(s.text.split()) <= 24 for s in en_segs)
+    check_en = SentenceIntegrityValidator().validate(en_cues, en_segs, en_words)
+    assert check_en["ok"] is True, check_en
+
+    es_raw = (
+        "Bueno emm hoy vamos a hablar sobre cómo funciona la inteligencia artificial en la educación "
+        "porque muchas escuelas están cambiando sus métodos pero todavía hay profesores que prefieren "
+        "las clases tradicionales aunque los estudiantes usan herramientas digitales todos los días "
+        "entonces tenemos que encontrar un equilibrio"
+    )
+    es_clean = clean_caption_text(es_raw)
+    assert " emm " not in f" {es_clean.lower()} "
+    es_tokens = es_clean.split()
+    es_words = [
+        TimedWord(w, i * 360, i * 360 + 320, "caption", 0.94)
+        for i, w in enumerate(es_tokens)
+    ]
+    es_cues = [ParsedCue(0, 0, len(es_tokens) * 360, es_clean)]
+    es_segs = SemanticSentenceSegmenter("es").segment(es_cues, es_words)
+    assert len(es_segs) >= 3
+    assert all(len(s.text.split()) <= 24 for s in es_segs)
+    check_es = SentenceIntegrityValidator().validate(es_cues, es_segs, es_words)
+    assert check_es["ok"] is True, check_es
+
+
+def test_filler_words_stripped_across_json3_vtt_and_reading_rows():
+    from app.services.captions import clean_caption_text, parse_json3_payload, parse_srv3_payload
+    from app.services.segmenter import SentenceIntegrityValidator
+    from app.services.study_rows import reading_rows
+
+    # Protected expressions never stripped: uh-huh, uh-oh, measurements (5 um / 5 mm), all-caps UM/UH, Spanish ¿eh?, Russian ум
+    assert clean_caption_text("Uh-huh, I saw 5 um and 5 mm samples at UM and UH.") == "Uh-huh, I saw 5 um and 5 mm samples at UM and UH."
+    assert clean_caption_text("Bueno, emm, ¿eh? creo que ehh vamos.") == "Bueno, ¿eh? creo que vamos."
+    assert clean_caption_text("Ум человека и эээ ммм решение.") == "Ум человека и решение."
+    assert clean_caption_text("Um, coding is, uh, really useful.") == "Coding is, really useful."
+
+    # json3 word stream drops filler segments cleanly while keeping exact remaining timestamps monotonic
+    payload = {
+        "events": [
+            {
+                "tStartMs": 1000,
+                "dDurationMs": 3000,
+                "segs": [
+                    {"utf8": "So", "tOffsetMs": 0},
+                    {"utf8": " um", "tOffsetMs": 300},
+                    {"utf8": " coding", "tOffsetMs": 700},
+                    {"utf8": " uh", "tOffsetMs": 1200},
+                    {"utf8": " works", "tOffsetMs": 1600},
+                ],
+            }
+        ]
+    }
+    cues, words = parse_json3_payload(payload)
+    assert [c.text for c in cues] == ["So coding works"]
+    assert [w.text for w in words] == ["So", "coding", "works"]
+    assert [w.start_ms for w in words] == [1000, 1700, 2600]
+    segs = SemanticSentenceSegmenter("en").segment(cues, words)
+    assert SentenceIntegrityValidator().validate(cues, segs, words)["ok"] is True
+
+    # srv3 drops filler segments identically
+    srv3 = '<transcript><p t="1000" d="2500"><s t="0">We</s><s t="400"> um</s><s t="900"> build</s></p></transcript>'
+    s_cues, s_words = parse_srv3_payload(srv3)
+    assert [c.text for c in s_cues] == ["We build"]
+    assert [w.text for w in s_words] == ["We", "build"]
+
+    # Non-destructive reading_rows hides legacy stored um/uh tokens cleanly
+    legacy_row = {
+        "id": 1,
+        "start_ms": 1000,
+        "end_ms": 4000,
+        "text_ru": "So, um, coding works.",
+        "text_zh": "",
+        "text_en": "",
+        "tokens": [
+            {"id": 1, "surface": "So", "start_char": 0, "end_char": 2, "is_punctuation": False, "start_ms": 1000, "end_ms": 1300},
+            {"id": 2, "surface": ",", "start_char": 2, "end_char": 3, "is_punctuation": True, "start_ms": None, "end_ms": None},
+            {"id": 3, "surface": "um", "start_char": 4, "end_char": 6, "is_punctuation": False, "start_ms": 1350, "end_ms": 1600},
+            {"id": 4, "surface": ",", "start_char": 6, "end_char": 7, "is_punctuation": True, "start_ms": None, "end_ms": None},
+            {"id": 5, "surface": "coding", "start_char": 8, "end_char": 14, "is_punctuation": False, "start_ms": 1700, "end_ms": 2200},
+            {"id": 6, "surface": "works", "start_char": 15, "end_char": 20, "is_punctuation": False, "start_ms": 2250, "end_ms": 2800},
+            {"id": 7, "surface": ".", "start_char": 20, "end_char": 21, "is_punctuation": True, "start_ms": None, "end_ms": None},
+        ],
+    }
+    view = reading_rows([legacy_row], "en")
+    assert len(view) == 1
+    assert view[0]["text_ru"] == "So, coding works."
+    assert [t["surface"] for t in view[0]["tokens"]] == ["So", ",", "coding", "works", "."]

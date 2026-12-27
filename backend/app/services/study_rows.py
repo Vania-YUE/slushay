@@ -3,7 +3,13 @@ from __future__ import annotations
 
 import re
 
-from app.services.captions import MUSIC_TAG_RE, strip_music_tags
+from app.services.captions import (
+    FILLER_WORD_RE,
+    MUSIC_TAG_RE,
+    is_filler_word,
+    strip_filler_words,
+    strip_music_tags,
+)
 
 _RU = re.compile("[А-Яа-яЁё]")
 _EN = re.compile("[A-Za-z]")
@@ -49,28 +55,49 @@ def _source(row: dict) -> dict:
 
 
 def _strip_music_from_row(row: dict) -> dict | None:
-    """Non-destructively hide [музыка]/[Music]/[音乐]/【音乐】/♪ from stored sentences & tokens."""
+    """Non-destructively hide [музыка]/[Music]/♪ and hesitation fillers (um/uh/erm) from stored sentences & tokens."""
     fields = ("text_ru", "text_ru_stressed", "text_zh", "text_en")
-    if not any(MUSIC_TAG_RE.search(str(row.get(k) or "")) for k in fields):
+    has_music = any(MUSIC_TAG_RE.search(str(row.get(k) or "")) for k in fields)
+    src_text = str(row.get("text_ru") or "")
+    has_filler = bool(FILLER_WORD_RE.search(src_text)) and any(
+        not (len(m.group("filler")) >= 2 and m.group("filler").isupper())
+        for m in FILLER_WORD_RE.finditer(src_text)
+    )
+    if not has_music and not has_filler:
         return row
     out = dict(row)
     token_src = str(row.get("source_line") or row.get("text_ru") or "")
-    for k in fields:
-        if k in out and out[k]:
-            out[k] = strip_music_tags(str(out[k]))
+    if has_music:
+        for k in fields:
+            if k in out and out[k]:
+                out[k] = strip_music_tags(str(out[k]))
+    if has_filler:
+        for k in ("text_ru", "text_ru_stressed"):
+            if k in out and out[k]:
+                out[k] = strip_filler_words(str(out[k]))
     if not str(out.get("text_ru") or "").strip():
         return None
-    if "tokens" in row and isinstance(row["tokens"], list) and MUSIC_TAG_RE.search(token_src):
-        spans = [(m.start(), m.end()) for m in MUSIC_TAG_RE.finditer(token_src)]
+    if "tokens" in row and isinstance(row["tokens"], list):
+        spans = [(m.start(), m.end()) for m in MUSIC_TAG_RE.finditer(token_src)] if MUSIC_TAG_RE.search(token_src) else []
         kept: list[dict] = []
         skipped_prev = False
         for tok in row["tokens"]:
             sc = tok.get("start_char")
             ec = tok.get("end_char")
-            if sc is not None and ec is not None and any(sc < hi and ec > lo for lo, hi in spans):
+            if spans and sc is not None and ec is not None and any(sc < hi and ec > lo for lo, hi in spans):
                 skipped_prev = True
                 continue
-            if skipped_prev and kept and tok.get("is_punctuation") and str(tok.get("surface") or "") in ",.;:!?…":
+            surf = str(tok.get("surface") or "")
+            if has_filler and not tok.get("is_punctuation") and is_filler_word(surf):
+                # Do not strip measurements like "5 um"
+                prev_surf = str(kept[-1].get("surface") or "") if kept else ""
+                if not prev_surf.isdigit():
+                    skipped_prev = True
+                    continue
+            if skipped_prev and tok.get("is_punctuation") and surf in (",", "…"):
+                # Drop stray comma directly trailing a removed filler/music tag
+                continue
+            if skipped_prev and kept and tok.get("is_punctuation") and surf in ".;:!?":
                 tok = dict(tok)
                 tok["start_char"] = kept[-1]["end_char"]
             skipped_prev = False

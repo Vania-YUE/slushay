@@ -41,6 +41,7 @@ from app.services.captions import (
     align_words_to_sentences,
     clean_caption_text,
     deduplicate_rolling_cues,
+    is_filler_word,
     norm_match_token,
     parse_captions,
     parse_json3_payload,
@@ -1166,6 +1167,10 @@ def _build_bundle_from_tracks(
     tracer: _JobTracer | None = None,
 ) -> TrackBundle:
     cleaned_cues = sanitize_cues(raw_cues)
+    if words:
+        words = [w for w in words if not is_filler_word(w.text)]
+    if companion_asr_words:
+        companion_asr_words = [w for w in companion_asr_words if not is_filler_word(w.text)]
     if is_generated and not words and extractor_level != "youtube_panel":
         cleaned_cues = deduplicate_rolling_cues(cleaned_cues)
     if not cleaned_cues:
