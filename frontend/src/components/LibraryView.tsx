@@ -565,17 +565,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <span>添加课程</span>
         </button>
         {railExpanded && <RailLiteraryCompanion />}
-        <button
-          aria-label="设置"
-          data-tip={railExpanded ? undefined : '设置'}
-          onClick={() => {
-            if (!railPinned) setRailPeeking(false);
-            onOpenSettings();
-          }}
-        >
-          <Settings />
-          <span>设置</span>
-        </button>
       </aside>
 
       <header>
@@ -605,16 +594,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <button className="mobile-action" aria-label="个人语料库与复习" data-tip="个人语料库与复习" onClick={onOpenCorpus}>
               <BookMarked size={17} />
               <span>个人语料库</span>
-            </button>
-            <ThemeToggleButton
-              dark={dark}
-              onToggle={onToggleDark}
-              ariaLabel="切换深浅色主题"
-              size={18}
-              className="theme-switch"
-            />
-            <button className="mobile-action" aria-label="设置" data-tip="设置" onClick={onOpenSettings}>
-              <Settings size={18} />
             </button>
             <div
               className="relative"
@@ -648,6 +627,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               )}
             </div>
+            <ThemeToggleButton
+              dark={dark}
+              onToggle={onToggleDark}
+              ariaLabel="切换深浅色主题"
+              size={18}
+              className="theme-switch"
+            />
+            <button className="settings-action" aria-label="设置" data-tip="设置" onClick={onOpenSettings}>
+              <Settings size={17} />
+              <span>设置</span>
+            </button>
             <input ref={restoreInputRef} type="file" accept=".json" hidden onChange={handleRestoreFile} />
           </div>
         </div>

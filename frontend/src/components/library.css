@@ -114,8 +114,6 @@
  .rail-toggle{margin-bottom:22px}
  .rail-toggle[aria-pressed=true]{color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 26%,transparent)}
  .rail-toggle[aria-pressed=true] svg{color:var(--accent)}
- .rail:not(:has(.rail-companion)) > button:last-child{margin-top:auto}
- @media (max-height:540px){.rail > button:last-child{margin-top:auto}}
  .shelf .rail [aria-current]{
    color:var(--on-accent);background:var(--accent);
    font-weight:650;
@@ -166,6 +164,13 @@
 .shelf .theme-switch:hover:not(:disabled){background:var(--bg-subtle);color:var(--text-primary)}
 .dark .shelf .theme-switch{color:var(--text-secondary);background:transparent}
 .dark .shelf .theme-switch:hover:not(:disabled){color:var(--text-primary);background:var(--bg-subtle)}
+.shelf .actions .settings-action{
+  gap:6px;padding:0 14px;min-height:36px;font-size:13px;font-weight:550;
+  background:var(--bg-subtle);border:1px solid var(--border-subtle);color:var(--text-primary);
+}
+.shelf .actions .settings-action:hover:not(:disabled){
+  background:var(--bg-panel);border-color:color-mix(in srgb,var(--accent) 42%,transparent);
+}
 
 .backup-menu{
   position:absolute;right:0;top:42px;z-index:10;
@@ -486,6 +491,7 @@
 /* Responsive breakpoints */
 @media(max-width:860px){
  .actions span{display:none}
+ .shelf .actions .settings-action{width:36px;padding:0}
 }
 @media(max-width:760px){
  .shelf .topbar{padding-block:10px;flex-wrap:wrap;gap:8px}

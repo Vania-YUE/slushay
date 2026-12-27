@@ -2530,6 +2530,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <BookMarked size={13} />
             语料库
           </button>
+          <ThemeToggleButton
+            dark={dark}
+            onToggle={onToggleDark}
+            ariaLabel="切换主题"
+            size={16}
+            className="study-theme-switch"
+          />
           <button
             aria-label="设置" data-tip="设置" onClick={onOpenSettings}
             className="px-2.5 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer"
@@ -2538,13 +2545,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <Settings size={13} />
             设置
           </button>
-          <ThemeToggleButton
-            dark={dark}
-            onToggle={onToggleDark}
-            ariaLabel="切换主题"
-            size={16}
-            className="study-theme-switch"
-          />
         </div>
       </header>
 
