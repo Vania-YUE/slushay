@@ -1,12 +1,13 @@
-"""Automated isolated smoke test for a staged Windows Slushay bundle.
+"""Comprehensive isolated smoke test for a staged Windows Slushay bundle.
 
-Verifies:
-1. Bundled standalone Python boots FastAPI/Uvicorn cleanly from the staged directory.
-2. All writable state (slushay.db, logs, runtime.json) is written ONLY to SLUSHAY_USER_DATA_DIR.
-3. GET /api/health returns service='slushay' and GET / serves the frontend HTML.
-4. Russian stress/NLP endpoint works cleanly in Full (VERIFIED from bundled read-only lexicon)
-   and degrades gracefully without crashing in Lite.
-5. `--stop` cleanly shuts down the running instance.
+Verifies real-world Windows user behavior end-to-end:
+1. Launches via windowless `pythonw.exe` (sys.stdout/stderr=None) WITH real 64-bit tray icon enabled.
+2. Uses a Chinese + space user data directory (mirrors real Chinese Windows usernames).
+3. Verifies server stays alive post-startup (catches any 64-bit Win32 tray crash/exit!).
+4. Verifies all core first-load endpoints: /api/health, /, /api/languages, /api/videos,
+   /api/corpus/stats, /api/backup/export, and /api/nlp/analyze (Russian + Spanish).
+5. Verifies second concurrent launch exits 0 cleanly (single-instance behavior).
+6. Verifies `--stop` cleanly shuts down the running instance and releases the port.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ def main() -> int:
     stage = args.stage_dir.resolve()
     python_exe = stage / "python" / "python.exe"
     pythonw_exe = stage / "python" / "pythonw.exe"
-    # Launch with pythonw.exe (windowless, sys.stdout/stderr=None) to mirror the real Desktop shortcut!
+    # Launch with pythonw.exe (windowless, sys.stdout/stderr=None) + REAL tray icon!
     launch_exe = pythonw_exe if (sys.platform == "win32" and pythonw_exe.exists()) else python_exe
     launcher = stage / "launcher" / "slushay_desktop.py"
     assert python_exe.exists(), f"Missing bundled python: {python_exe}"
@@ -68,13 +69,13 @@ def main() -> int:
     assert launcher.exists(), f"Missing launcher: {launcher}"
 
     port = pick_free_port()
-    tmp_user_dir = Path(tempfile.mkdtemp(prefix=f"slushay-smoke-{args.variant.lower()}-"))
+    # Intentionally include Chinese characters + space in user data dir!
+    tmp_user_dir = Path(tempfile.mkdtemp(prefix=f"slushay-测试 用户-{args.variant.lower()}-"))
     env = os.environ.copy()
     env["SLUSHAY_USER_DATA_DIR"] = str(tmp_user_dir)
     env.pop("SLUSHAY_DB_PATH", None)
     env.pop("SLUSHAY_DISABLE_ASR", None)
 
-    # Do NOT attach stdout/stderr pipes when launching pythonw.exe so sys.stdout/stderr stay None
     popen_kwargs: dict = {"cwd": str(stage), "env": env}
     if launch_exe == pythonw_exe:
         popen_kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -90,7 +91,6 @@ def main() -> int:
             "--port",
             str(port),
             "--no-browser",
-            "--no-tray",
         ],
         **popen_kwargs,
     )
@@ -98,10 +98,14 @@ def main() -> int:
     try:
         base_url = f"http://127.0.0.1:{port}"
         healthy = False
-        for _ in range(80):
+        for _ in range(100):
             if proc.poll() is not None:
                 log_file = tmp_user_dir / "logs" / "slushay.log"
-                log_tail = log_file.read_text(encoding="utf-8", errors="replace")[-4000:] if log_file.exists() else "(no log)"
+                log_tail = (
+                    log_file.read_text(encoding="utf-8", errors="replace")[-4000:]
+                    if log_file.exists()
+                    else "(no log)"
+                )
                 raise RuntimeError(
                     f"Launcher ({launch_exe.name}) exited early (rc={proc.returncode}).\nLOG:\n{log_tail}"
                 )
@@ -117,28 +121,46 @@ def main() -> int:
         if not healthy:
             raise TimeoutError(f"Smoke test server did not become healthy on {base_url}")
 
+        # Wait 2s after startup to ensure tray icon loop stays alive and does NOT crash/exit!
+        time.sleep(2.0)
+        if proc.poll() is not None:
+            log_file = tmp_user_dir / "logs" / "slushay.log"
+            log_tail = (
+                log_file.read_text(encoding="utf-8", errors="replace")[-4000:]
+                if log_file.exists()
+                else "(no log)"
+            )
+            raise RuntimeError(
+                f"Launcher exited right after startup (tray loop crash! rc={proc.returncode}).\nLOG:\n{log_tail}"
+            )
+
         # 1. Verify frontend HTML is served
         status, html = http_get(f"{base_url}/")
-        assert status == 200 and "<div id=\"root\"" in html, "Frontend index.html not served properly"
+        assert status == 200 and '<div id="root"' in html, "Frontend index.html not served properly"
 
         # 2. Verify writable DB lives strictly in tmp_user_dir, NOT inside stage/data/slushay.db
         user_db = tmp_user_dir / "data" / "slushay.db"
         assert user_db.exists(), f"Expected user DB at {user_db}"
         assert not (stage / "data" / "slushay.db").exists(), "User DB leaked into install directory!"
 
-        # 3. Verify Russian morphology/stress endpoint works cleanly in Full and degrades gracefully in Lite
-        status, lookup = http_post_json(
+        # 3. Verify all core first-load GET endpoints return 200 cleanly on empty DB
+        for path in ("/api/languages", "/api/videos", "/api/corpus/stats", "/api/backup/export"):
+            st, _ = http_get(f"{base_url}{path}")
+            assert st == 200, f"GET {path} returned {st}"
+
+        # 4. Verify Russian & Spanish morphology/stress analysis
+        status, lookup_ru = http_post_json(
             f"{base_url}/api/nlp/analyze",
             {"word": "молоко", "sentence": "Я люблю молоко.", "language_code": "ru"},
         )
-        assert status == 200, f"Analyze failed with status {status}"
-        primary = lookup.get("primary") or {}
-        stress_detail = lookup.get("stress_detail") or {}
+        assert status == 200, f"RU analyze failed with status {status}"
+        primary = lookup_ru.get("primary") or {}
+        stress_detail = lookup_ru.get("stress_detail") or {}
         if args.variant == "Full":
             assert stress_detail.get("confidence") == "VERIFIED", (
                 f"Expected VERIFIED Russian stress in Full bundle, got: {stress_detail}"
             )
-            stressed_text = stress_detail.get("stressedForm") or lookup.get("stressed_form") or ""
+            stressed_text = stress_detail.get("stressedForm") or lookup_ru.get("stressed_form") or ""
             assert "\u0301" in stressed_text, (
                 f"Expected acute stress mark in Full bundle, got: {stress_detail}"
             )
@@ -146,15 +168,31 @@ def main() -> int:
                 f"Expected offline Russian gloss in Full bundle, got: {primary}"
             )
         else:
-            # Lite should still return valid lemma/morphology without crashing
             assert primary.get("lemma") == "молоко", (
-                f"Expected pymorphy3 lemma in Lite bundle, got: {lookup}"
+                f"Expected pymorphy3 lemma in Lite bundle, got: {lookup_ru}"
             )
 
+        status, lookup_es = http_post_json(
+            f"{base_url}/api/nlp/analyze",
+            {"word": "hablando", "sentence": "Estamos hablando español.", "language_code": "es"},
+        )
+        assert status == 200, f"ES analyze failed with status {status}"
+
+        # 5. Verify second launch detects already-running instance and exits 0 cleanly
+        second = subprocess.run(
+            [str(launch_exe), str(launcher), "--port", str(port), "--no-browser"],
+            cwd=str(stage),
+            env=env,
+            timeout=15,
+            check=False,
+        )
+        assert second.returncode == 0, f"Second launch returned rc={second.returncode}"
+        assert proc.poll() is None, "Primary server died after second launch!"
+
         print(
-            f"[SMOKE PASS] {args.variant} bundle verified on {base_url} "
-            f"(stress={stress_detail.get('confidence')}, lemma={primary.get('lemma')}, "
-            f"gloss_en={primary.get('gloss_en')!r}, db={user_db.name})"
+            f"[SMOKE PASS] {args.variant} ({launch_exe.name} + real tray + Chinese path) "
+            f"verified on {base_url} (stress={stress_detail.get('confidence')}, "
+            f"lemma={primary.get('lemma')}, gloss_en={primary.get('gloss_en')!r})"
         )
         return 0
     finally:

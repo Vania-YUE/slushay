@@ -2,7 +2,7 @@
 
 Runs the bundled FastAPI/Uvicorn backend on localhost with zero console window,
 stores all user data under %LOCALAPPDATA%\\Slushay (preserving data across upgrades),
-opens the browser automatically, and provides a native Win32 system tray icon.
+opens the browser automatically, and provides a 64-bit-safe native Win32 system tray icon.
 """
 
 from __future__ import annotations
@@ -26,7 +26,9 @@ import webbrowser
 
 DEFAULT_PORT = 8765
 PORT_SCAN_LIMIT = 20
+STARTUP_TIMEOUT_SEC = 60.0
 APP_TITLE = "Слушай (Slushay)"
+STARTUP_MUTEX_NAME = "Local\\SlushayDesktopStartupLock"
 
 # Win32 constants for Shell_NotifyIconW & popup menu
 WM_NULL = 0x0000
@@ -57,6 +59,18 @@ IDM_OPEN = 1001
 IDM_DATA_DIR = 1002
 IDM_LOG = 1003
 IDM_QUIT = 1004
+
+
+def ensure_stdio_streams() -> None:
+    """Under pythonw.exe (windowless GUI subsystem), sys.stdout/sys.stderr are None.
+
+    Redirect missing streams to UTF-8 devnull so uvicorn, yt-dlp, tqdm, and other
+    third-party libraries never crash calling .isatty() or .write().
+    """
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
 
 
 def get_install_dir() -> Path:
@@ -90,9 +104,46 @@ def setup_logging(log_dir: Path) -> Path:
 
 def show_error_box(title: str, message: str) -> None:
     if sys.platform == "win32":
-        ctypes.windll.user32.MessageBoxW(None, message, title, 0x10)
+        user32 = ctypes.windll.user32
+        user32.MessageBoxW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+        ]
+        user32.MessageBoxW.restype = ctypes.c_int
+        user32.MessageBoxW(None, message, title, 0x10)
     else:
         print(f"{title}: {message}", file=sys.stderr)
+
+
+def acquire_startup_mutex(timeout_ms: int = 15000) -> int | None:
+    """Serialize concurrent launches (e.g. rapid double-click on Desktop icon)."""
+    if sys.platform != "win32":
+        return None
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    handle = kernel32.CreateMutexW(None, False, STARTUP_MUTEX_NAME)
+    if handle:
+        kernel32.WaitForSingleObject(handle, timeout_ms)
+    return handle or None
+
+
+def release_startup_mutex(handle: int | None) -> None:
+    if not handle or sys.platform != "win32":
+        return
+    kernel32 = ctypes.windll.kernel32
+    kernel32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    kernel32.ReleaseMutex.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    try:
+        kernel32.ReleaseMutex(handle)
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def is_slushay_healthy(port: int, timeout: float = 1.2) -> bool:
@@ -125,6 +176,20 @@ def pick_port(preferred: int) -> int:
     raise RuntimeError(
         f"No free localhost port found in range {preferred}-{preferred + PORT_SCAN_LIMIT - 1}."
     )
+
+
+def ensure_port_allowed_in_cors(port: int) -> None:
+    """Ensure dynamically chosen fallback ports (e.g. 8766) are allowed by CORS."""
+    extra = [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
+    existing = [
+        item.strip()
+        for item in os.environ.get("SLUSHAY_ALLOWED_ORIGINS", "").split(",")
+        if item.strip()
+    ]
+    for origin in extra:
+        if origin not in existing:
+            existing.append(origin)
+    os.environ["SLUSHAY_ALLOWED_ORIGINS"] = ",".join(existing)
 
 
 def read_runtime_state(user_root: Path) -> dict | None:
@@ -164,6 +229,7 @@ def stop_running_instance(user_root: Path) -> int:
     if not state:
         return 0
     pid = state.get("pid")
+    port = state.get("port")
     if isinstance(pid, int) and pid > 0 and pid != os.getpid():
         if sys.platform == "win32":
             subprocess.run(
@@ -172,6 +238,12 @@ def stop_running_instance(user_root: Path) -> int:
                 stderr=subprocess.DEVNULL,
                 check=False,
             )
+    # Wait briefly until the port actually stops responding so upgrades never hit locked DLLs
+    if isinstance(port, int) and port > 0:
+        for _ in range(20):
+            if not is_slushay_healthy(port, timeout=0.3):
+                break
+            time.sleep(0.2)
     try:
         (user_root / "runtime.json").unlink(missing_ok=True)
     except Exception:
@@ -191,7 +263,13 @@ def run_tray_loop(
     data_dir: Path,
     log_path: Path,
     on_quit,
-) -> None:
+    logger: logging.Logger,
+) -> bool:
+    """Run native 64-bit-safe Win32 system tray icon loop.
+
+    Returns True if tray exited cleanly via Quit/WM_DESTROY, or False if tray setup
+    could not initialize (caller should keep Uvicorn running gracefully).
+    """
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     shell32 = ctypes.windll.shell32
@@ -226,6 +304,10 @@ def run_tray_loop(
             ("szTip", wintypes.WCHAR * 128),
         ]
 
+    # Explicit 64-bit-safe argtypes & restype for EVERY Win32 API call!
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
     user32.DefWindowProcW.argtypes = [
         wintypes.HWND,
         wintypes.UINT,
@@ -234,12 +316,111 @@ def run_tray_loop(
     ]
     user32.DefWindowProcW.restype = LRESULT
 
+    user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+    user32.RegisterClassW.restype = wintypes.ATOM
+
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD,
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.HWND,
+        wintypes.HMENU,
+        wintypes.HINSTANCE,
+        wintypes.LPVOID,
+    ]
+    user32.CreateWindowExW.restype = wintypes.HWND
+
+    user32.LoadImageW.argtypes = [
+        wintypes.HINSTANCE,
+        wintypes.LPCWSTR,
+        wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.LoadImageW.restype = wintypes.HANDLE
+
+    user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+    user32.LoadIconW.restype = wintypes.HICON
+
+    user32.CreatePopupMenu.argtypes = []
+    user32.CreatePopupMenu.restype = wintypes.HMENU
+
+    user32.AppendMenuW.argtypes = [
+        wintypes.HMENU,
+        wintypes.UINT,
+        ctypes.c_size_t,
+        wintypes.LPCWSTR,
+    ]
+    user32.AppendMenuW.restype = wintypes.BOOL
+
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
+
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+    user32.TrackPopupMenu.argtypes = [
+        wintypes.HMENU,
+        wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.HWND,
+        wintypes.LPVOID,
+    ]
+    user32.TrackPopupMenu.restype = wintypes.BOOL
+
+    user32.PostMessageW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    user32.PostMessageW.restype = wintypes.BOOL
+
+    user32.DestroyMenu.argtypes = [wintypes.HMENU]
+    user32.DestroyMenu.restype = wintypes.BOOL
+
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.DestroyWindow.restype = wintypes.BOOL
+
+    user32.PostQuitMessage.argtypes = [ctypes.c_int]
+    user32.PostQuitMessage.restype = None
+
+    user32.GetMessageW.argtypes = [
+        ctypes.POINTER(wintypes.MSG),
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.GetMessageW.restype = wintypes.BOOL
+
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.TranslateMessage.restype = wintypes.BOOL
+
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.restype = LRESULT
+
+    shell32.Shell_NotifyIconW.argtypes = [
+        wintypes.DWORD,
+        ctypes.POINTER(NOTIFYICONDATAW),
+    ]
+    shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+
     hinstance = kernel32.GetModuleHandleW(None)
-    class_name = "SlushayTrayWindowClass"
+    class_name = f"SlushayTrayWindowClass_{os.getpid()}"
     nid_ref: list[NOTIFYICONDATAW] = []
 
     def show_context_menu(hwnd: int) -> None:
         menu = user32.CreatePopupMenu()
+        if not menu:
+            return
         user32.AppendMenuW(menu, MF_STRING, IDM_OPEN, "打开 Слушай (浏览器) / Open")
         user32.AppendMenuW(menu, MF_STRING, IDM_DATA_DIR, "打开数据目录 / Open Data Folder")
         user32.AppendMenuW(menu, MF_STRING, IDM_LOG, "查看运行日志 / View Log")
@@ -291,11 +472,17 @@ def run_tray_loop(
     wc.lpfnWndProc = wnd_proc_cb
     wc.hInstance = hinstance
     wc.lpszClassName = class_name
-    user32.RegisterClassW(ctypes.byref(wc))
+    atom = user32.RegisterClassW(ctypes.byref(wc))
+    if not atom:
+        logger.warning("RegisterClassW failed; falling back to tray-less background mode.")
+        return False
 
     hwnd = user32.CreateWindowExW(
         0, class_name, APP_TITLE, 0, 0, 0, 0, 0, None, None, hinstance, None
     )
+    if not hwnd:
+        logger.warning("CreateWindowExW failed; falling back to tray-less background mode.")
+        return False
 
     hicon = None
     if icon_path.exists():
@@ -303,7 +490,7 @@ def run_tray_loop(
             None, str(icon_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE
         )
     if not hicon:
-        hicon = user32.LoadIconW(None, IDI_APPLICATION)
+        hicon = user32.LoadIconW(None, ctypes.c_void_p(IDI_APPLICATION))
 
     nid = NOTIFYICONDATAW()
     nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
@@ -314,24 +501,20 @@ def run_tray_loop(
     nid.hIcon = hicon
     nid.szTip = f"{APP_TITLE} — {url}"[:127]
     nid_ref.append(nid)
-    shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
 
+    if not shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
+        logger.warning("Shell_NotifyIconW(NIM_ADD) failed (no desktop shell?); keeping server alive.")
+        return False
+
+    logger.info("System tray icon initialized cleanly (hwnd=%#x).", hwnd)
     msg = wintypes.MSG()
-    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+    while True:
+        res = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+        if res <= 0:
+            break
         user32.TranslateMessage(ctypes.byref(msg))
         user32.DispatchMessageW(ctypes.byref(msg))
-
-
-def ensure_stdio_streams() -> None:
-    """Under pythonw.exe (windowless GUI subsystem), sys.stdout/sys.stderr are None.
-
-    Redirect missing streams to UTF-8 devnull so uvicorn, yt-dlp, tqdm, and other
-    third-party libraries never crash calling .isatty() or .write().
-    """
-    if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
-    if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    return True
 
 
 def main() -> int:
@@ -357,27 +540,30 @@ def main() -> int:
     # Configure writable user database & read-only install layout
     os.environ.setdefault("SLUSHAY_DB_PATH", str(data_dir / "slushay.db"))
     os.environ.setdefault("SLUSHAY_AUTH_MODE", "local")
+    os.environ.setdefault("PYTHONUTF8", "1")
     if (install_dir / "lite.marker").exists():
         os.environ.setdefault("SLUSHAY_DISABLE_ASR", "1")
 
-    # If already running, simply open the existing browser URL and exit
-    existing = read_runtime_state(user_root)
-    if existing and isinstance(existing.get("port"), int):
-        if is_slushay_healthy(existing["port"]):
-            live_url = f"http://127.0.0.1:{existing['port']}/"
-            logger.info("Slushay already running at %s; opening browser.", live_url)
+    mutex_handle = acquire_startup_mutex()
+    try:
+        # If already running, simply open the existing browser URL and exit cleanly
+        existing = read_runtime_state(user_root)
+        if existing and isinstance(existing.get("port"), int):
+            if is_slushay_healthy(existing["port"]):
+                live_url = f"http://127.0.0.1:{existing['port']}/"
+                logger.info("Slushay already running at %s; opening browser.", live_url)
+                if not args.no_browser:
+                    webbrowser.open(live_url)
+                return 0
+        if is_slushay_healthy(args.port):
+            live_url = f"http://127.0.0.1:{args.port}/"
+            logger.info("Slushay already running on default port %s; opening browser.", live_url)
             if not args.no_browser:
                 webbrowser.open(live_url)
             return 0
-    if is_slushay_healthy(args.port):
-        live_url = f"http://127.0.0.1:{args.port}/"
-        logger.info("Slushay already running on default port %s; opening browser.", live_url)
-        if not args.no_browser:
-            webbrowser.open(live_url)
-        return 0
 
-    try:
         port = pick_port(args.port)
+        ensure_port_allowed_in_cors(port)
         url = f"http://127.0.0.1:{port}/"
         backend_dir = install_dir / "backend"
         if str(backend_dir) not in sys.path:
@@ -413,7 +599,8 @@ def main() -> int:
         thread.start()
 
         ready = False
-        for _ in range(100):
+        deadline = time.monotonic() + STARTUP_TIMEOUT_SEC
+        while time.monotonic() < deadline:
             if server_error:
                 raise server_error[0]
             if is_slushay_healthy(port, timeout=0.6):
@@ -423,34 +610,10 @@ def main() -> int:
 
         if not ready:
             raise TimeoutError(
-                f"Backend did not respond on {url} within 25 seconds."
+                f"Backend did not respond on {url} within {int(STARTUP_TIMEOUT_SEC)} seconds."
             )
 
         logger.info("Slushay desktop server started cleanly on %s", url)
-        if not args.no_browser:
-            webbrowser.open(url)
-
-        if args.no_tray or sys.platform != "win32":
-            try:
-                while thread.is_alive():
-                    thread.join(timeout=0.5)
-            except KeyboardInterrupt:
-                server.should_exit = True
-                thread.join(timeout=5.0)
-        else:
-            def _shutdown() -> None:
-                logger.info("Quit requested from tray icon; shutting down Uvicorn...")
-                server.should_exit = True
-
-            run_tray_loop(
-                url=url,
-                icon_path=install_dir / "slushay.ico",
-                data_dir=data_dir,
-                log_path=log_path,
-                on_quit=_shutdown,
-            )
-            thread.join(timeout=5.0)
-        return 0
     except Exception as exc:
         logger.exception("Slushay desktop startup failed")
         if not args.no_tray:
@@ -458,7 +621,44 @@ def main() -> int:
                 f"{APP_TITLE} 启动失败",
                 f"启动本地服务失败：{exc}\n\n请查看日志：{log_path}",
             )
+        remove_runtime_state(user_root)
         return 1
+    finally:
+        release_startup_mutex(mutex_handle)
+
+    if not args.no_browser:
+        webbrowser.open(url)
+
+    try:
+        tray_ran = False
+        if not args.no_tray and sys.platform == "win32":
+            def _shutdown() -> None:
+                logger.info("Quit requested from tray icon; shutting down Uvicorn...")
+                server.should_exit = True
+
+            try:
+                tray_ran = run_tray_loop(
+                    url=url,
+                    icon_path=install_dir / "slushay.ico",
+                    data_dir=data_dir,
+                    log_path=log_path,
+                    on_quit=_shutdown,
+                    logger=logger,
+                )
+            except Exception:
+                logger.exception("Tray loop raised an unexpected error; keeping server alive.")
+                tray_ran = False
+
+        if tray_ran:
+            thread.join(timeout=5.0)
+        else:
+            try:
+                while thread.is_alive():
+                    thread.join(timeout=0.5)
+            except KeyboardInterrupt:
+                server.should_exit = True
+                thread.join(timeout=5.0)
+        return 0
     finally:
         remove_runtime_state(user_root)
 
