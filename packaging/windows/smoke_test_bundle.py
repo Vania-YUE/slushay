@@ -178,6 +178,26 @@ def main() -> int:
         )
         assert status == 200, f"ES analyze failed with status {status}"
 
+        # 4b. Verify built-in zero-dependency CDP transcript panel module is ready
+        panel_check = subprocess.run(
+            [
+                str(python_exe),
+                "-c",
+                "import sys; sys.path.insert(0, r'" + str(stage / "backend") + "'); "
+                "from websockets.sync.client import connect; "
+                "from app.services import youtube_panel as yp; "
+                "assert callable(yp.find_browser_executable); "
+                "print('panel_browser=', yp.find_browser_executable())",
+            ],
+            cwd=str(stage),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert panel_check.returncode == 0, f"CDP panel module check failed: {panel_check.stderr}"
+
         # 5. Verify second launch detects already-running instance and exits 0 cleanly
         second = subprocess.run(
             [str(launch_exe), str(launcher), "--port", str(port), "--no-browser"],

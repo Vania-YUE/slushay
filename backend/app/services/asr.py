@@ -142,7 +142,7 @@ def classify_ytdlp_error(raw: str) -> str:
     if "private video" in low or "is private" in low:
         return "该视频为私有视频，无权访问。"
     if "not a bot" in low or "confirm you’re not a bot" in low or "confirm you're not a bot" in low:
-        return "当前代理 IP 触发了 YouTube 人机验证（本工具不绕过验证）。请切换代理节点后点「重试获取字幕」，或点击「导入字幕」直接导入 SRT/VTT。"
+        return "当前代理 IP 触发了 YouTube 人机验证（本工具不绕过验证）。请切换代理节点后点「重试获取字幕」，或点击「粘贴 YouTube 文字记录」/「导入字幕」。"
     if "sign in to confirm" in low or ("age" in low and "confirm" in low):
         return "视频需要登录或年龄验证，当前平台不绕过访问限制。"
     if "not available in your country" in low or "geo" in low and "blocked" in low:

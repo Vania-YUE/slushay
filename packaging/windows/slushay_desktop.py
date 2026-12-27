@@ -634,6 +634,11 @@ def main() -> int:
         if not args.no_tray and sys.platform == "win32":
             def _shutdown() -> None:
                 logger.info("Quit requested from tray icon; shutting down Uvicorn...")
+                try:
+                    from app.services import youtube_panel
+                    youtube_panel.close_guest()
+                except Exception:
+                    pass
                 server.should_exit = True
 
             try:

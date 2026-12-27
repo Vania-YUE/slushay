@@ -1976,10 +1976,10 @@ def retrieve(yt: str, lang: str):
         reason = str(exc)
         code = "RATE_LIMITED" if reason == "HTTP 429" else "REQUEST_BLOCKED"
         descriptions = {
-            "HTTP 429": "YouTube 暂时限流，请稍后重试。",
+            "HTTP 429": "YouTube 暂时限流，请稍后重试，或点击「粘贴 YouTube 文字记录」。",
             "HTTP 401": "YouTube 要求身份验证，匿名访问未获授权。",
-            "HTTP 403": "YouTube 拒绝了公开页面请求。",
-            "LOGIN_REQUIRED": "YouTube 要求登录验证，当前匿名会话无法读取此视频。",
+            "HTTP 403": "YouTube 拒绝了公开页面请求，可切换代理节点重试或点击「粘贴 YouTube 文字记录」。",
+            "LOGIN_REQUIRED": "YouTube 要求登录或人机验证，当前匿名会话无法读取此视频。请切换代理节点后点「重试获取字幕」，或点击「粘贴 YouTube 文字记录」/「导入字幕」。",
             "AGE_CHECK_REQUIRED": "YouTube 要求年龄验证，无法匿名读取。",
             "CONTENT_CHECK_REQUIRED": "YouTube 要求确认内容，无法匿名读取。",
         }

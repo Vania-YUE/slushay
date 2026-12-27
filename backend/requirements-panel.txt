@@ -1,2 +1,3 @@
-# Public transcript panel via an installed Chrome or Edge. No browser download required.
-playwright==1.66.0
+# Public transcript panel now drives an installed Chrome/Edge/Chromium directly
+# over local Chrome DevTools Protocol using `websockets` (already in pyproject.toml).
+# No Playwright or browser binary download is required.
