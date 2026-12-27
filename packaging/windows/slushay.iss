@@ -1,4 +1,4 @@
-; Inno Setup 6 Script for Слушай (Slushay) Windows Desktop Installer
+﻿; Inno Setup 6 Script for Слушай (Slushay) Windows Desktop Installer
 ; Build with:
 ;   ISCC.exe /DAppVersion=1.0.0 /DVariant=Full /DStageDir=build\stage-full /DOutDir=dist slushay.iss
 

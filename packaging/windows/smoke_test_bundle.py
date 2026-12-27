@@ -50,6 +50,8 @@ def http_post_json(url: str, payload: dict, timeout: float = 10.0) -> tuple[int,
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage-dir", required=True, type=Path)
     parser.add_argument("--variant", required=True, choices=["Full", "Lite"])
