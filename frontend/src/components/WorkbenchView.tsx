@@ -287,6 +287,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   mutedRef.current = muted;
   const ytReportsMutedRef = useRef<boolean>(ytReportsMuted);
   ytReportsMutedRef.current = ytReportsMuted;
+  const volumeDraggingRef = useRef<boolean>(false);
+  const lastVolumeWriteAtRef = useRef<number>(-Infinity);
 
   // Right pane display settings (5 trilingual/blind modes persisted in localStorage)
   const [searchText, setSearchText] = useState('');
@@ -656,19 +658,22 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         }
 
         if (isPlaying) {
-          const nextMuted = adapter.isMuted();
-          if (nextMuted !== ytReportsMutedRef.current) {
-            ytReportsMutedRef.current = nextMuted;
-            setYtReportsMuted(nextMuted);
-          }
-          if (nextMuted !== mutedRef.current) {
-            mutedRef.current = nextMuted;
-            setMuted(nextMuted);
-          }
-          const nextVol = adapter.getVolume();
-          if (nextVol !== volumeRef.current) {
-            volumeRef.current = nextVol;
-            setVolume(nextVol);
+          const volumeSettled = !volumeDraggingRef.current && nowPerf - lastVolumeWriteAtRef.current >= 700;
+          if (volumeSettled) {
+            const nextMuted = adapter.isMuted();
+            if (nextMuted !== ytReportsMutedRef.current) {
+              ytReportsMutedRef.current = nextMuted;
+              setYtReportsMuted(nextMuted);
+            }
+            if (nextMuted !== mutedRef.current) {
+              mutedRef.current = nextMuted;
+              setMuted(nextMuted);
+            }
+            const nextVol = adapter.getVolume();
+            if (nextVol !== volumeRef.current) {
+              volumeRef.current = nextVol;
+              setVolume(nextVol);
+            }
           }
           const nextRate = adapter.getPlaybackRate();
           if (Number.isFinite(nextRate) && nextRate > 0 && nextRate !== playbackRateRef.current) {
@@ -1103,17 +1108,26 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   const handleVolumeChange = useCallback((nextVol: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(nextVol)));
+    const isZero = clamped === 0;
+    lastVolumeWriteAtRef.current = performance.now();
+    volumeRef.current = clamped;
+    mutedRef.current = isZero;
+    ytReportsMutedRef.current = isZero;
     setVolume(clamped);
     preferences.setItem('slushay_volume', String(clamped));
-    setMuted(clamped === 0);
-    setYtReportsMuted(clamped === 0);
+    setMuted(isZero);
+    setYtReportsMuted(isZero);
     adapterRef.current?.setVolume(clamped);
   }, []);
 
   const toggleMute = useCallback(() => {
-    const currentlyMuted = muted || volume === 0;
+    lastVolumeWriteAtRef.current = performance.now();
+    const currentlyMuted = mutedRef.current || volumeRef.current === 0;
     if (currentlyMuted) {
-      const restoreVol = volume > 0 ? volume : 80;
+      const restoreVol = volumeRef.current > 0 ? volumeRef.current : 80;
+      volumeRef.current = restoreVol;
+      mutedRef.current = false;
+      ytReportsMutedRef.current = false;
       setVolume(restoreVol);
       preferences.setItem('slushay_volume', String(restoreVol));
       setMuted(false);
@@ -1121,11 +1135,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       adapterRef.current?.setVolume(restoreVol);
       adapterRef.current?.unMute();
     } else {
+      mutedRef.current = true;
+      ytReportsMutedRef.current = true;
       setMuted(true);
       setYtReportsMuted(true);
       adapterRef.current?.mute();
     }
-  }, [muted, volume]);
+  }, []);
 
   // Keyboard shortcuts (disabled when typing in inputs)
   useEffect(() => {
@@ -2641,35 +2657,44 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               </div>
 
               <div className="study-volume flex items-center gap-2">
-                {/* Horizontal Draggable Volume Control directly below video */}
-                <div className="flex items-center gap-1.5 px-2 py-1 rounded border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}>
+                {/* Horizontal Draggable Volume Capsule directly below video */}
+                <div className="study-volume-pill" data-muted={muted || volume === 0 ? 'true' : 'false'}>
                   <button
                     type="button"
-                    aria-keyshortcuts="M" onClick={toggleMute}
-                    className="cursor-pointer flex items-center"
-                    style={{ color: muted || volume === 0 ? '#d97706' : 'var(--text-secondary)' }}
+                    aria-keyshortcuts="M"
+                    onClick={toggleMute}
+                    className="study-volume-mute"
                     title={muted || volume === 0 ? '取消静音 (M)' : '静音 (M)'}
                     aria-label={muted || volume === 0 ? '取消静音' : '静音'}
+                    aria-pressed={muted || volume === 0}
                   >
                     {muted || volume === 0 ? (
-                      <VolumeX size={14} />
+                      <VolumeX size={15} />
                     ) : volume <= 50 ? (
-                      <Volume1 size={14} />
+                      <Volume1 size={15} />
                     ) : (
-                      <Volume2 size={14} />
+                      <Volume2 size={15} />
                     )}
                   </button>
                   <input
                     type="range"
                     aria-label="音量调节"
+                    aria-valuetext={`${muted ? 0 : volume}%`}
                     min={0}
                     max={100}
+                    step={1}
                     value={muted ? 0 : volume}
+                    style={{ '--vol': `${muted ? 0 : volume}%` } as React.CSSProperties}
+                    onPointerDown={() => { volumeDraggingRef.current = true; }}
+                    onPointerUp={() => { volumeDraggingRef.current = false; }}
+                    onPointerCancel={() => { volumeDraggingRef.current = false; }}
+                    onBlur={() => { volumeDraggingRef.current = false; }}
+                    onInput={(e) => handleVolumeChange(Number((e.target as HTMLInputElement).value))}
                     onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                    className="w-20 sm:w-24 h-1.5 accent-[var(--accent)] cursor-pointer"
+                    className="study-volume-slider"
                     title={`音量 ${muted ? 0 : volume}%`}
                   />
-                  <span className="text-[11px] font-mono w-8 text-right" style={{ color: 'var(--text-muted)' }}>
+                  <span className="study-volume-pct">
                     {muted ? 0 : volume}%
                   </span>
                 </div>

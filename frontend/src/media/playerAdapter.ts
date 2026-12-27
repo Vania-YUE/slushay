@@ -232,6 +232,18 @@ export class YouTubeAdapter implements PlayerAdapter {
   private lastKnownDurationMs = 0;
   private desiredVolume = 100;
   private desiredMuted = false;
+  private lastVolumeWriteAt = -Infinity;
+  private static readonly VOLUME_SETTLE_MS = 650;
+
+  private perfNow(): number {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
+
+  private withinVolumeSettleWindow(): boolean {
+    return this.perfNow() - this.lastVolumeWriteAt < YouTubeAdapter.VOLUME_SETTLE_MS;
+  }
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -521,10 +533,16 @@ export class YouTubeAdapter implements PlayerAdapter {
   }
 
   getVolume(): number {
-    if (!this.ready || !this.player) return this.desiredVolume;
+    if (!this.ready || !this.player || this.withinVolumeSettleWindow()) {
+      return this.desiredVolume;
+    }
     try {
       const vol = this.player.getVolume();
-      if (Number.isFinite(vol)) return Math.max(0, Math.min(100, Math.round(vol)));
+      if (Number.isFinite(vol)) {
+        const clamped = Math.max(0, Math.min(100, Math.round(vol)));
+        this.desiredVolume = clamped;
+        return clamped;
+      }
     } catch {
       // ignore
     }
@@ -533,20 +551,21 @@ export class YouTubeAdapter implements PlayerAdapter {
 
   setVolume(volume: number): void {
     const clamped = Math.max(0, Math.min(100, Math.round(volume)));
+    const wasMuted = this.desiredMuted;
     this.desiredVolume = clamped;
-    if (clamped > 0 && this.desiredMuted) {
-      this.desiredMuted = false;
-    } else if (clamped === 0) {
-      this.desiredMuted = true;
-    }
+    this.desiredMuted = clamped === 0;
+    this.lastVolumeWriteAt = this.perfNow();
     if (!this.ready || !this.player) return;
     try {
-      if (clamped > 0) {
-        this.player.unMute();
-      } else {
+      if (clamped === 0) {
+        this.player.setVolume(0);
         this.player.mute();
+      } else {
+        if (wasMuted || this.player.isMuted()) {
+          this.player.unMute();
+        }
+        this.player.setVolume(clamped);
       }
-      this.player.setVolume(clamped);
     } catch {
       // ignore
     }
@@ -554,6 +573,7 @@ export class YouTubeAdapter implements PlayerAdapter {
 
   mute(): void {
     this.desiredMuted = true;
+    this.lastVolumeWriteAt = this.perfNow();
     if (!this.ready || !this.player) return;
     try {
       this.player.mute();
@@ -564,6 +584,7 @@ export class YouTubeAdapter implements PlayerAdapter {
 
   unMute(): void {
     this.desiredMuted = false;
+    this.lastVolumeWriteAt = this.perfNow();
     if (!this.ready || !this.player) return;
     try {
       this.player.unMute();
@@ -574,9 +595,13 @@ export class YouTubeAdapter implements PlayerAdapter {
   }
 
   isMuted(): boolean {
-    if (!this.ready || !this.player) return this.desiredMuted;
+    if (!this.ready || !this.player || this.withinVolumeSettleWindow()) {
+      return this.desiredMuted;
+    }
     try {
-      return Boolean(this.player.isMuted());
+      const m = Boolean(this.player.isMuted());
+      this.desiredMuted = m;
+      return m;
     } catch {
       return this.desiredMuted;
     }
