@@ -92,7 +92,7 @@ Slushay 的离线俄语重音与释义词典（约 242 MB）不提交到 Git，�
 
 1. **在 Windows 本机先生成一致性热备（若需迁移历史课程）**：
    ```powershell
-   cd "d:\clushay（语言学习）"
+   cd "<your-slushay-dir>"
    backend\.venv\Scripts\python.exe deploy\scripts\hot_backup.py --no-compress
    ```
 2. **上传离线词典与备份库至 VPS**：

@@ -50,3 +50,18 @@ youtube-split-merge.yaml
 # Windows desktop installer staging & build outputs
 packaging/windows/build/
 packaging/windows/dist/
+
+# Local-only dev notes, promo media, and internal agent workspace files
+promo-video/
+.agent/
+.agents/
+.projectmem/
+AGENTS.md
+HANDOFF_TO_AGY1.md
+HANDOFF_TO_AGY2.md
+PROJECT_STATUS.md
+SUBTITLE_DIAGNOSTICS.md
+docs/ORCA_20261217.md
+docs/ORCA_PARALLEL_20261218.md
+docs/ORCA_STUDY_ROWS_20261218.md
+docs/WORD_SEEK_20261218.md

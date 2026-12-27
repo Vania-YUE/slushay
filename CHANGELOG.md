@@ -19,5 +19,5 @@
 - 后端 `pytest` 41/41 通过（含 484 例金标重音基准与 16 项语义断句/回滚/升级测试）；10/10 指定同形异音句 + 5/5 指定断句样例通过；前端 `tsc`/`vitest` (14/14)/`vite build` 通过；5 视口真实 Chrome E2E 全部 0 溢出、0 `pageerror`。
 
 ## [2026-12-16] 统一运行环境 + 多级 YouTube 字幕提取 + 单词级精听 + Gemini Provider 修复
-- 统一运行目录至 `d:\clushay（语言学习）`（端口 `8765`）并统一桌面快捷方式至 `Open.ps1`。
+- 统一本地默认端口 `8765` 与一键启动脚本 `Open.ps1`。
 - 完成 L1–L4 YouTube 字幕提取与 `faster-whisper` CPU INT8 + PyAV 解码、三语字幕自动修复、单词级精听系统与 Gemini OpenAI-compatible 接入预设。
