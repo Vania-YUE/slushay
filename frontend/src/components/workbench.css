@@ -20,12 +20,47 @@
 .study-layout .reader{container-type:inline-size}
 .study > header > div:first-child button{white-space:nowrap}
 .study > header h1{font-family:var(--font-editorial);font-size:15px;font-weight:600;letter-spacing:-.005em}
-.study select{font-weight:500;padding-inline:8px}
+.study select{
+  appearance:none!important;
+  -webkit-appearance:none!important;
+  -moz-appearance:none!important;
+  display:inline-flex;
+  align-items:center;
+  height:34px;
+  min-height:34px;
+  padding:0 28px 0 13px;
+  font-size:12.5px;
+  font-weight:550;
+  line-height:normal;
+  color:var(--text-primary);
+  background-color:var(--bg-subtle)!important;
+  background-image:var(--select-chevron);
+  background-repeat:no-repeat;
+  background-position:right 10px center;
+  background-size:12px 12px;
+  border:1px solid var(--border-subtle);
+  border-radius:var(--pill);
+  vertical-align:middle;
+}
+.study select::picker-icon{display:none!important}
+.study select:hover:not(:disabled){
+  background-color:var(--bg-panel)!important;
+  border-color:color-mix(in srgb,var(--accent) 42%,transparent);
+}
 .study button:disabled{cursor:not-allowed}
 .study .study-drills button[aria-pressed=true]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 44%,transparent)}
 .study-transport>div:last-child{row-gap:6px}
 .study-play button:first-child svg{fill:currentColor}
-.study-volume select{font-family:var(--font-mono);font-size:12px;font-weight:650;color:var(--accent);letter-spacing:.02em}
+.study-volume select{
+  font-family:var(--font-mono);
+  font-size:12.5px;
+  font-weight:600;
+  color:var(--text-primary);
+  letter-spacing:.01em;
+  height:34px;
+  min-height:34px;
+  padding:0 26px 0 12px;
+}
 .study-screen{isolation:isolate}
 .study-media input[aria-label="视频播放进度"]{appearance:none;background:transparent;height:20px;touch-action:pan-y}
 .study-media input[aria-label="视频播放进度"]::-webkit-slider-runnable-track{height:3.5px;border-radius:4px;background:linear-gradient(to right,var(--accent) var(--played),var(--border-subtle) var(--played))}
@@ -46,10 +81,15 @@
   background-color:var(--bg-page)!important;
   border-bottom:1px solid var(--rule-strong)!important;
 }
-.study > header button, .study-transport button, .study-tools button, .study select, .study-tools input {
-  min-height:33px;
+.study > header button, .study-transport button, .study-tools button, .study-tools input {
+  min-height:34px;
   border-radius:var(--pill);
+  font-size:13px;
+  line-height:1.2;
   font-variant-numeric:tabular-nums;
+}
+.study-transport button, .study-tools button {
+  padding-inline:11px;
 }
 .study > header button{border:0;color:var(--text-secondary)}
 .study > header button.study-theme-switch{display:inline-grid;place-items:center;width:34px;height:34px;min-width:34px;padding:0;border-radius:var(--pill);color:var(--text-secondary);background:transparent}
@@ -85,10 +125,10 @@
 .study-play button {
   display:inline-flex;align-items:center;justify-content:center;
   min-width:34px;height:36px;border:0;border-radius:var(--pill);
-  font-size:12px;
+  font-size:12.5px;line-height:1;
 }
 .study-play button:first-child {
-  color:var(--study-on-accent);padding-inline:18px;margin-right:4px;font-weight:650;
+  color:var(--study-on-accent);padding-inline:18px;margin-right:4px;font-size:13px;font-weight:650;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 4px 14px -4px var(--accent-glow);
 }
 .study-play button svg {width:16px;height:16px}
@@ -140,7 +180,7 @@
   width:100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   order:1;padding-top:5px;
 }
-.study-menu select {background:var(--bg-page);border:1px solid var(--border-subtle); padding:4px 7px}
+.study-menu select {height:32px;min-height:32px;font-size:12.5px;padding:0 26px 0 12px;background-color:var(--bg-subtle)!important;border:1px solid var(--border-subtle)}
 .study-fixture,.study-warning {padding:7px var(--study-gap);font-size:12px;background:var(--bg-subtle);color:var(--text-secondary)}
 .study-warning {display:flex;justify-content:space-between;gap:8px;background:var(--status-learning);color:var(--text-primary)}
 .study-inspector {padding:var(--study-gap);overflow-wrap:anywhere;min-height:165px;flex:1;overflow-y:auto}
@@ -340,7 +380,7 @@
  .study-transport>div:first-child{align-items:center}
  .study .study-play{width:auto;flex:1}
  .study .study-play button{min-width:30px}
- .study .study-volume select{padding-inline:4px;min-height:33px}
+ .study .study-volume select{padding:0 24px 0 10px;height:34px;min-height:34px;background-position:right 8px center}
  .study[data-focus=true] .study-screen{max-height:31dvh}
  .study .study-tools{max-height:25dvh;overflow:auto}
  .study .study-inspector.is-open{max-height:min(49dvh,420px);bottom:max(8px,env(safe-area-inset-bottom));border-radius:var(--sheet)}
@@ -454,7 +494,7 @@
   border:var(--line);background:var(--bg-subtle);box-shadow:var(--surface-sheen);
 }
 .study .study-tools [aria-label="字幕偏移微调"] button{
-  font-family:var(--font-mono);font-size:11px;letter-spacing:.01em;min-height:27px;border-radius:var(--pill);
+  font-family:var(--font-mono);font-size:12px;letter-spacing:.01em;min-height:28px;padding-inline:8px;border-radius:var(--pill);
 }
 @container(max-width:640px){
   .study .study-tools{gap:3px;padding-inline:8px}
@@ -462,7 +502,7 @@
   .study-tools button[aria-label="盲听"] span{display:none}
   .study-tools button[aria-label="盲听"]{justify-content:center}
   .study-tools button[aria-label="盲听"] svg{width:15px;height:15px}
-  .study-tools select[aria-label="字幕显示模式"]{padding-inline:3px}
+  .study-tools select[aria-label="字幕显示模式"]{padding:0 24px 0 10px;background-position:right 8px center}
 }
 .study .reading-position{order:2;height:18px;padding:0 var(--study-gap);gap:8px;border-bottom:var(--line)}
 .study .reading-position > span:last-child{font-size:11px;color:var(--text-muted)}
@@ -636,7 +676,7 @@
   .study .study-tools > div:first-child {min-width:32px;flex:1 1 32px}
   .study .study-tools > div:first-child input {height:38px}
   .study .study-tools > div:first-child:focus-within {flex-basis:100%;max-width:100%}
-  .study .study-tools > select {width:clamp(80px,24vw,104px);font-size:12px}
+  .study .study-tools > select {width:clamp(92px,27vw,118px);font-size:12.5px;padding:0 24px 0 10px;background-position:right 8px center}
   .study .study-tools:not(:has(.study-menu)) > [aria-label="盲听"] {display:none}
   .study .study-tools [aria-label="字幕偏移微调"] button {padding-inline:4px;min-width:38px}
   .study .sample-help {display:flex;flex-wrap:wrap;gap:0 6px;padding:5px 12px 2px;font-size:12px;line-height:1.5}

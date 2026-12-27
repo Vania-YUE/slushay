@@ -43,7 +43,16 @@
 .corpus .edit {display:flex;font-size:13px;padding-left:0}
 .corpus :is(select,input,textarea) {background:var(--bg-page);border:1px solid var(--border-subtle);border-radius:var(--input-radius);padding:9px 12px;min-width:0}
 .corpus input {flex:1}
-.corpus select.status {margin-left:auto;flex-shrink:0;font-size:12px;padding:5px 10px;border-radius:var(--pill)}
+.corpus select {
+  appearance:none!important;-webkit-appearance:none!important;-moz-appearance:none!important;
+  display:inline-flex;align-items:center;
+  height:36px;padding:0 28px 0 12px;line-height:normal;font-size:13px;
+  background-color:var(--bg-subtle);background-image:var(--select-chevron);
+  background-repeat:no-repeat;background-position:right 10px center;background-size:12px 12px;
+  border:1px solid var(--border-subtle);border-radius:var(--pill);color:var(--text-primary);
+}
+.corpus select::picker-icon { display:none!important }
+.corpus select.status {margin-left:auto;flex-shrink:0;height:30px;font-size:12px;padding:0 24px 0 11px;border-radius:var(--pill);background-position:right 8px center}
 .corpus textarea {width:100%;resize:vertical}
 .corpus .editor .line {justify-content:flex-end;margin-top:7px}
 .corpus button.primary {background:var(--accent);color:var(--on-accent);padding:10px 20px;font-weight:650;border-radius:var(--pill)}
