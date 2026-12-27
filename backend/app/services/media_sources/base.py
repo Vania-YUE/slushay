@@ -44,12 +44,47 @@ class MediaProvider(Protocol):
     def download_video(self, ref: MediaSourceRef, dest_dir: Path, job_id: str, *, max_height: int = 720, proxy: str = "") -> tuple[Path, MediaMetadata]: ...
 
 
+_CLOUD_METADATA_HOSTS = {
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+}
+_CLOUD_METADATA_IPS = {"169.254.169.254", "100.100.100.200"}
+
+
+def _is_link_local_or_metadata_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_link_local or ip.is_unspecified or str(ip) in _CLOUD_METADATA_IPS
+
+
+def _parse_literal_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    # Also catch decimal / hex / octal IPv4 forms like 2852039166 or 0xa9fea9fe
+    try:
+        packed = socket.inet_aton(host)
+        return ipaddress.IPv4Address(packed)
+    except OSError:
+        return None
+
+
 def _public_address(url: str) -> str:
     try:
         parts = urlsplit(url)
         host = parts.hostname
         if (parts.scheme not in {"https", "http"} or not host or parts.username is not None
-                or "\\" in url or "%" in host or parts.port == 0 or re.search(r"[\x00-\x20\x7f]", url)):
+                or "\\" in url or "%" in host or parts.port == 0
+                or re.search(r"[\x00-\x20\x7f<>\"'`]", url)):
+            raise ValueError
+        norm_host = host.lower().rstrip(".")
+        if norm_host in _CLOUD_METADATA_HOSTS:
+            raise ValueError
+        literal_ip = _parse_literal_ip(norm_host)
+        if literal_ip is not None and _is_link_local_or_metadata_ip(literal_ip):
             raise ValueError
         if local_mode():
             return host
@@ -58,7 +93,8 @@ def _public_address(url: str) -> str:
             raise ValueError
         for result in addresses:
             ip = ipaddress.ip_address(result[4][0])
-            if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local:
+            if (not ip.is_global or ip.is_multicast or ip.is_reserved
+                    or ip.is_loopback or _is_link_local_or_metadata_ip(ip)):
                 raise ValueError
         return addresses[0][4][0]
     except (OSError, ValueError, UnicodeError) as exc:
@@ -75,7 +111,19 @@ class PublicAdapter(requests.adapters.HTTPAdapter):
 
     def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
         address = _public_address(request.url)
-        if local_mode() or requests.utils.select_proxy(request.url, proxies or {}):
+        if local_mode():
+            # Even in local mode, block DNS names that resolve to link-local / cloud metadata IPs.
+            parts = urlsplit(request.url)
+            if parts.hostname and _parse_literal_ip(parts.hostname) is None:
+                try:
+                    for result in socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM):
+                        ip = ipaddress.ip_address(result[4][0])
+                        if _is_link_local_or_metadata_ip(ip):
+                            raise ValueError("禁止访问云元数据或链路本地地址")
+                except OSError:
+                    pass
+            return super().get_connection_with_tls_context(request, verify, proxies, cert)
+        if requests.utils.select_proxy(request.url, proxies or {}):
             return super().get_connection_with_tls_context(request, verify, proxies, cert)
         parts = urlsplit(request.url)
         request.headers["Host"] = parts.netloc

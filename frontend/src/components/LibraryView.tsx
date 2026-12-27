@@ -485,7 +485,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           : '';
       return `${v.sentence_count} 句${readyTag}`;
     }
-    if (v.caption_state === 'failed') return '字幕未就绪 · 可重试';
+    if (v.caption_state === 'failed') {
+      switch (v.caption_error_code) {
+        case 'REQUEST_BLOCKED':
+          return '平台访问受限 · 请手动上传字幕';
+        case 'LOGIN_REQUIRED':
+          return '需要登录凭据 · 请检查配置或上传字幕';
+        case 'AUDIO_UNAVAILABLE':
+          return '媒体不可读取 · 请检查链接或上传字幕';
+        case 'NO_CAPTIONS':
+        case 'LANGUAGE_NOT_FOUND':
+          return '暂无匹配字幕 · 可手动导入字幕';
+        case 'PRIVATE_VIDEO':
+        case 'VIDEO_UNAVAILABLE':
+          return '视频不可访问 · 请更换公开链接';
+        default:
+          return '字幕未就绪 · 可重试';
+      }
+    }
     if (v.caption_state === 'cancelled') return '获取已取消';
     return '正在获取字幕';
   };

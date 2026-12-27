@@ -11,11 +11,19 @@ from .youtube_provider import YouTubeProvider, parse_youtube
 
 
 def extract_url_from_share_text(raw: str) -> str:
-    match = re.search(r"https?://[^\s<>【】]+", raw, re.I)
+    match = re.search(r"https?://[^\s【】]+", raw, re.I)
     if match:
-        return match[0].rstrip(".,);]>\"'!?，。！？】）")
+        candidate = match[0].rstrip(".,);]!?，。！？】）")
+        if re.search(r"[<>\"'`]", candidate):
+            raise ValueError("链接包含非法字符，请提供有效的公开媒体链接")
+        return candidate
     match = re.search(r"(?<![\w./:])(?:[\w-]+\.)*(?:b23\.tv|bilibili\.com|youtube(?:-nocookie)?\.com|youtu\.be)/\S+", raw, re.I)
-    return "https://" + match[0] if match else raw.strip()
+    if match:
+        candidate = "https://" + match[0]
+        if re.search(r"[<>\"'`]", candidate):
+            raise ValueError("链接包含非法字符，请提供有效的公开媒体链接")
+        return candidate
+    return raw.strip()
 
 
 def detect_media_source(raw: str) -> MediaSourceRef:

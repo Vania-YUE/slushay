@@ -105,4 +105,26 @@ def test_corpus_item_aliases_strict_fields_and_review_default(tmp_path, monkeypa
         # GET /api/corpus/review works without language_code (defaults to 'all')
         due_default = c.get("/api/corpus/review")
         assert due_default.status_code == 200
-        assert [row["text_ru"] for row in due_default.json()] == ["привет"]
+        rows = due_default.json()
+        assert [row["text_ru"] for row in rows] == ["привет"]
+        assert rows[0]["text"] == "привет"
+
+        # POST /api/corpus/review/{item_id} supports JSON body with optional language_code
+        es_item = c.post(
+            "/api/corpus/items",
+            json={"text": "tener", "language_code": "es", "translation_zh": "有"},
+        ).json()
+        assert es_item["text"] == "tener" and es_item["text_ru"] == "tener"
+        rated = c.post(f"/api/corpus/review/{es_item['id']}", json={"rating": 2})
+        assert rated.status_code == 200, rated.text
+        assert rated.json()["interval_days"] == 1
+        assert rated.json()["language_code"] == "es"
+
+        rated_explicit = c.post(
+            f"/api/corpus/review/{es_item['id']}",
+            json={"rating": 3, "language_code": "es"},
+        )
+        assert rated_explicit.status_code == 200 and rated_explicit.json()["interval_days"] == 7
+
+        # Missing rating in both body and query returns 422
+        assert c.post(f"/api/corpus/review/{es_item['id']}").status_code == 422

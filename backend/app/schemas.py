@@ -6,15 +6,15 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 class VideoCreate(BaseModel):
     url: str
-    title: str = ""
-    channel: str = ""
+    title: str = Field(default="", max_length=200)
+    channel: str = Field(default="", max_length=120)
     duration_ms: int = 0
     language_code: Literal["auto", "ru", "en", "es"] = "ru"
 
 
 class VideoUpdate(BaseModel):
-    title: str | None = None
-    channel: str | None = None
+    title: str | None = Field(default=None, max_length=200)
+    channel: str | None = Field(default=None, max_length=120)
     duration_ms: int | None = None
     last_position_ms: int | None = None
     playback_rate: float | None = None
@@ -209,6 +209,11 @@ class CorpusItemUpdate(BaseModel):
     meaning_en: str | None = None
     mastery_status: Literal["New", "Learning", "Reviewing", "Known", "Ignored"] | None = None
     note: str | None = None
+
+
+class CorpusReviewRateRequest(BaseModel):
+    rating: int = Field(ge=1, le=3)
+    language_code: Literal["ru", "es", "en"] | None = None
 
 
 class LemmaStatusUpdate(BaseModel):

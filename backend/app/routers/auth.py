@@ -38,10 +38,17 @@ def _hash_refresh(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def _issue_access_token(uid: int, now: datetime) -> tuple[str, int]:
+def _issue_access_token(uid: int, now: datetime, token_version: int = 0) -> tuple[str, int]:
     ttl = _access_ttl_seconds()
     token = jwt.encode(
-        {"sub": str(uid), "iat": now, "iss": "slushay", "exp": now + timedelta(seconds=ttl)},
+        {
+            "sub": str(uid),
+            "iat": now,
+            "iss": "slushay",
+            "jti": uuid4().hex,
+            "tv": int(token_version),
+            "exp": now + timedelta(seconds=ttl),
+        },
         signing_key(),
         algorithm="HS256",
     )
@@ -113,6 +120,7 @@ def bootstrap():
 
 
 def lookup(request: Request):
+    claims: dict | None = None
     if local_mode():
         host = request.url.hostname
         peer = request.client.host if request.client else None
@@ -159,10 +167,19 @@ def lookup(request: Request):
         if not 0 < uid < 2**63:
             raise HTTPException(401, "无效账号")
     with get_conn(system=True) as conn:
-        row = conn.execute("SELECT id,username,role FROM users WHERE id=? AND is_active=1", (uid,)).fetchone()
-    if not row:
-        raise HTTPException(401, "账号不可用")
-    return dict(row)
+        row = conn.execute(
+            "SELECT id, username, role, token_version FROM users WHERE id=? AND is_active=1",
+            (uid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(401, "账号不可用")
+        if claims is not None and claims.get("purpose") != "media":
+            if int(claims.get("tv", 0)) != int(row["token_version"]):
+                raise HTTPException(401, "登录态已失效，请重新登录", headers={"WWW-Authenticate": "Bearer"})
+            jti = str(claims.get("jti") or "").strip()
+            if jti and conn.execute("SELECT 1 FROM revoked_access_tokens WHERE jti = ?", (jti,)).fetchone():
+                raise HTTPException(401, "登录态已注销，请重新登录", headers={"WWW-Authenticate": "Bearer"})
+    return {"id": row["id"], "username": row["username"], "role": row["role"]}
 
 
 async def current_user(user=Depends(lookup)):
@@ -205,7 +222,7 @@ def login(payload: Credentials, request: Request):
         if not row or not row["password_hash"] or not passwords.verify(payload.password.get_secret_value(), row["password_hash"]):
             raise HTTPException(401, "用户名或密码错误")
         now = datetime.now(timezone.utc)
-        token, access_ttl = _issue_access_token(row["id"], now)
+        token, access_ttl = _issue_access_token(row["id"], now, int(row["token_version"] or 0))
         device_label = (request.headers.get("x-device-label") or request.headers.get("user-agent") or "")[:120]
         refresh_token, _, refresh_ttl = _create_refresh_token(conn, row["id"], now, device_label=device_label)
     return {
@@ -249,7 +266,7 @@ def refresh(payload: RefreshTokenRequest, request: Request):
             conn.execute("UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?", (now_iso, row["id"]))
             conn.commit()
             raise HTTPException(401, "刷新令牌已过期，请重新登录", headers={"WWW-Authenticate": "Bearer"})
-        user = conn.execute("SELECT id, username, role FROM users WHERE id = ? AND is_active = 1", (row["user_id"],)).fetchone()
+        user = conn.execute("SELECT id, username, role, token_version FROM users WHERE id = ? AND is_active = 1", (row["user_id"],)).fetchone()
         if not user:
             conn.execute(
                 "UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE family_id = ?",
@@ -265,14 +282,14 @@ def refresh(payload: RefreshTokenRequest, request: Request):
             "UPDATE refresh_tokens SET revoked_at = ?, replaced_by_hash = ?, last_used_at = ? WHERE id = ?",
             (now_iso, new_hash, now_iso, row["id"]),
         )
-        access_token, access_ttl = _issue_access_token(user["id"], now)
+        access_token, access_ttl = _issue_access_token(user["id"], now, int(user["token_version"] or 0))
     return {
         "access_token": access_token,
         "token_type": "bearer",
         "expires_in": access_ttl,
         "refresh_token": new_raw,
         "refresh_expires_in": refresh_ttl,
-        "user": dict(user),
+        "user": {k: user[k] for k in ("id", "username", "role")},
     }
 
 
@@ -283,6 +300,8 @@ def logout(request: Request, payload: LogoutRequest | None = None):
     body = payload or LogoutRequest()
     now_iso = utc_now()
     uid: int | None = None
+    bearer_jti = ""
+    bearer_exp_iso = ""
     scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() == "bearer" and bearer:
         try:
@@ -294,12 +313,24 @@ def logout(request: Request, payload: LogoutRequest | None = None):
                 options={"require": ["sub", "exp", "iat"]},
             )
             uid = int(claims["sub"])
+            bearer_jti = str(claims.get("jti") or "").strip()
+            exp_ts = claims.get("exp")
+            if exp_ts is not None:
+                bearer_exp_iso = datetime.fromtimestamp(float(exp_ts), tz=timezone.utc).isoformat()
         except (jwt.InvalidTokenError, ValueError, TypeError):
             uid = None
 
     revoked = 0
+    access_revoked = False
     with get_conn(system=True) as conn:
         conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM revoked_access_tokens WHERE expires_at <= ?", (now_iso,))
+        if uid is not None and bearer_jti:
+            cur_acc = conn.execute(
+                "INSERT OR IGNORE INTO revoked_access_tokens (jti, user_id, expires_at, revoked_at) VALUES (?, ?, ?, ?)",
+                (bearer_jti, uid, bearer_exp_iso or now_iso, now_iso),
+            )
+            access_revoked = cur_acc.rowcount > 0
         if body.refresh_token is not None:
             th = _hash_refresh(body.refresh_token.get_secret_value())
             row = conn.execute("SELECT id, user_id, family_id FROM refresh_tokens WHERE token_hash = ?", (th,)).fetchone()
@@ -326,6 +357,10 @@ def logout(request: Request, payload: LogoutRequest | None = None):
                 (now_iso, uid),
             )
             revoked += cur.rowcount
+        if body.all_devices and uid is not None:
+            conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (uid,))
+    if revoked == 0 and access_revoked and body.refresh_token is None and not body.all_devices:
+        revoked = 1
     return {"ok": True, "revoked": revoked}
 
 

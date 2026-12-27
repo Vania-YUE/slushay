@@ -1369,9 +1369,15 @@ _HOMOGRAPH_CUES_LEMMAS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
 }
 
 
+_RU_EDGE_PUNCT_RE = re.compile(
+    r"^[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…/|\\]+|[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…/|\\]+$"
+)
+
+
 def analyze_word(
     word: str, sentence: str = "", include_paradigm: bool = True, *, resolver=None
 ) -> dict[str, Any]:
+    word = _RU_EDGE_PUNCT_RE.sub("", word or "") or (word or "").strip()
     raw_surface = COMBINING_ACCENT_RE.sub("", word or "").strip()
     clean = normalize_ru(word)
 
@@ -1570,13 +1576,23 @@ def analyze_word(
 
     primary = candidates[selected_idx]
     distinct_lemmas = {c["lemma"] for c in candidates}
+    offline_homograph = (
+        detail["confidence"] == "UNKNOWN"
+        and not disambiguation_note
+        and clean in CUES
+    )
+    if offline_homograph:
+        detail = {**detail, "ambiguous": True}
     is_ambiguous = detail["ambiguous"] or (
         (len(distinct_lemmas) > 1 and not disambiguation_note)
         or (len(candidates) > 1 and primary["score"] < 0.75 and not disambiguation_note)
     )
 
     if is_ambiguous and not disambiguation_note:
-        disambiguation_note = "存在多个可能词形/词元候选，当前仅凭单词无法完全确定，请结合语境或使用 AI 深度解析。"
+        if offline_homograph:
+            disambiguation_note = "高频俄语重音同形词，不同重音对应不同词义，请结合语境判断或启用离线重音词典。"
+        else:
+            disambiguation_note = "存在多个可能词形/词元候选，当前仅凭单词无法完全确定，请结合语境或使用 AI 深度解析。"
 
     paradigm = _build_paradigm(parse_map[selected_idx]) if include_paradigm else []
     paradigm_table = _build_paradigm_table(parse_map[selected_idx], resolver) if include_paradigm else []

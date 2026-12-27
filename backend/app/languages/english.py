@@ -563,7 +563,13 @@ def _guess_regular_lemma(clean: str) -> tuple[str, str, str, str]:
     return clean, "WORD", "英语词汇", ""
 
 
+_EN_EDGE_PUNCT_RE = re.compile(
+    r"^[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…/|\\]+|[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…/|\\]+$"
+)
+
+
 def analyze_en_word(word: str, sentence: str = "", include_paradigm: bool = True) -> dict[str, Any]:
+    word = _EN_EDGE_PUNCT_RE.sub("", word or "") or (word or "").strip()
     clean = normalize_en(word)
     if not clean or not is_english_word(clean):
         return {

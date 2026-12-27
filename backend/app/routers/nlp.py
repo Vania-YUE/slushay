@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Body, HTTPException
@@ -35,12 +36,24 @@ def get_languages():
     return list_languages()
 
 
+_EDGE_PUNCT_RE = re.compile(
+    r"^[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…/|\\]+|[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…/|\\]+$"
+)
+
+
+def strip_edge_punctuation(word: str) -> str:
+    """Strip surrounding punctuation/quotes while preserving internal hyphens (кто-то) and apostrophes (don't)."""
+    return _EDGE_PUNCT_RE.sub("", word or "")
+
+
 @router.post("/nlp/analyze")
 def analyze_word_endpoint(payload: MorphAnalyzeRequest):
     adapter = get_adapter(payload.language_code)
+    cleaned_word = strip_edge_punctuation(payload.word)
+    lookup_word = cleaned_word or payload.word
     with get_conn() as conn:
         result = adapter.analyze_word(
-            payload.word,
+            lookup_word,
             payload.sentence,
             payload.include_paradigm,
             **(
@@ -50,10 +63,10 @@ def analyze_word_endpoint(payload: MorphAnalyzeRequest):
             ),
         )
     primary = result.get("primary")
-    lemma_str = primary["lemma"] if primary else adapter.normalize(payload.word)
+    lemma_str = primary["lemma"] if primary else adapter.normalize(lookup_word)
 
     # Instant (<2ms) local offline dictionary pack enrichment
-    local_hit = lookup_local_dictionaries(payload.word, adapter.language_code, lemma=lemma_str)
+    local_hit = lookup_local_dictionaries(lookup_word, adapter.language_code, lemma=lemma_str)
     if local_hit:
         if primary is not None:
             if not primary.get("gloss_zh") and local_hit.get("zh"):
@@ -79,7 +92,7 @@ def analyze_word_endpoint(payload: MorphAnalyzeRequest):
     result["db_lemma"] = db_lemma
     result["language_code"] = adapter.language_code
     result["dictionaries"] = build_dictionary_links(
-        payload.word, lemma=lemma_str, language_code=adapter.language_code
+        lookup_word, lemma=lemma_str, language_code=adapter.language_code
     )
     return result
 

@@ -369,7 +369,13 @@ def _build_verb_paradigm_es(lemma: str) -> list[dict[str, str]]:
     return forms
 
 
+_ES_EDGE_PUNCT_RE = re.compile(
+    r"^[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…/|\\]+|[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…/|\\]+$"
+)
+
+
 def analyze_es_word(word: str, sentence: str = "", include_paradigm: bool = True) -> dict[str, Any]:
+    word = _ES_EDGE_PUNCT_RE.sub("", word or "") or (word or "").strip()
     clean = normalize_es(word)
     if not clean or not is_spanish_word(clean):
         return {

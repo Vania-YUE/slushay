@@ -72,19 +72,29 @@ def parse_timestamp_ms(raw: str) -> int:
             mi = int(m.group("m"))
             s = int(m.group("s"))
             ms = int(m.group("ms").ljust(3, "0")[:3])
+            if mi >= 60 or s >= 60:
+                raise CaptionParseError(f"非法时间戳（分/秒必须小于 60）: {raw}")
         else:
             h = 0
             mi = int(m.group("m2"))
             s = int(m.group("s2"))
             ms = int(m.group("ms2").ljust(3, "0")[:3])
+            if mi >= 60 or s >= 60:
+                raise CaptionParseError(f"非法时间戳（分/秒必须小于 60）: {raw}")
         return ((h * 3600) + (mi * 60) + s) * 1000 + ms
 
     # Support MM:SS or HH:MM:SS without ms
     parts = raw.split(":")
     if len(parts) == 2 and all(p.isdigit() for p in parts):
-        return (int(parts[0]) * 60 + int(parts[1])) * 1000
+        mi, s = int(parts[0]), int(parts[1])
+        if s >= 60:
+            raise CaptionParseError(f"非法时间戳（秒必须小于 60）: {raw}")
+        return (mi * 60 + s) * 1000
     if len(parts) == 3 and all(p.isdigit() for p in parts):
-        return (int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])) * 1000
+        h, mi, s = int(parts[0]), int(parts[1]), int(parts[2])
+        if mi >= 60 or s >= 60:
+            raise CaptionParseError(f"非法时间戳（分/秒必须小于 60）: {raw}")
+        return (h * 3600 + mi * 60 + s) * 1000
     raise CaptionParseError(f"无法解析时间戳: {raw}")
 
 
@@ -337,8 +347,10 @@ def parse_srt_or_vtt(content: str) -> list[ParsedCue]:
         assert match is not None
         start_ms = parse_timestamp_ms(match.group("start"))
         end_ms = parse_timestamp_ms(match.group("end"))
-        if end_ms < start_ms:
-            end_ms = start_ms + 500
+        if end_ms <= start_ms:
+            raise CaptionParseError(
+                f"非法字幕时间范围（开始时间 {match.group('start')} 必须小于结束时间 {match.group('end')}）"
+            )
         text = _clean_cue_text(lines[arrow_idx + 1 :])
         if not text:
             continue

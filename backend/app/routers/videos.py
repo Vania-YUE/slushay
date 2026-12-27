@@ -117,11 +117,11 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
     label = _PLATFORM_LABELS.get(platform, "在线媒体")
     if is_auto:
         req_lang = "auto"
-        title = payload.title.strip() or title_hint or f"{label} 学习单元 ({source_id})"
+        title = (payload.title.strip() or title_hint or f"{label} 学习单元 ({source_id})")[:200]
     else:
         adapter = get_adapter(payload.language_code)
         req_lang = adapter.language_code
-        title = payload.title.strip() or title_hint or f"{label} {adapter.display_name}学习单元 ({source_id})"
+        title = (payload.title.strip() or title_hint or f"{label} {adapter.display_name}学习单元 ({source_id})")[:200]
 
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -515,6 +515,7 @@ def get_video(video_id: int, study: bool = False):
     sentence_list = []
     for s in sentences:
         sd = dict(s)
+        sd["text"] = sd.get("text_ru", "")
         sd["raw_cue_ids"] = json.loads(sd.pop("raw_cue_ids_json", "[]") or "[]")
         if read_only_content:
             mark = marks_by_sid.get(sd["id"])

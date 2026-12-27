@@ -3191,10 +3191,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       : '正在准备后台处理…'
                   : (status === 'failed' || status === 'cancelled') && sentences.length === 0
                     ? (video.caption_message || ({
-                        NO_CAPTIONS: '该视频未提供可用字幕轨道',
-                        LANGUAGE_NOT_FOUND: '未找到对应语言字幕轨道',
-                        RATE_LIMITED: 'YouTube 接口暂时限流 · 请稍后重试',
-                        REQUEST_BLOCKED: 'YouTube 访问受限 · 可重试或粘贴文字记录',
+                        NO_CAPTIONS: '该视频未提供可用字幕轨道 · 可手动导入字幕',
+                        LANGUAGE_NOT_FOUND: '未找到对应语言字幕轨道 · 可手动导入字幕',
+                        RATE_LIMITED: '平台接口暂时限流 · 请稍后重试或粘贴文字记录',
+                        REQUEST_BLOCKED: '平台访问受限 · 请检查网络或手动导入字幕',
+                        LOGIN_REQUIRED: '需要平台登录凭据 · 请检查配置或手动导入字幕',
+                        AUDIO_UNAVAILABLE: '无法读取媒体音轨 · 请确认链接可公开访问或手动导入字幕',
                         NETWORK_TIMEOUT: '字幕抓取超时 · 可点击重试',
                         TASK_INTERRUPTED: '字幕获取已取消',
                       }[video.caption_error_code || ''] || '自动获取未完成 · 可点击重试'))

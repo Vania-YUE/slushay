@@ -67,8 +67,16 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT,
     role TEXT NOT NULL DEFAULT 'user',
     is_active INTEGER NOT NULL DEFAULT 1,
+    token_version INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS revoked_access_tokens (
+    jti TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_revoked_access_tokens_exp ON revoked_access_tokens(expires_at);
 CREATE TABLE IF NOT EXISTS user_quotas (
     user_id INTEGER NOT NULL REFERENCES users(id),
     usage_date TEXT NOT NULL,
@@ -850,6 +858,24 @@ def _ensure_fk_indexes(conn: sqlite3.Connection) -> None:
         conn.execute(sql)
 
 
+def _ensure_auth_revocation_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently ensure users.token_version and revoked_access_tokens exist on existing DBs."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+    if cols and "token_version" not in cols:
+        conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS revoked_access_tokens (
+            jti TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            expires_at TEXT NOT NULL,
+            revoked_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_revoked_access_tokens_exp ON revoked_access_tokens(expires_at)")
+
+
 def init_db(db_path: Path | None = None) -> None:
     path = db_path or get_db_path()
     with get_conn(path, system=True) as conn:
@@ -858,6 +884,7 @@ def init_db(db_path: Path | None = None) -> None:
             raise RuntimeError("Unsupported database version")
         if version == SCHEMA_VERSION:
             _ensure_fk_indexes(conn)
+            _ensure_auth_revocation_schema(conn)
             return
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
             folder = path.parent / "backups"
@@ -881,6 +908,7 @@ def init_db(db_path: Path | None = None) -> None:
         elif current != SCHEMA_VERSION:
             raise RuntimeError(f"Unsupported database migration path from v{current}")
         _ensure_fk_indexes(conn)
+        _ensure_auth_revocation_schema(conn)
 
 def export_backup(db_path: Path | None = None) -> dict[str, Any]:
     with get_conn(db_path) as conn:

@@ -426,3 +426,54 @@ def test_stress_cache_rules_version_bypasses_stale_unknown_row(temp_db: Path, tm
         assert res_upgraded["stressed_form"] == "живёт"
         assert res_upgraded["stress_confidence"] == "high"
         assert res_upgraded["stress_detail"]["sourceReference"] == "rule:yo"
+
+
+def test_nlp_analyze_strips_edge_punctuation_across_three_languages(temp_db: Path):
+    client = TestClient(app)
+
+    en_run = client.post("/api/nlp/analyze", json={"word": "running!", "language_code": "en"}).json()
+    assert en_run["normalized"] == "running"
+    assert en_run["primary"]["lemma"] == "run"
+
+    en_dont = client.post("/api/nlp/analyze", json={"word": "'don't'", "language_code": "en"}).json()
+    assert en_dont["normalized"] == "don't"
+
+    es_como = client.post("/api/nlp/analyze", json={"word": "¿Cómo?", "language_code": "es"}).json()
+    assert es_como["normalized"] == "cómo"
+    assert es_como["primary"]["lemma"] == "cómo"
+
+    ru_quote = client.post("/api/nlp/analyze", json={"word": "«привет»,", "language_code": "ru"}).json()
+    assert ru_quote["normalized"] == "привет"
+    assert ru_quote["primary"]["lemma"] == "привет"
+
+    ru_airport = client.post("/api/nlp/analyze", json={"word": "аэропорту!", "language_code": "ru"}).json()
+    assert ru_airport["normalized"] == "аэропорту"
+    assert ru_airport["primary"]["lemma"] == "аэропорт"
+
+    ru_hyphen = client.post("/api/nlp/analyze", json={"word": "всё-таки,", "language_code": "ru"}).json()
+    assert ru_hyphen["normalized"] == "всё-таки"
+
+    ru_kto = client.post("/api/nlp/analyze", json={"word": "кто-то", "language_code": "ru"}).json()
+    assert ru_kto["normalized"] == "кто-то"
+
+
+def test_srt_invalid_timestamp_and_non_increasing_range_rejected():
+    with pytest.raises(CaptionParseError):
+        parse_captions("1\n99:99:99,000 --> 99:99:99,500\nBroken timestamp\n", "srt")
+    with pytest.raises(CaptionParseError):
+        parse_captions("1\n00:00:05,000 --> 00:00:02,000\nReversed range\n", "srt")
+    with pytest.raises(CaptionParseError):
+        parse_captions("1\n00:00:05,000 --> 00:00:05,000\nZero length range\n", "srt")
+
+
+def test_offline_homograph_ambiguity_markers_for_stoit_doroga_and_muka(tmp_path: Path):
+    from app.services.russian_stress import RussianStressResolver
+
+    no_dict = RussianStressResolver(lexicon_path=tmp_path / "missing_stress.db")
+    for w in ("стоит", "дорога", "мука"):
+        bare = analyze_word(w, "", resolver=no_dict)
+        assert bare["is_ambiguous"] is True, w
+        assert bare["stress_detail"]["ambiguous"] is True, w
+
+    assert analyze_word("стоит", "Сколько стоит эта книга?", resolver=no_dict)["primary"]["lemma"] == "стоить"
+    assert analyze_word("дорога", "Эта книга мне дорога.", resolver=no_dict)["primary"]["lemma"] == "дорогой"

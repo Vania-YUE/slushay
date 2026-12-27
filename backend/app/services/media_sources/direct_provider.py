@@ -31,8 +31,12 @@ class DirectProvider:
                     for chunk in response.iter_content(128 * 1024):
                         output.write(chunk)
             temp.replace(path)
+        except requests.HTTPError as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            detail = f"HTTP {status}" if status else type(exc).__name__
+            raise MediaUnavailableError(f"无法读取媒体（{detail}），请确认链接可公开播放") from exc
         except requests.RequestException as exc:
-            raise MediaUnavailableError("无法读取媒体，请确认链接可公开播放") from exc
+            raise MediaUnavailableError(f"无法读取媒体（{type(exc).__name__}），请确认链接可公开播放") from exc
         finally:
             temp.unlink(missing_ok=True)
         return path, meta

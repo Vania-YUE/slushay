@@ -368,3 +368,45 @@ def test_media_import_ssl_or_blocked_fallback_and_audio_unavailable_error(
         assert status["error_code"] == "AUDIO_UNAVAILABLE"
         diag = status.get("diagnostics") or {}
         assert diag.get("fallback_reason", "").startswith(expected_fallback_prefix), diag
+
+
+def test_local_mode_blocks_cloud_metadata_ssrf_script_urls_and_overlong_title():
+    with TestClient(app) as client:
+        for bad_url in (
+            "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.170.2/v2/credentials",
+            "http://[fe80::1]/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "https://example.com/<script>alert(1)</script>",
+        ):
+            res = client.post("/api/videos", json={"url": bad_url, "language_code": "ru"})
+            assert res.status_code == 400, (bad_url, res.status_code, res.text)
+
+        overlong = client.post(
+            "/api/videos",
+            json={"url": "https://www.youtube.com/watch?v=M7lc1UVf-VE", "title": "A" * 525, "language_code": "ru"},
+        )
+        assert overlong.status_code == 422
+
+
+def test_direct_media_failure_records_download_reason_not_no_cc(monkeypatch):
+    def fail_get(session, url, **kwargs):
+        resp = requests.Response()
+        resp.status_code = 404
+        resp.url = url
+        resp.raw = Mock()
+        return resp
+
+    monkeypatch.setattr(requests.Session, "get", fail_get)
+    with TestClient(app) as client:
+        created = client.post("/api/videos", json={"url": "https://cdn.example/missing.ogg", "language_code": "ru"})
+        assert created.status_code == 200
+        vid = created.json()["id"]
+        status = client.get(f"/api/videos/{vid}/captions/status").json()
+        assert status["state"] == "failed"
+        assert status["error_code"] == "AUDIO_UNAVAILABLE"
+        fallback = (status.get("diagnostics") or {}).get("fallback_reason", "")
+        assert fallback.startswith("DOWNLOAD_FAILED"), fallback
+        assert "NO_CC_CAPTIONS" not in fallback
+        assert "404" in fallback

@@ -2965,20 +2965,22 @@ def _retrieve_media(video, lang, job, tracer, progress):
     )
 
     provider, ref = _media_source(video)
-    progress("FETCHING_CAPTION_BODY", 15, "正在查找原生字幕…")
-    try:
-        native = provider.fetch_captions(ref, lang)
-    except (BilibiliRequestBlockedError, BilibiliLoginRequiredError) as exc:
-        tracer.fallback_reason = f"{exc.error_code}: {_sanitize_text(str(exc), 120)}"
-        native = None
-    except (RequestException, MediaUnavailableError, ValueError, OSError) as exc:
-        err_code, _ = classify_caption_error(exc)
-        detail = _sanitize_text(str(exc), 120) or type(exc).__name__
-        tracer.fallback_reason = f"{err_code} ({type(exc).__name__}): {detail}"
-        native = None
-    else:
-        if not native or not native[0]:
-            tracer.fallback_reason = "NO_CC_CAPTIONS: 平台未提供匹配语言的原生 CC 字幕"
+    native = None
+    if ref.platform != "direct":
+        progress("FETCHING_CAPTION_BODY", 15, "正在查找原生字幕…")
+        try:
+            native = provider.fetch_captions(ref, lang)
+        except (BilibiliRequestBlockedError, BilibiliLoginRequiredError) as exc:
+            tracer.fallback_reason = f"{exc.error_code}: {_sanitize_text(str(exc), 120)}"
+            native = None
+        except (RequestException, MediaUnavailableError, ValueError, OSError) as exc:
+            err_code, _ = classify_caption_error(exc)
+            detail = _sanitize_text(str(exc), 120) or type(exc).__name__
+            tracer.fallback_reason = f"{err_code} ({type(exc).__name__}): {detail}"
+            native = None
+        else:
+            if not native or not native[0]:
+                tracer.fallback_reason = "NO_CC_CAPTIONS: 平台未提供匹配语言的原生 CC 字幕"
     duration = video.get("duration_ms") or 0
     title, channel = "", ""
     if native and native[0]:
@@ -2989,9 +2991,20 @@ def _retrieve_media(video, lang, job, tracer, progress):
         if base(code) != lang:
             raise InvalidTrack("字幕轨道与课程语言不一致")
     else:
-        progress("TRANSCRIBING", 25, "未找到可用字幕，正在下载音轨…")
+        progress(
+            "TRANSCRIBING",
+            25,
+            "正在下载直链音频并准备转写…" if ref.platform == "direct" else "未找到可用字幕，正在下载音轨…",
+        )
         with TemporaryDirectory(prefix="slushay_asr_") as tmp:
-            path, meta = provider.download_audio(ref, Path(tmp), job)
+            try:
+                path, meta = provider.download_audio(ref, Path(tmp), job)
+            except Exception as exc:
+                if ref.platform == "direct" or not tracer.fallback_reason:
+                    err_code, _ = classify_caption_error(exc)
+                    detail = _sanitize_text(str(exc), 120) or type(exc).__name__
+                    tracer.fallback_reason = f"DOWNLOAD_FAILED ({err_code}/{type(exc).__name__}): {detail}"
+                raise
             title, channel = meta.title, meta.channel
             cues, words, duration, _, engine = asr.transcribe_audio_auto(
                 path, lang, video=video, duration_ms=meta.duration_ms or duration,

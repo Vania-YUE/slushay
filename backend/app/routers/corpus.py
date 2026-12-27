@@ -2,14 +2,21 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 
 from app.db import get_conn, utc_now
 from app.languages.registry import get_adapter, list_languages
-from app.schemas import CorpusItemCreate, CorpusItemUpdate, LemmaStatusUpdate
+from app.schemas import CorpusItemCreate, CorpusItemUpdate, CorpusReviewRateRequest, LemmaStatusUpdate
 from app.tenancy import fetch_accessible_sentence, fetch_accessible_video, user_id
 
 router = APIRouter(prefix="/api/corpus", tags=["corpus"])
+
+
+def _with_text_alias(row) -> dict:
+    d = dict(row)
+    if "text_ru" in d and "text" not in d:
+        d["text"] = d["text_ru"]
+    return d
 
 
 @router.get("/items")
@@ -42,7 +49,7 @@ def list_corpus_items(
     sql = f"SELECT * FROM corpus_items WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC, id DESC LIMIT 300"
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [dict(r) for r in rows]
+    return [_with_text_alias(r) for r in rows]
 
 
 @router.post("/items")
@@ -157,7 +164,7 @@ def create_corpus_item(payload: CorpusItemCreate):
             ),
         )
         created = conn.execute("SELECT * FROM corpus_items WHERE id = ?", (cur.lastrowid,)).fetchone()
-    return dict(created)
+    return _with_text_alias(created)
 
 
 @router.patch("/items/{item_id}")
@@ -196,7 +203,7 @@ def update_corpus_item(item_id: int, payload: CorpusItemUpdate):
                 "UPDATE main.lemmas SET mastery_status = ?, updated_at = ? WHERE user_id=current_user_id() AND id = ?",
                 (updates["mastery_status"], updates["updated_at"], row["lemma_id"]),
             )
-    return dict(row)
+    return _with_text_alias(row)
 
 
 @router.delete("/items/{item_id}")
@@ -382,7 +389,7 @@ def sentence_notes(language_code: Literal["ru", "es", "en", "all"] = "all"):
             """,
             (language_code, language_code, uid, uid, language_code, language_code),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [_with_text_alias(row) for row in rows]
 
 
 @router.get("/review")
@@ -404,30 +411,51 @@ def due_items(language_code: Literal["ru", "es", "en", "all"] = "all"):
             ORDER BY r.id IS NULL, julianday(r.reviewed_at)+r.interval_days, c.id LIMIT 20
             """, (language_code, language_code),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [_with_text_alias(row) for row in rows]
 
 
 @router.post("/review/{item_id}")
-def rate_item(item_id: int, language_code: Literal["ru", "es", "en"], rating: int = Query(ge=1, le=3)):
-    """Fixed intervals. A deliberate Known/Ignored status opts out of review."""
-    status = "Learning" if rating == 1 else "Reviewing"
-    days = (10 / 1440, 1, 7)[rating - 1]
+def rate_item(
+    item_id: int,
+    language_code: Literal["ru", "es", "en"] | None = Query(default=None),
+    rating: int | None = Query(default=None, ge=1, le=3),
+    payload: CorpusReviewRateRequest | None = Body(default=None),
+):
+    """Fixed intervals. Supports JSON body or query params; defaults language_code to the item's language."""
+    eff_rating = payload.rating if payload is not None else rating
+    if eff_rating is None:
+        raise HTTPException(422, "请提供 1-3 的复习评分 rating")
+    eff_lang = language_code or (payload.language_code if payload is not None else None)
+    status = "Learning" if eff_rating == 1 else "Reviewing"
+    days = (10 / 1440, 1, 7)[eff_rating - 1]
     now = utc_now()
     with get_conn() as conn:
-        updated = conn.execute(
-            """
-            UPDATE main.corpus_items SET mastery_status=?, updated_at=?
-            WHERE user_id=current_user_id() AND id=? AND language_code=? AND item_type IN ('word','phrase','expression')
-              AND mastery_status NOT IN ('Ignored', 'Known')
-            RETURNING lemma_id
-            """,
-            (status, now, item_id, language_code),
-        ).fetchone()
+        if eff_lang is not None:
+            updated = conn.execute(
+                """
+                UPDATE main.corpus_items SET mastery_status=?, updated_at=?
+                WHERE user_id=current_user_id() AND id=? AND language_code=? AND item_type IN ('word','phrase','expression')
+                  AND mastery_status NOT IN ('Ignored', 'Known')
+                RETURNING lemma_id, language_code
+                """,
+                (status, now, item_id, eff_lang),
+            ).fetchone()
+        else:
+            updated = conn.execute(
+                """
+                UPDATE main.corpus_items SET mastery_status=?, updated_at=?
+                WHERE user_id=current_user_id() AND id=? AND item_type IN ('word','phrase','expression')
+                  AND mastery_status NOT IN ('Ignored', 'Known')
+                RETURNING lemma_id, language_code
+                """,
+                (status, now, item_id),
+            ).fetchone()
         if not updated:
             raise HTTPException(404, "条目不在当前语言的复习范围中")
+        item_lang = updated["language_code"]
         if updated["lemma_id"]:
             conn.execute("UPDATE main.lemmas SET mastery_status=?, updated_at=? WHERE user_id=current_user_id() AND id=? AND language_code=?",
-                         (status, now, updated["lemma_id"], language_code))
+                         (status, now, updated["lemma_id"], item_lang))
         record = conn.execute(
             """
             INSERT INTO main.learning_records (target_type, target_id, status, confidence, exposure_count, last_seen_at, updated_at)
@@ -436,10 +464,10 @@ def rate_item(item_id: int, language_code: Literal["ru", "es", "en"], rating: in
               status=excluded.status, confidence=excluded.confidence, exposure_count=exposure_count+1,
               last_seen_at=excluded.last_seen_at, updated_at=excluded.updated_at
             RETURNING id
-            """, (item_id, status, rating, now, now),
+            """, (item_id, status, eff_rating, now, now),
         ).fetchone()
         conn.execute(
             "INSERT INTO main.review_records (learning_record_id,rating,interval_days,reviewed_at) VALUES (?,?,?,?)",
-            (record["id"], rating, days, now),
+            (record["id"], eff_rating, days, now),
         )
-    return {"interval_days": days}
+    return {"interval_days": days, "language_code": item_lang}
