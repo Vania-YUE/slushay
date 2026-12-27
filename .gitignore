@@ -47,9 +47,11 @@ youtube-split-merge.yaml
 .wrangler/
 .dev.vars*
 
-# Windows desktop installer staging & build outputs
+# Windows & macOS desktop installer staging & build outputs
 packaging/windows/build/
 packaging/windows/dist/
+packaging/macos/build/
+packaging/macos/dist/
 
 # Local-only dev notes, promo media, and internal agent workspace files
 promo-video/
