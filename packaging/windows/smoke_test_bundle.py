@@ -59,8 +59,12 @@ def main() -> int:
 
     stage = args.stage_dir.resolve()
     python_exe = stage / "python" / "python.exe"
+    pythonw_exe = stage / "python" / "pythonw.exe"
+    # Launch with pythonw.exe (windowless, sys.stdout/stderr=None) to mirror the real Desktop shortcut!
+    launch_exe = pythonw_exe if (sys.platform == "win32" and pythonw_exe.exists()) else python_exe
     launcher = stage / "launcher" / "slushay_desktop.py"
     assert python_exe.exists(), f"Missing bundled python: {python_exe}"
+    assert launch_exe.exists(), f"Missing bundled launcher python: {launch_exe}"
     assert launcher.exists(), f"Missing launcher: {launcher}"
 
     port = pick_free_port()
@@ -70,20 +74,25 @@ def main() -> int:
     env.pop("SLUSHAY_DB_PATH", None)
     env.pop("SLUSHAY_DISABLE_ASR", None)
 
+    # Do NOT attach stdout/stderr pipes when launching pythonw.exe so sys.stdout/stderr stay None
+    popen_kwargs: dict = {"cwd": str(stage), "env": env}
+    if launch_exe == pythonw_exe:
+        popen_kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0)
+    else:
+        popen_kwargs["stdout"] = subprocess.PIPE
+        popen_kwargs["stderr"] = subprocess.PIPE
+        popen_kwargs["text"] = True
+
     proc = subprocess.Popen(
         [
-            str(python_exe),
+            str(launch_exe),
             str(launcher),
             "--port",
             str(port),
             "--no-browser",
             "--no-tray",
         ],
-        cwd=str(stage),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+        **popen_kwargs,
     )
 
     try:
@@ -91,9 +100,10 @@ def main() -> int:
         healthy = False
         for _ in range(80):
             if proc.poll() is not None:
-                out, err = proc.communicate(timeout=2)
+                log_file = tmp_user_dir / "logs" / "slushay.log"
+                log_tail = log_file.read_text(encoding="utf-8", errors="replace")[-4000:] if log_file.exists() else "(no log)"
                 raise RuntimeError(
-                    f"Launcher exited early (rc={proc.returncode}).\nSTDOUT:\n{out}\nSTDERR:\n{err}"
+                    f"Launcher ({launch_exe.name}) exited early (rc={proc.returncode}).\nLOG:\n{log_tail}"
                 )
             try:
                 status, body = http_get(f"{base_url}/api/health", timeout=1.0)

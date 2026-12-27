@@ -322,7 +322,20 @@ def run_tray_loop(
         user32.DispatchMessageW(ctypes.byref(msg))
 
 
+def ensure_stdio_streams() -> None:
+    """Under pythonw.exe (windowless GUI subsystem), sys.stdout/sys.stderr are None.
+
+    Redirect missing streams to UTF-8 devnull so uvicorn, yt-dlp, tqdm, and other
+    third-party libraries never crash calling .isatty() or .write().
+    """
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
+
+
 def main() -> int:
+    ensure_stdio_streams()
     parser = argparse.ArgumentParser(description="Slushay Windows Desktop Launcher")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--no-browser", action="store_true")
@@ -379,6 +392,7 @@ def main() -> int:
             host="127.0.0.1",
             port=port,
             log_level="info",
+            log_config=None,
             access_log=False,
         )
         server = uvicorn.Server(config)
