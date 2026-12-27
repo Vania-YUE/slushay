@@ -329,3 +329,42 @@ def test_bilibili_wbi_signing_and_caption_error_distinction(monkeypatch):
     with pytest.raises(BilibiliLoginRequiredError) as exc_login:
         provider.fetch_captions(ref, "ru")
     assert classify_caption_error(exc_login.value)[0] == "LOGIN_REQUIRED"
+
+
+@pytest.mark.parametrize(
+    "caption_exc,expected_fallback_prefix",
+    [
+        (requests.exceptions.SSLError("certificate verify failed"), "TLS_ERROR (SSLError)"),
+        ("blocked", "REQUEST_BLOCKED"),
+    ],
+)
+def test_media_import_ssl_or_blocked_fallback_and_audio_unavailable_error(
+    caption_exc, expected_fallback_prefix, monkeypatch
+):
+    from app.services.media_sources.bilibili_provider import BilibiliRequestBlockedError
+    from app.services.media_sources.generic_provider import _Downloader
+
+    err = (
+        BilibiliRequestBlockedError("B 站接口触发风控拦截（HTTP 412）")
+        if caption_exc == "blocked"
+        else caption_exc
+    )
+    provider = BilibiliProvider()
+    monkeypatch.setattr(provider, "fetch_captions", Mock(side_effect=err))
+    # Force GenericProvider._extract -> download_audio failure via yt_dlp error
+    monkeypatch.setattr(_Downloader, "extract_info", Mock(side_effect=RuntimeError("yt-dlp boom")))
+    monkeypatch.setattr(registry, "get_provider", lambda platform: provider)
+
+    with TestClient(app) as client:
+        created = client.post("/api/videos", json={"url": "BV1xx411c7mD", "language_code": "ru"})
+        assert created.status_code == 200
+        vid = created.json()["id"]
+        detail = client.get(f"/api/videos/{vid}").json()
+        video = detail["video"]
+        assert video["caption_state"] == "failed"
+        assert video["caption_error_code"] == "AUDIO_UNAVAILABLE"
+        assert "无法读取媒体" in video["caption_message"]
+        status = client.get(f"/api/videos/{vid}/captions/status").json()
+        assert status["error_code"] == "AUDIO_UNAVAILABLE"
+        diag = status.get("diagnostics") or {}
+        assert diag.get("fallback_reason", "").startswith(expected_fallback_prefix), diag

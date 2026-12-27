@@ -372,3 +372,57 @@ def test_russian_yo_stress_and_homograph_fallback_without_offline_lexicon(tmp_pa
     r_bare = analyze_word("плачу", "", resolver=no_dict_resolver)
     assert r_bare["primary"]["lemma"] in {"платить", "плакать"}
     assert r_bare["is_ambiguous"] is True
+
+
+def test_stress_cache_rules_version_bypasses_stale_unknown_row(temp_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import json
+    from app.db import get_conn, utc_now
+    from app.services import russian_stress
+    from app.services.russian_stress import RussianStressResolver, digest
+
+    missing_lexicon = tmp_path / "nonexistent_stress.db"
+    surface = "живёт"
+    sentence = "В Москве живёт много людей."
+    ctx = digest(sentence)
+    stale_payload = json.dumps(
+        {
+            "surface": surface,
+            "lemma": "",
+            "stressedForm": "",
+            "stressPositions": [],
+            "source": "",
+            "sourceReference": "",
+            "confidence": "UNKNOWN",
+            "ambiguous": False,
+            "alternatives": [],
+            "conflict": None,
+            "yoRestored": False,
+        },
+        ensure_ascii=False,
+    )
+    # Legacy cache key before RULES_VERSION existed, plus an older rules version key
+    legacy_key = digest(json.dumps([surface, "", ctx, "", 1]))
+    old_ver_key = digest(json.dumps([surface, "", ctx, "", "legacy-v0", 1]))
+    with get_conn(temp_db) as conn:
+        for k in (legacy_key, old_ver_key):
+            conn.execute(
+                "INSERT OR REPLACE INTO main.stress_cache (cache_key,surface,lemma,context_hash,lexicon_version,result_json,created_at) VALUES(?,?,?,?,?,?,?)",
+                (k, surface, "", ctx, "", stale_payload, utc_now()),
+            )
+        resolver = RussianStressResolver(conn, lexicon_path=missing_lexicon)
+        res = analyze_word(surface, sentence, resolver=resolver)
+        assert res["stressed_form"] == "живёт"
+        assert res["stress_confidence"] == "high"
+        assert res["stress_detail"]["sourceReference"] == "rule:yo"
+
+        # Simulate a future rule bump bypassing the currently cached RULES_VERSION row
+        cur_key = digest(json.dumps([surface, "", ctx, "", russian_stress.RULES_VERSION, 1]))
+        conn.execute(
+            "UPDATE main.stress_cache SET result_json=? WHERE cache_key=?",
+            (stale_payload, cur_key),
+        )
+        monkeypatch.setattr(russian_stress, "RULES_VERSION", "yo-v2")
+        res_upgraded = analyze_word(surface, sentence, resolver=RussianStressResolver(conn, lexicon_path=missing_lexicon))
+        assert res_upgraded["stressed_form"] == "живёт"
+        assert res_upgraded["stress_confidence"] == "high"
+        assert res_upgraded["stress_detail"]["sourceReference"] == "rule:yo"

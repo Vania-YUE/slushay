@@ -5,7 +5,7 @@ from yt_dlp.networking._requests import RequestsRH
 
 from app.services.captions import parse_vtt_with_words
 from app.tenancy import local_mode
-from .base import MediaMetadata, PublicAdapter, media_session, output_stem, validate_public_url
+from .base import MediaMetadata, MediaUnavailableError, PublicAdapter, media_session, output_stem, validate_public_url
 
 
 class _MediaRH(RequestsRH):
@@ -63,8 +63,12 @@ class GenericProvider:
                 if not path.is_file() or path.resolve().parent != stem.parent.resolve():
                     raise ValueError
                 return path, _metadata(info)
-        except Exception:
-            raise ValueError("无法读取媒体，请确认链接可公开播放") from None
+        except MediaUnavailableError:
+            raise
+        except Exception as exc:
+            if "多用户模式" in str(exc):
+                raise MediaUnavailableError(str(exc)) from None
+            raise MediaUnavailableError("无法读取媒体，请确认链接可公开播放") from None
 
     def fetch_metadata(self, ref, *, proxy=""):
         return _metadata(self._extract(ref, proxy))

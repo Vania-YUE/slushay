@@ -208,7 +208,7 @@ def classify_caption_error(exc: Exception) -> tuple[str, str]:
         return "DNS_ERROR", "域名解析失败，请检查网络连接或代理 DNS 设置。"
     if "ssl" in low or "certificate" in low or "tls" in low:
         return "TLS_ERROR", "安全连接（TLS）校验失败，请检查系统时间或网络环境。"
-    if getattr(exc, "error_code", None) in {"REQUEST_BLOCKED", "LOGIN_REQUIRED"}:
+    if getattr(exc, "error_code", None) in {"REQUEST_BLOCKED", "LOGIN_REQUIRED", "AUDIO_UNAVAILABLE"}:
         return str(exc.error_code), raw[:180] or "平台请求受限，请稍后重试或检查登录配置。"
     if isinstance(exc, PoTokenRequired) or "po token" in low or "exp=xpe" in low:
         return "REQUEST_BLOCKED", "YouTube 对该视频的字幕正文启用了额外的浏览器验证令牌限制（本工具不绕过验证）。可直接点击「粘贴 YouTube 文字记录」或「导入字幕」。"
@@ -239,7 +239,9 @@ def classify_caption_error(exc: Exception) -> tuple[str, str]:
         return "VALIDATION_FAILED", f"字幕复验失败 · {raw[:100]}"
     if isinstance(exc, asr.TranscriptionUnavailableError):
         return "TRANSCRIPTION_UNAVAILABLE", raw[:140] or "本地语音转写模块或模型暂不可用。"
-    if isinstance(exc, asr.AudioDownloadError):
+    from app.services.media_sources.base import MediaUnavailableError
+
+    if isinstance(exc, (asr.AudioDownloadError, MediaUnavailableError)):
         return "AUDIO_UNAVAILABLE", raw[:140] or "无法获取该视频的音频流，无法执行本地转写。"
     if isinstance(exc, NoSource):
         return "LANGUAGE_NOT_FOUND", raw[:140] or "未能获取到可用原语言字幕。"
@@ -2956,6 +2958,7 @@ def _retrieve_media(video, lang, job, tracer, progress):
     from pathlib import Path
     from requests import RequestException
 
+    from app.services.media_sources.base import MediaUnavailableError
     from app.services.media_sources.bilibili_provider import (
         BilibiliLoginRequiredError,
         BilibiliRequestBlockedError,
@@ -2968,8 +2971,14 @@ def _retrieve_media(video, lang, job, tracer, progress):
     except (BilibiliRequestBlockedError, BilibiliLoginRequiredError) as exc:
         tracer.fallback_reason = f"{exc.error_code}: {_sanitize_text(str(exc), 120)}"
         native = None
-    except (RequestException, ValueError, OSError):
+    except (RequestException, MediaUnavailableError, ValueError, OSError) as exc:
+        err_code, _ = classify_caption_error(exc)
+        detail = _sanitize_text(str(exc), 120) or type(exc).__name__
+        tracer.fallback_reason = f"{err_code} ({type(exc).__name__}): {detail}"
         native = None
+    else:
+        if not native or not native[0]:
+            tracer.fallback_reason = "NO_CC_CAPTIONS: 平台未提供匹配语言的原生 CC 字幕"
     duration = video.get("duration_ms") or 0
     title, channel = "", ""
     if native and native[0]:

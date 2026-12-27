@@ -1,7 +1,9 @@
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from .base import MediaMetadata, media_session, output_stem, validate_public_url
+import requests
+
+from .base import MediaMetadata, MediaUnavailableError, media_session, output_stem, validate_public_url
 
 EXTENSIONS = {".mp3", ".m4a", ".mp4", ".webm", ".ogg", ".wav"}
 
@@ -19,7 +21,7 @@ class DirectProvider:
         meta = self.fetch_metadata(ref)
         ext = Path(urlsplit(ref.canonical_url).path).suffix.lower()
         if ext not in EXTENSIONS:
-            raise ValueError("不支持的媒体格式")
+            raise MediaUnavailableError("不支持的媒体格式")
         path = output_stem(dest_dir, job_id).with_suffix(ext)
         temp = path.with_suffix(".part")
         try:
@@ -29,6 +31,8 @@ class DirectProvider:
                     for chunk in response.iter_content(128 * 1024):
                         output.write(chunk)
             temp.replace(path)
+        except requests.RequestException as exc:
+            raise MediaUnavailableError("无法读取媒体，请确认链接可公开播放") from exc
         finally:
             temp.unlink(missing_ok=True)
         return path, meta

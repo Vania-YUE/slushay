@@ -12,6 +12,12 @@ from app.services.captions import ParsedCue, TimedWord
 from app.tenancy import local_mode
 
 
+class MediaUnavailableError(RuntimeError):
+    """Raised when remote media cannot be extracted or downloaded."""
+
+    error_code = "AUDIO_UNAVAILABLE"
+
+
 @dataclass
 class MediaSourceRef:
     platform: str

@@ -19,6 +19,9 @@ def get_stress_lexicon_path() -> Path:
         return candidate
     return LEXICON
 SOURCE = "OpenRussian (CC BY-SA 4.0)"
+# Bump RULES_VERSION whenever orthography, homograph, or stress-resolution rules change
+# so upgraded users automatically bypass stale rows in stress_cache.
+RULES_VERSION = "yo-v1"
 ACUTE = "\u0301"
 VOWELS = "аеёиоуыэюя"
 
@@ -260,7 +263,8 @@ class RussianStressResolver:
         word = plain(surface)
         lemma = plain(lemma)
         ctx = digest(sentence)
-        key = digest(json.dumps([surface, lemma, ctx, self.version, 1]))
+        # Include RULES_VERSION so rule upgrades invalidate previously cached UNKNOWN rows.
+        key = digest(json.dumps([surface, lemma, ctx, self.version, RULES_VERSION, 1]))
         if (
             not lemma
             and self.conn is not None
