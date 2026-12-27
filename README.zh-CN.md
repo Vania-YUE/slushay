@@ -33,13 +33,13 @@
 
 <div align="center">
 
-<a href="https://github.com/Vania-YUE/slushay/releases/download/media-v1/slushay-promo-v4-master.mp4">
+<a href="https://github.com/Vania-YUE/slushay/releases/download/media-v1/slushay-promo-v4-tchaikovsky-full.mp4">
   <img src="https://github.com/Vania-YUE/slushay/releases/download/media-v1/01-hero-overview.gif" alt="Слушай 全景演示" width="880" />
 </a>
 
 <br />
 
-**▶️ [点击观看 / 下载完整 72 秒 1080p 原声演示视频（MP4, 24 MB）](https://github.com/Vania-YUE/slushay/releases/download/media-v1/slushay-promo-v4-master.mp4)**
+**▶️ [点击观看 / 下载完整 72 秒 1080p 原声演示视频（柴可夫斯基配乐版 · MP4, 21 MB）](https://github.com/Vania-YUE/slushay/releases/download/media-v1/slushay-promo-v4-tchaikovsky-full.mp4)**
 
 </div>
 

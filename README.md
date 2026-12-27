@@ -42,13 +42,13 @@
 
 <div align="center">
 
-<a href="https://github.com/Vania-YUE/slushay/releases/download/media-v1/slushay-promo-v4-master.mp4">
+<a href="https://github.com/Vania-YUE/slushay/releases/download/media-v1/slushay-promo-v4-tchaikovsky-full.mp4">
   <img src="https://github.com/Vania-YUE/slushay/releases/download/media-v1/01-hero-overview.gif" alt="Слушай (Slushay) Overview Demo" width="880" />
 </a>
 
 <br />
 
-**▶️ [点击观看 / 下载完整 72 秒 1080p 原声演示视频 · Watch Full 72s 1080p HD Promo Video (MP4, 24 MB)](https://github.com/Vania-YUE/slushay/releases/download/media-v1/slushay-promo-v4-master.mp4)**
+**▶️ [点击观看 / 下载完整 72 秒 1080p 原声演示视频（柴可夫斯基配乐版） · Watch Full 72s 1080p HD Promo Video (MP4, 21 MB)](https://github.com/Vania-YUE/slushay/releases/download/media-v1/slushay-promo-v4-tchaikovsky-full.mp4)**
 
 <sub>含真实俄语 0.75x 变调保真慢速精听、英语/西语实机演示、权威重音悬停与 16-bit 文学像素开屏彩蛋 · Real RU/EN/ES playback with pitch-preserved 0.75x loop, verified Russian stress, and literary pixel splash.</sub>
 
