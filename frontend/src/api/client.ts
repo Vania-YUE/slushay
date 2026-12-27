@@ -1,5 +1,6 @@
 import type {
   AIProviderItem,
+  AppUpdateStatus,
   AsrCapabilitiesResponse,
   CaptionDiagnostics,
   CaptionPreviewResponse,
@@ -222,6 +223,17 @@ export const api = {
     request<YouTubeProxyTestResponse>('/api/system/youtube-proxy/test', {
       method: 'POST',
       body: JSON.stringify(payload || {}),
+    }),
+  getAppUpdate: (force = false) =>
+    request<AppUpdateStatus>(`/api/system/update${force ? '?force=1' : ''}`, { cache: 'no-store' }),
+  ignoreAppUpdate: (version: string) =>
+    request<AppUpdateStatus>('/api/system/update/ignore', {
+      method: 'POST',
+      body: JSON.stringify({ version }),
+    }),
+  applyAppUpdate: () =>
+    request<AppUpdateStatus>('/api/system/update/apply', {
+      method: 'POST',
     }),
   batchAlignWords: (videoIds?: number[]) =>
     request<{ queued: number; video_ids: number[]; healer: WordTimingHealerStatus }>('/api/videos/align-words/batch', {

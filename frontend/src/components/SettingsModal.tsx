@@ -6,6 +6,7 @@ import { CheckCircle2, Download, HardDrive, Plus, RefreshCw, Trash2, X } from 'l
 import { api } from '../api/client';
 import type {
   AIProviderItem,
+  AppUpdateStatus,
   DictionarySourceItem,
   LearningLanguage,
   LocalDictPackItem,
@@ -25,6 +26,8 @@ interface SettingsModalProps {
   onChangeSplashEnabled: (v: boolean) => void;
   splashSound: boolean;
   onChangeSplashSound: (v: boolean) => void;
+  updateStatus?: AppUpdateStatus | null;
+  onUpdateStatusChange?: (next: AppUpdateStatus) => void;
   onClose: () => void;
 }
 
@@ -40,6 +43,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeSplashEnabled,
   splashSound,
   onChangeSplashSound,
+  updateStatus,
+  onUpdateStatusChange,
   onClose,
 }) => {
   const admin = user.role === 'admin';
@@ -65,6 +70,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [ytTesting, setYtTesting] = useState(false);
   const [ytTestResult, setYtTestResult] = useState<YouTubeProxyTestResponse | null>(null);
   const [ytNotice, setYtNotice] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateHint, setUpdateHint] = useState('');
 
   // New provider form
   const [name, setName] = useState('OpenAI Compatible');
@@ -93,6 +100,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setYtSettings(yt);
       setYtProxyInput(yt.youtube_proxy || '');
       setAutoHealEnabled(yt.auto_heal_enabled);
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    setError('');
+    setUpdateHint('');
+    setCheckingUpdate(true);
+    try {
+      const next = await api.getAppUpdate(true);
+      onUpdateStatusChange?.(next);
+      if (!next.checked) {
+        setUpdateHint('暂时无法连接 GitHub 检查更新，请稍后重试');
+      } else if (next.update_available) {
+        if (next.ignored) {
+          setUpdateHint(`发现新版本 v${next.latest_version}（当前已忽略）`);
+        } else {
+          setUpdateHint(`发现新版本 v${next.latest_version}，可直接在右下角点击「现在更新」`);
+        }
+      } else {
+        setUpdateHint(`已是最新版本 v${next.current_version}`);
+      }
+    } catch (err) {
+      report(err);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleUnignoreAndNotify = async () => {
+    setError('');
+    setCheckingUpdate(true);
+    try {
+      const next = await api.ignoreAppUpdate('');
+      onUpdateStatusChange?.(next);
+      setUpdateHint(`已恢复 v${next.latest_version} 更新提醒`);
+    } catch (err) {
+      report(err);
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -719,6 +765,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-4 h-4 accent-[var(--accent)]"
                 />
               </label>
+              {admin && (
+                <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <div className="font-medium">应用版本与更新</div>
+                      <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        当前 v{updateStatus?.current_version || '1.0.2'}
+                        {updateStatus?.ignored && updateStatus.update_available
+                          ? ` · 已忽略 v${updateStatus.latest_version}`
+                          : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {updateStatus?.ignored && updateStatus.update_available && (
+                        <button
+                          type="button"
+                          disabled={checkingUpdate}
+                          onClick={() => void handleUnignoreAndNotify()}
+                          className="px-3 py-1.5 rounded border text-xs cursor-pointer disabled:opacity-50"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          恢复提醒
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={checkingUpdate}
+                        onClick={() => void handleCheckUpdate()}
+                        className="px-3 py-1.5 rounded border text-xs cursor-pointer disabled:opacity-50"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        {checkingUpdate ? '检查中…' : '检查更新'}
+                      </button>
+                    </div>
+                  </div>
+                  {updateHint && (
+                    <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                      {updateHint}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

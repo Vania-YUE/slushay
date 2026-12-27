@@ -67,6 +67,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Paramete
 
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"""; WorkingDir: "{app}"; Description: "Launch {#AppName} now / 立即启动 {#AppName}"; Flags: nowait postinstall skipifsilent
+; Auto-relaunch silently when triggered by in-app one-click update (/SILENT) so the open browser tab reloads seamlessly
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"" --no-browser"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent
 
 [UninstallRun]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"" --stop"; WorkingDir: "{app}"; Flags: runhidden; RunOnceId: "StopSlushayBeforeUninstall"

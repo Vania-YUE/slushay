@@ -259,3 +259,7 @@ class CatalogUnpublishRequest(BaseModel):
 
 class CatalogShelfToggleRequest(BaseModel):
     in_shelf: bool = True
+
+
+class UpdateIgnoreRequest(BaseModel):
+    version: str = Field(default="", max_length=40)

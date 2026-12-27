@@ -5,6 +5,7 @@ import { api } from './api/client';
 import { CorpusDrawer } from './components/CorpusDrawer';
 import { LibraryView } from './components/LibraryView';
 import { SettingsModal } from './components/SettingsModal';
+import { UpdateBanner } from './components/UpdateBanner';
 import { WorkbenchView } from './components/WorkbenchView';
 import { LiterarySplashOverlay } from './splash/LiterarySplashOverlay';
 import type { LiteraryTheme } from './splash/literaryThemes';
@@ -17,7 +18,7 @@ import {
   SPLASH_ENABLED_KEY,
   SPLASH_SOUND_KEY,
 } from './splash/themeSelector';
-import type { CatalogLesson, CatalogTopic, LanguageConfig, LearningLanguage, VideoItem } from './types';
+import type { AppUpdateStatus, CatalogLesson, CatalogTopic, LanguageConfig, LearningLanguage, VideoItem } from './types';
 import { offlineCache } from './offline/offlineCache';
 import { subscribeIncomingShares } from './native/androidBridge';
 import { applyTheme, readInitialDark, toggleThemeWithReveal } from './theme/toggleTheme';
@@ -57,6 +58,8 @@ export function App({ user }: { user: Account }) {
   const [settingsTab, setSettingsTab] = useState<'account' | 'sync' | null>(null);
   const [showCorpus, setShowCorpus] = useState(false);
   const [incomingShare, setIncomingShare] = useState<{ id: number; text: string } | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const [dark, setDark] = useState<boolean>(readInitialDark);
   const darkRef = React.useRef(dark);
@@ -171,6 +174,23 @@ export function App({ user }: { user: Account }) {
   useEffect(() => {
     refreshVideos();
   }, [refreshVideos]);
+
+  useEffect(() => {
+    if (user.role !== 'admin') return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      api
+        .getAppUpdate(false)
+        .then((res) => {
+          if (active) setUpdateStatus(res);
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [user.role]);
 
   const handleSelectLanguage = (lang: LearningLanguage) => {
     setActiveLanguage(lang);
@@ -309,7 +329,20 @@ export function App({ user }: { user: Account }) {
           onChangeSplashEnabled={setSplashEnabled}
           splashSound={splashSound}
           onChangeSplashSound={setSplashSound}
+          updateStatus={updateStatus}
+          onUpdateStatusChange={(next) => {
+            setUpdateStatus(next);
+            setUpdateBannerDismissed(false);
+          }}
           onClose={() => setSettingsTab(null)}
+        />
+      )}
+
+      {user.role === 'admin' && !updateBannerDismissed && (
+        <UpdateBanner
+          status={updateStatus}
+          onStatusChange={setUpdateStatus}
+          onDismissSession={() => setUpdateBannerDismissed(true)}
         />
       )}
 

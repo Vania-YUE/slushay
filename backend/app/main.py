@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.db import ROOT_DIR, init_db
 from app.routers import auth, backup, captions, catalog, corpus, nlp, translate, videos
-from app.schemas import YouTubeProxyTestRequest, YouTubeSettingsUpdate
+from app.schemas import UpdateIgnoreRequest, YouTubeProxyTestRequest, YouTubeSettingsUpdate
 
 
 def build_allowed_origins() -> list[str]:
@@ -117,7 +117,37 @@ app.include_router(catalog.router, dependencies=protected)
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "service": "slushay"}
+    from app.services.updater import get_current_version
+
+    return {"status": "ok", "service": "slushay", "version": get_current_version()}
+
+
+@app.get("/api/system/update", dependencies=[Depends(auth.admin)])
+def check_app_update(force: bool = False):
+    from app.services.updater import public_update_status
+
+    return public_update_status(force=force)
+
+
+@app.post("/api/system/update/ignore", dependencies=[Depends(auth.admin)])
+def ignore_app_update(payload: UpdateIgnoreRequest):
+    from app.services.updater import public_update_status, set_ignored_version
+
+    try:
+        set_ignored_version(payload.version)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return public_update_status(force=False)
+
+
+@app.post("/api/system/update/apply", dependencies=[Depends(auth.admin)])
+def apply_app_update():
+    from app.services.updater import start_update
+
+    try:
+        return start_update(force_refresh=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/system/asr-status", dependencies=protected)

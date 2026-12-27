@@ -175,7 +175,13 @@ function Build-Variant([string]$TargetVariant, [string]$UvExe, [string]$Standalo
         (Join-Path $RepoRoot "frontend\public\slushay-512.png")
     if ($LASTEXITCODE -ne 0) { throw "Failed to generate slushay.ico" }
 
-    # 5. Variant-specific payload
+    # 5. Variant-specific payload & build metadata (used by built-in auto-updater)
+    $buildMeta = @{
+        version = $Version
+        variant = $TargetVariant
+        install_mode = "windows_installer"
+    } | ConvertTo-Json -Depth 3
+    Set-Content -Path (Join-Path $stageDir "build_meta.json") -Value $buildMeta -Encoding UTF8
     if ($TargetVariant -eq "Full") {
         Ensure-Lexicons $UvExe
         Copy-Item -Path (Join-Path $RepoRoot "data\ru_stress_lexicon.db") -Destination (Join-Path $stageDir "data\ru_stress_lexicon.db") -Force

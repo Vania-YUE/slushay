@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.db import init_db
+from app.main import app
+from app.services import updater
+
+
+@pytest.fixture()
+def isolated_update_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_file = tmp_path / "data" / "slushay.db"
+    monkeypatch.setenv("SLUSHAY_DB_PATH", str(db_file))
+    monkeypatch.setenv("SLUSHAY_APP_VERSION", "1.0.2")
+    monkeypatch.setenv("SLUSHAY_INSTALL_MODE", "windows_installer")
+    init_db(db_file)
+    updater._CACHE["release"] = None
+    updater._CACHE["fetched_at"] = 0.0
+    updater._set_job_state("idle", 0, target_version="", message="", error="")
+    yield db_file
+    updater._set_job_state("idle", 0, target_version="", message="", error="")
+
+
+def test_semver_comparison_and_url_allowlist():
+    assert updater.is_newer_version("v1.0.3", "1.0.2") is True
+    assert updater.is_newer_version("1.1.0", "1.0.9") is True
+    assert updater.is_newer_version("1.0.2", "1.0.2") is False
+    assert updater.is_newer_version("1.0.1", "1.0.2") is False
+    assert updater.is_newer_version("media-v1", "1.0.2") is False
+
+    updater._validate_download_url(
+        "https://github.com/Vania-YUE/slushay/releases/download/v1.0.3/Slushay-Setup-1.0.3-Full.exe"
+    )
+    for bad in (
+        "http://github.com/Vania-YUE/slushay/releases/download/v1.0.3/a.exe",
+        "https://evil.example.com/Slushay-Setup-1.0.3-Full.exe",
+        "https://github.com/other/repo/releases/download/v1.0.3/a.exe",
+    ):
+        with pytest.raises(ValueError):
+            updater._validate_download_url(bad)
+
+
+def test_update_check_and_ignore_persists_until_newer_release(isolated_update_env, monkeypatch):
+    release_state = {
+        "tag_name": "v1.0.3",
+        "version": "1.0.3",
+        "name": "Слушай v1.0.3",
+        "body": "## 修复\n- 零依赖 CDP 公开字幕抓取",
+        "notes_summary": "- 零依赖 CDP 公开字幕抓取",
+        "html_url": "https://github.com/Vania-YUE/slushay/releases/tag/v1.0.3",
+        "published_at": "2026-12-28T05:00:00Z",
+        "assets": [
+            {
+                "name": "Slushay-Setup-1.0.3-Full.exe",
+                "browser_download_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.3/Slushay-Setup-1.0.3-Full.exe",
+                "size": 120_000_000,
+            },
+            {
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.3/SHA256SUMS.txt",
+                "size": 256,
+            },
+        ],
+    }
+    monkeypatch.setattr(updater, "fetch_latest_release", lambda force=False: dict(release_state))
+
+    client = TestClient(app)
+    health = client.get("/api/health").json()
+    assert health["status"] == "ok" and health["version"] == "1.0.2"
+
+    st = client.get("/api/system/update").json()
+    assert st["update_available"] is True
+    assert st["ignored"] is False
+    assert st["latest_version"] == "1.0.3"
+    assert st["can_auto_update"] is True
+    assert st["asset_name"] == "Slushay-Setup-1.0.3-Full.exe"
+
+    # Reject invalid version format
+    bad = client.post("/api/system/update/ignore", json={"version": "not-a-ver"})
+    assert bad.status_code == 400
+
+    # Ignore v1.0.3 -> persists and suppresses notification
+    ignored = client.post("/api/system/update/ignore", json={"version": "v1.0.3"}).json()
+    assert ignored["ignored"] is True
+    assert ignored["ignored_version"] == "1.0.3"
+
+    # Newer release v1.0.4 automatically re-notifies
+    release_state["tag_name"] = "v1.0.4"
+    release_state["version"] = "1.0.4"
+    next_st = client.get("/api/system/update").json()
+    assert next_st["update_available"] is True
+    assert next_st["ignored"] is False
+    assert next_st["latest_version"] == "1.0.4"
+
+
+def test_windows_update_verifies_sha256_backs_up_db_and_launches_silent(isolated_update_env: Path, monkeypatch):
+    payload_bytes = b"MZ-fake-slushay-installer-payload-v1.0.3"
+    good_sha = hashlib.sha256(payload_bytes).hexdigest()
+    sums_text = f"{good_sha}  Slushay-Setup-1.0.3-Full.exe\n"
+
+    class _FakeStream:
+        def __init__(self, data: bytes):
+            self.status_code = 200
+            self.headers = {"content-length": str(len(data))}
+            self._data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_bytes(self, chunk_size: int = 131072):
+            yield self._data
+
+    class _FakeClient:
+        def __init__(self, sums_body: str):
+            self._sums = sums_body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def stream(self, method: str, url: str, headers=None):
+            return _FakeStream(payload_bytes)
+
+        def get(self, url: str, headers=None):
+            return SimpleNamespace(status_code=200, text=self._sums)
+
+    launched: list[Path] = []
+    monkeypatch.setattr(updater, "_launch_windows_installer", lambda p: launched.append(p))
+
+    status_payload = {
+        "current_version": "1.0.2",
+        "latest_version": "1.0.3",
+        "asset_name": "Slushay-Setup-1.0.3-Full.exe",
+        "asset_size": len(payload_bytes),
+        "_asset_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.3/Slushay-Setup-1.0.3-Full.exe",
+        "_sums_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.3/SHA256SUMS.txt",
+    }
+
+    # 1. Tampered SHA-256 MUST abort and NEVER launch installer
+    bad_sums = ("0" * 64) + "  Slushay-Setup-1.0.3-Full.exe\n"
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _FakeClient(bad_sums))
+    updater._run_windows_installer_update(status_payload)
+    snap_bad = updater._get_job_snapshot()
+    assert snap_bad["state"] == "error"
+    assert "SHA-256" in snap_bad["error"]
+    assert launched == []
+
+    # 2. Valid SHA-256 creates DB backup and launches verified installer
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _FakeClient(sums_text))
+    updater._run_windows_installer_update(status_payload)
+    snap_ok = updater._get_job_snapshot()
+    assert snap_ok["state"] == "restarting"
+    assert len(launched) == 1 and launched[0].exists()
+    assert (isolated_update_env.parent / "backups" / "pre-update-v1.0.3.db").is_file()

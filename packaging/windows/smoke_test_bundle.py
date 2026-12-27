@@ -178,16 +178,19 @@ def main() -> int:
         )
         assert status == 200, f"ES analyze failed with status {status}"
 
-        # 4b. Verify built-in zero-dependency CDP transcript panel module is ready
+        # 4b. Verify built-in zero-dependency CDP transcript panel & updater metadata
+        assert (stage / "build_meta.json").is_file(), "Missing build_meta.json in staged bundle"
         panel_check = subprocess.run(
             [
                 str(python_exe),
                 "-c",
                 "import sys; sys.path.insert(0, r'" + str(stage / "backend") + "'); "
                 "from websockets.sync.client import connect; "
-                "from app.services import youtube_panel as yp; "
+                "from app.services import youtube_panel as yp, updater; "
                 "assert callable(yp.find_browser_executable); "
-                "print('panel_browser=', yp.find_browser_executable())",
+                "info = updater.get_runtime_install_info(); "
+                "assert info['install_mode'] == 'windows_installer' and info['can_auto_update'] is True, info; "
+                "print('panel_browser=', yp.find_browser_executable(), 'ver=', info['current_version'], info['variant'])",
             ],
             cwd=str(stage),
             env=env,
@@ -196,7 +199,7 @@ def main() -> int:
             timeout=15,
             check=False,
         )
-        assert panel_check.returncode == 0, f"CDP panel module check failed: {panel_check.stderr}"
+        assert panel_check.returncode == 0, f"CDP panel / updater check failed: {panel_check.stderr}"
 
         # 5. Verify second launch detects already-running instance and exits 0 cleanly
         second = subprocess.run(

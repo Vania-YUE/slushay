@@ -609,3 +609,35 @@ export interface CompareTranslationItem extends TranslationResponse {
   label: string;
   mode: string;
 }
+
+export type AppUpdateJobState =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restarting'
+  | 'done'
+  | 'error';
+
+export interface AppUpdateStatus {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  ignored: boolean;
+  ignored_version: string;
+  install_mode: 'windows_installer' | 'git_source' | 'docker' | 'other';
+  variant: string;
+  can_auto_update: boolean;
+  release_name: string;
+  release_notes: string;
+  release_url: string;
+  published_at: string;
+  asset_name: string;
+  asset_size: number;
+  checked: boolean;
+  state: AppUpdateJobState;
+  progress: number;
+  target_version: string;
+  message: string;
+  error: string;
+}

@@ -1,0 +1,220 @@
+.update-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 60;
+  width: min(368px, calc(100vw - 24px));
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow), var(--surface-sheen);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: update-toast-in var(--motion) var(--ease);
+}
+
+@keyframes update-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.update-toast-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.update-toast-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.update-toast-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--pill);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.update-toast-title {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.update-toast-current {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-toast-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px;
+  margin: -4px -4px 0 0;
+  border-radius: var(--pill);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color var(--quick) var(--ease), background var(--quick) var(--ease);
+}
+
+.update-toast-close:hover {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+}
+
+.update-toast-notes {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.update-toast-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-toast-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: var(--pill);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.update-toast-bar-fill {
+  height: 100%;
+  border-radius: var(--pill);
+  background: var(--accent);
+  transition: width 260ms var(--ease);
+}
+
+.update-toast-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-toast-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--danger);
+}
+
+.update-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.update-toast-primary {
+  appearance: none;
+  border: none;
+  border-radius: var(--pill);
+  padding: 7px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--accent);
+  color: var(--on-accent);
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: opacity var(--quick) var(--ease), transform var(--quick) var(--ease);
+}
+
+.update-toast-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.update-toast-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.update-toast-secondary {
+  appearance: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--pill);
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: color var(--quick) var(--ease), background var(--quick) var(--ease), border-color var(--quick) var(--ease);
+}
+
+.update-toast-secondary:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+}
+
+.update-toast-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.update-toast-link {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.update-toast-link:hover {
+  color: var(--text-primary);
+}
+
+@media (max-width: 640px) {
+  .update-toast {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: auto;
+  }
+}
