@@ -64,10 +64,10 @@
 
 | 版本 | 体积 | 说明 | 直接下载 |
 | :--- | :---: | :--- | :---: |
-| **`Full` 完整版** *(俄语首选)* | **118.2 MB** | 内置独立 Python 3.12 + 82 万离线俄语重音/释义库 + 本地 Whisper 依赖，装完即用 | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.2/Slushay-Setup-1.0.2-Full.exe) |
-| **`Lite` 轻量版** | **63.6 MB** | 体积更小，不含离线俄语重音库与本地 Whisper | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.2/Slushay-Setup-1.0.2-Lite.exe) |
+| **`Full` 完整版** *(俄语首选)* | **118.2 MB** | 内置独立 Python 3.12 + 82 万离线俄语重音/释义库 + 本地 Whisper 依赖，装完即用 | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.3/Slushay-Setup-1.0.3-Full.exe) |
+| **`Lite` 轻量版** | **63.6 MB** | 体积更小，不含离线俄语重音库与本地 Whisper | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.3/Slushay-Setup-1.0.3-Lite.exe) |
 
-> **Windows SmartScreen 提示**：首次运行未签名 `.exe` 如弹出「Windows 已保护你的电脑」，点 **「更多信息」→「仍要运行」** 即可（可对照 [SHA256SUMS.txt](https://github.com/Vania-YUE/slushay/releases/download/v1.0.2/SHA256SUMS.txt) 校验完整性）。
+> **Windows SmartScreen 提示**：首次运行未签名 `.exe` 如弹出「Windows 已保护你的电脑」，点 **「更多信息」→「仍要运行」** 即可（可对照 [SHA256SUMS.txt](https://github.com/Vania-YUE/slushay/releases/download/v1.0.3/SHA256SUMS.txt) 校验完整性）。
 
 ### 方式二：Docker 一键运行（macOS / Linux / Windows / NAS）
 
