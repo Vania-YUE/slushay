@@ -1,37 +1,148 @@
-# Слушай · 俄语与西班牙语精听工作台
+<div align="center">
 
-## Windows 使用
+# Слушай (Slushay)
 
-1. 将完整目录解压到长期保存的位置。请保留原项目作为备份。发行包已包含前端构建文件，无需安装 Node 即可预览。
-2. 双击 Start-Slushay.cmd。首次在新目录运行需要 uv 安装锁定的 Python 依赖，建议 Python 3.12。服务只监听本机 http://127.0.0.1:8765 。如果端口已被占用，可在 PowerShell 中运行 `./start.ps1 -Port 8766 -Open`。
-3. 需要迁移旧学习记录时，先在旧版导出 JSON，在新版右上角「…」中恢复。恢复会替换当前学习数据，请先做备份。数据库为 data/slushay.db。压缩包不含个人记录、AI 密钥或虚拟环境。AI 接口和密钥需单独配置。
-4. 本机预览副本已经复制接管时的原数据库。想保留预览期间的新增记录，请在预览页面导出 JSON 并在长期目录的新版中恢复。不要覆盖原始数据目录。关闭运行服务的终端或按 Ctrl+C 停止服务。
+**Local-first, word-level intensive listening workbench for Russian & Spanish learners**
 
-## 开始精听
+**English** | **[简体中文](./README.zh-CN.md)**
 
-- 选择 Русский 或 Español，粘贴任意常见 YouTube 视频链接（支持 `watch?v=`、`youtu.be/`、`shorts/`、`live/`、`embed/` 与分享参数）即可自动完成标题/频道解析、四级字幕获取（人工原轨优先 → 自动原轨 JSON3 词轴 → `yt-dlp` 备用提取 → 无字幕时本地 `faster-whisper` CPU INT8 语音识别）、三级质量复验、词级时间戳对齐与中英文三语翻译缓存。也支持手动导入 SRT/VTT 字幕或使用「课程修复」菜单补全历史课程。
-- **单词级精听**：单击任意单词即提前约 140ms（可在「练习设置」调整）精准跳转原声播放，支持连续重复点击、实时逐词高亮、句内精听条与右键菜单（只听该词、单词循环、词+语境、循环本句、0.5x/0.75x/1x 倍速、一键收藏）；拖动鼠标划选词组查看语境翻译且不触发跳转；顶部支持 5 种显示模式（俄/西+中+英、原文+中文、原文+英文、仅原文、盲听隐藏）及单句展开/收起。
-- 内置两套原创字幕共用 YouTube API 演示片，音画与练习文本无语义对应。用于体验界面、查词和时间轴。实际学习应使用自己选定的视频与匹配字幕。
-- 可在单元内选择本地播放。音视频不会上传，退出或刷新后须重新选文件。选择同一时间轴的媒体，进度按学习单元记录。
-- 点击句前按钮精听，按 L 循环、P 句末暂停、R 重听。手动浏览后可以恢复跟随。点词或划选短语，点击星标或笔记入口保存。进入个人语料库查看笔记及复习。复习间隔为 10 分钟、1 天或 7 天。
-- 无密钥时仅显示本地已收录释义。语音使用浏览器可用的语音服务。配置模型后查词和翻译可发送选中内容及上下文给对应服务。配置保存在本机 SQLite，请保护数据库。
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-blue.svg)](./LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-informational)](#quick-start)
+[![Privacy](https://img.shields.io/badge/Privacy-100%25%20Local--First%20%7C%20Zero%20Telemetry-brightgreen)](#privacy--data)
 
-## 开发
+</div>
 
-前端 frontend 中运行 npm ci、npm run typecheck、npm run test、npm run build。后端 backend 中运行 uv sync --frozen 和 uv run python -m pytest -q。改动前端后可在根目录运行 ./start.ps1 -Rebuild。
-前端 smoke.cjs 需要单独可用的 Playwright 和 Chrome，使用空白的专用测试数据库及 18768 端口。详见 PROJECT_STATUS.md。当前状态以根目录文档为准，docs 中早期文档供追溯。
+<!-- Once public on GitHub, drag & drop your promo video (MP4) or UI screenshots directly into the GitHub README editor to embed them cleanly without bloating the Git repository. -->
 
-## 文档索引
-- [产品说明](docs/PRODUCT.md)
-- [开源项目源码调研](docs/OPEN_SOURCE_RESEARCH.md)
-- [二次开发与架构决策](docs/ARCHITECTURE_DECISION.md)
-- [系统架构](docs/ARCHITECTURE.md)
-- [数据模型](docs/DATA_MODEL.md)
-- [API 契约](docs/API_CONTRACTS.md)
-- [任务清单](docs/TASKS.md)
-- [测试与验收报告](docs/TEST_REPORT.md)
-- [路线图](docs/ROADMAP.md)
-- [更新日志](docs/CHANGELOG.md)
+---
 
-## 致谢与数据许可
-- 俄语形态分析基于 `pymorphy3`（MIT）与 OpenCorpora 词典（CC BY-SA 3.0）。
+## Why Slushay?
+
+Slushay (`Слушай`, Russian for *"Listen"*) turns real-world YouTube videos and local audio/video files into an interactive, word-accurate intensive listening studio — running 100% locally on your own machine with zero telemetry.
+
+### Core Features
+
+- **Dual Target Languages (`ru` / `es`)**: Shared workbench built specifically for **Russian** and **Spanish**, with **Simplified Chinese** and **English** study translations.
+- **Word-Level Click-to-Seek**: Click any word in the transcript to jump directly to its exact moment in the audio (with customizable pre-roll lead-in), loop a single word or sentence, adjust speed (`0.5x` / `0.75x` / `1.0x` / `1.25x`), and review with drift-free real-time word highlighting.
+- **Verified Offline Russian Stress Marks**: Dictionary-verified stress resolution (`U+0301`) compiled from OpenRussian (CC BY-SA 4.0) + `pymorphy3` (OpenCorpora). Strictly distinguishes verified forms from homographs/ambiguous words — never hallucinates stress marks, and keeps copied plain text clean by default.
+- **4-Stage Caption & Alignment Pipeline**: Paste any YouTube link (`watch?v=`, `youtu.be/`, `shorts/`, `live/`) to automatically extract human subtitles → auto-caption word timings (`json3`/`srv3`) → `yt-dlp` fallback → local `faster-whisper` CPU INT8 speech recognition, followed by semantic sentence segmentation and word-level timestamp alignment. Also supports importing local `.srt` / `.vtt` subtitles and local media files.
+- **Context Dictionary, Phrase Selection & Personal Corpus**: Drag across phrases for contextual translation, save words/phrases with notes, and review them in your local spaced-repetition corpus (`10 min` / `1 day` / `7 days`).
+- **5 Study Display Modes**: Original + Chinese + English, Original + Chinese, Original + English, Original only, or Blind Listening (hidden text with per-sentence reveal).
+- **100% Local-First & Private**: Your database (`slushay.db`), bookmarks, notes, and optional AI API keys stay strictly on your own device.
+
+---
+
+## Quick Start
+
+### Option 1: Windows Installer (Recommended for Most Users)
+
+Download the installer directly from the [GitHub Releases](https://github.com/Vania-YUE/slushay/releases) page — **no Python or Node.js installation required**:
+
+| Package | Approx. Size | Best For |
+| :--- | :--- | :--- |
+| **`Slushay-Setup-Full.exe`** | ~150–200 MB | **Recommended for Russian learners.** Includes pre-compiled offline Russian stress & gloss dictionaries plus local Whisper speech recognition dependencies. |
+| **`Slushay-Setup-Lite.exe`** | ~50–70 MB | Smaller download. Best for Spanish learners or users who prefer cloud ASR / don't need bundled offline Russian dictionaries. |
+
+1. Download either `Full` or `Lite` from Releases (verify against `SHA256SUMS.txt` if desired).
+2. Double-click to install. Your study data is stored safely in `%LOCALAPPDATA%\Slushay`, so future upgrades preserve all your lessons, notes, and settings.
+3. Launch **Слушай** from your Desktop or Start Menu — it starts the local server on `http://127.0.0.1:8765` and opens in your browser.
+
+> **About Windows SmartScreen Warning**: Because the community release installer is currently unsigned, Windows Defender SmartScreen may display *"Windows protected your PC"* on first run. Click **"More info" → "Run anyway"** to proceed. Every official installer is built transparently via GitHub Actions from this repository's public source code.
+
+---
+
+### Option 2: Docker (macOS / Linux / Windows / NAS)
+
+Run locally with one command (no reverse proxy or domain required):
+
+```bash
+git clone https://github.com/Vania-YUE/slushay.git
+cd slushay
+docker compose -f docker-compose.local.yml up -d --build
+```
+
+Then open **http://127.0.0.1:8765** in your browser. Data persists in `./data/`.
+
+> Want to enable offline Russian stress marks inside Docker? Run once after startup:
+> ```bash
+> docker compose -f docker-compose.local.yml exec app python scripts/build_ru_stress_lexicon.py
+> ```
+
+---
+
+### Option 3: Run from Source (macOS / Linux / Windows Developers)
+
+**Prerequisites**: Python 3.11+ (3.12 recommended), Node.js 20+, and [`uv`](https://docs.astral.sh/uv/).
+
+#### macOS / Linux
+
+```bash
+git clone https://github.com/Vania-YUE/slushay.git
+cd slushay
+chmod +x start.sh
+./start.sh
+```
+
+#### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/Vania-YUE/slushay.git
+cd slushay
+.\start.ps1 -Open
+```
+
+#### Build Offline Russian Stress & Gloss Dictionaries (Optional, for Russian)
+
+```bash
+cd backend
+uv run python scripts/build_ru_stress_lexicon.py
+```
+
+---
+
+## FAQ
+
+<details>
+<summary><strong>1. Do I need an AI API key to use Slushay?</strong></summary>
+
+No. Playback, subtitle alignment, word click-to-seek, offline Russian stress marks, local dictionary glosses, and your personal corpus all work without any API key. Configuring an OpenAI-compatible API key in **Settings** enables on-demand sentence translations, contextual word/phrase lookup, and course insights. Your key is stored only in your local SQLite database.
+
+</details>
+
+<details>
+<summary><strong>2. Does Slushay collect any user data or analytics?</strong></summary>
+
+No. Slushay has **zero telemetry** and never phones home. All study data stays in your local `slushay.db`. Network requests are only made to external services you explicitly use (e.g., YouTube for video/captions, OpenRussian when compiling the offline dictionary, or your own configured AI translation endpoint).
+
+</details>
+
+<details>
+<summary><strong>3. How do I back up or migrate my learning history?</strong></summary>
+
+Click the **`...`** menu in the top-right corner of the app to export a JSON backup, and import it on your new machine (or back up `slushay.db` directly).
+
+</details>
+
+<details>
+<summary><strong>4. YouTube captions fail or local ASR is slow?</strong></summary>
+
+- Make sure your network can reach YouTube cleanly (configure a local proxy if needed).
+- You can always import `.srt` / `.vtt` subtitles manually or load a local audio/video file directly inside any lesson.
+- On the `Full` package, the first local Whisper transcription downloads the model weights (~145 MB for `base`) once and caches them locally.
+
+</details>
+
+---
+
+## Privacy & Data
+
+- **Zero Telemetry**: No analytics SDKs, no crash reporting servers, no account required for local use.
+- **Data Ownership**: Everything lives in a standard SQLite file (`slushay.db`) with one-click JSON export/restore.
+
+---
+
+## License & Commercial Use
+
+- **Source Code**: Licensed under the [**PolyForm Noncommercial License 1.0.0**](./LICENSE). Free for personal study, research, hobby use, and non-commercial organizations.
+- **Commercial Use**: Any commercial use (selling packaged builds, paid/ad-supported SaaS hosting, commercial training institutions, or commercial product integration) **requires a separate written commercial license**. See [COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md) or contact **`18311594013@163.com`**.
+- **Third-Party Data & Libraries**: Russian dictionary datasets (OpenRussian CC BY-SA 4.0, OpenCorpora CC BY-SA 3.0), bundled SIL OFL 1.1 fonts, and open-source libraries are attributed in [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md).

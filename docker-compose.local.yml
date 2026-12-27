@@ -1,0 +1,34 @@
+# Local-only Docker Compose for Slushay (no domain, reverse proxy, or .env required)
+# Usage:
+#   docker compose -f docker-compose.local.yml up -d --build
+#   Open http://127.0.0.1:8765 in your browser.
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Set to 1 to build a lighter image without local faster-whisper ASR
+        SLUSHAY_SKIP_LOCAL_ASR: ${SLUSHAY_SKIP_LOCAL_ASR:-0}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SLUSHAY_PORT:-8765}:8765"
+    environment:
+      SLUSHAY_AUTH_MODE: local
+      SLUSHAY_DB_PATH: /app/data/slushay.db
+      SLUSHAY_DISABLE_ASR: ${SLUSHAY_DISABLE_ASR:-0}
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=4)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

@@ -1,0 +1,20 @@
+name: Feature Request / 功能建议
+description: Suggest an enhancement or new learning feature / 提出体验改进或新功能建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Learning Scenario / 学习痛点或使用场景
+      description: What learning workflow or problem would this solve? / 这个功能想解决什么精听或学习痛点？
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution / 期望实现方式
+      description: Describe how you would like this to work. / 你希望它怎样交互或呈现？
+    validations:
+      required: true
