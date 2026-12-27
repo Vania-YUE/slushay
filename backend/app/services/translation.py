@@ -1777,6 +1777,7 @@ async def translate_video_sentences(
             continue
 
         cache_target = "zh+en" if need_en_target else "zh"
+        free_prompt_ver = (PROMPT_VERSION + "-yd4-en") if video_lang == "en" else (PROMPT_VERSION + "-ydx3")
         ck = make_cache_key(
             source_lang=video_lang,
             source_text=s["text_ru"],
@@ -1785,7 +1786,7 @@ async def translate_video_sentences(
             target_lang=cache_target,
             provider_id="builtin_yandex",
             model="yandex-v3",
-            prompt_version=PROMPT_VERSION + "-ydx3",
+            prompt_version=free_prompt_ver,
             translation_type="sentence",
             mode=mode,
         )
@@ -1907,6 +1908,7 @@ async def translate_video_sentences(
         for row_dict, zh_val, en_val in to_cache:
             sid = int(row_dict["id"])
             cache_target = "zh+en" if need_en_target else "zh"
+            free_prompt_ver = (PROMPT_VERSION + "-yd4-en") if video_lang == "en" else (PROMPT_VERSION + "-ydx3")
             ck = make_cache_key(
                 source_lang=video_lang,
                 source_text=row_dict["text_ru"],
@@ -1915,7 +1917,7 @@ async def translate_video_sentences(
                 target_lang=cache_target,
                 provider_id="builtin_yandex",
                 model="yandex-v3",
-                prompt_version=PROMPT_VERSION + "-ydx3",
+                prompt_version=free_prompt_ver,
                 translation_type="sentence",
                 mode=mode,
             )

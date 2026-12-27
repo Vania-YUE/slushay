@@ -14,6 +14,7 @@ from app.services.captions import (
 _RU = re.compile("[А-Яа-яЁё]")
 _EN = re.compile("[A-Za-z]")
 _ZH = re.compile("[\u3400-\u9fff]")
+_ZH_LEAKED_FILLER_RE = re.compile(r"(?<![A-Za-z0-9'’\-])(?:um+|uh+m*|erm+)(?![A-Za-z0-9'’\-])")
 _SOUND = re.compile(r"\[[^\]]{1,60}\]|【[^】]{1,60}】")
 
 
@@ -59,11 +60,13 @@ def _strip_music_from_row(row: dict) -> dict | None:
     fields = ("text_ru", "text_ru_stressed", "text_zh", "text_en")
     has_music = any(MUSIC_TAG_RE.search(str(row.get(k) or "")) for k in fields)
     src_text = str(row.get("text_ru") or "")
+    zh_text = str(row.get("text_zh") or "")
     has_filler = bool(FILLER_WORD_RE.search(src_text)) and any(
         not (len(m.group("filler")) >= 2 and m.group("filler").isupper())
         for m in FILLER_WORD_RE.finditer(src_text)
     )
-    if not has_music and not has_filler:
+    has_zh_filler = bool(zh_text and _ZH.search(zh_text) and _ZH_LEAKED_FILLER_RE.search(zh_text))
+    if not has_music and not has_filler and not has_zh_filler:
         return row
     out = dict(row)
     token_src = str(row.get("source_line") or row.get("text_ru") or "")
@@ -75,6 +78,9 @@ def _strip_music_from_row(row: dict) -> dict | None:
         for k in ("text_ru", "text_ru_stressed"):
             if k in out and out[k]:
                 out[k] = strip_filler_words(str(out[k]))
+    if has_zh_filler and out.get("text_zh"):
+        cleaned_zh = _ZH_LEAKED_FILLER_RE.sub("", str(out["text_zh"]))
+        out["text_zh"] = re.sub(r"[ \t]{2,}", " ", cleaned_zh).strip()
     if not str(out.get("text_ru") or "").strip():
         return None
     if "tokens" in row and isinstance(row["tokens"], list):

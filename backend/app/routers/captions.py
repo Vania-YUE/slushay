@@ -26,12 +26,15 @@ from app.services.captions import (
     PreparedSentence,
     TimedWord,
     align_translation_by_interval,
+    clean_caption_text,
     deduplicate_rolling_cues,
+    is_filler_word,
     norm_match_token,
     parse_captions,
     preview_pasted_captions,
     resegment_raw_cues,
     sanitize_cues,
+    strip_filler_words,
 )
 from app.services.russian_stress import RussianStressResolver, persist, refresh_tokens
 from app.services.segmenter import (
@@ -1306,10 +1309,11 @@ def plan_upgrade(conn, video_id, options):
     if not raw or not old:
         raise HTTPException(422, "没有可用的字幕")
     # Current sentences are the lossless source for edited spans. Freeze them as anchors.
-    current = [
-        ParsedCue(i, s["start_ms"], s["end_ms"], s["text_ru"])
-        for i, s in enumerate(old)
-    ]
+    # For unedited rows, also strip spoken hesitation fillers (um/uh/erm) so legacy courses clean up on upgrade.
+    current = []
+    for i, s in enumerate(old):
+        txt = s["text_ru"] if s["is_edited"] else (strip_filler_words(s["text_ru"]) or s["text_ru"])
+        current.append(ParsedCue(i, s["start_ms"], s["end_ms"], txt))
     grouped = defaultdict(list)
     for sid, w in timed_tokens(conn, video_id):
         grouped[sid].append(w)
@@ -1319,6 +1323,10 @@ def plan_upgrade(conn, video_id, options):
         parts = [(s["id"], p) for s in old for p in s["text_ru"].split()]
         for k, w in match_words([p for _, p in parts], backup).items():
             grouped[parts[k][0]].append(w)
+    edited_ids = {s["id"] for s in old if s["is_edited"]}
+    for sid in list(grouped.keys()):
+        if sid not in edited_ids:
+            grouped[sid] = [w for w in grouped[sid] if not is_filler_word(w.text)]
     engine = SemanticSentenceSegmenter(
         lang, **options.model_dump(exclude={"retranslate"})
     )
@@ -1350,12 +1358,13 @@ def plan_upgrade(conn, video_id, options):
     validator = SentenceIntegrityValidator(options.hard_max_sec)
     report = validator.validate(current, segments, expected, manual)
     if not edited:
-        if tokens(" ".join(r["raw_text"] for r in raw)) != tokens(
-            " ".join(c.text for c in current)
-        ):
+        raw_clean_tokens = tokens(" ".join(clean_caption_text(r["raw_text"]) for r in raw))
+        cur_clean_tokens = tokens(" ".join(clean_caption_text(c.text) for c in current))
+        if raw_clean_tokens != cur_clean_tokens:
             report["issues"].append("raw text differs from stored sentences")
             report["token_preservation_rate"] = 0.0
-        if backup and time_signature(expected) != time_signature(backup):
+        clean_backup = [w for w in backup if not is_filler_word(w.text)]
+        if clean_backup and time_signature(expected) != time_signature(clean_backup):
             report["issues"].append("raw timing mismatch")
             report["word_timing_preservation_rate"] = 0.0
         report["ok"] = report["ok"] and not report["issues"]

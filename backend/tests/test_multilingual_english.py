@@ -376,13 +376,13 @@ def test_filler_words_stripped_across_json3_vtt_and_reading_rows():
     assert [c.text for c in s_cues] == ["We build"]
     assert [w.text for w in s_words] == ["We", "build"]
 
-    # Non-destructive reading_rows hides legacy stored um/uh tokens cleanly
+    # Non-destructive reading_rows hides legacy stored um/uh tokens and leaked um in zh cleanly
     legacy_row = {
         "id": 1,
         "start_ms": 1000,
         "end_ms": 4000,
         "text_ru": "So, um, coding works.",
-        "text_zh": "",
+        "text_zh": "所以um编码有效。",
         "text_en": "",
         "tokens": [
             {"id": 1, "surface": "So", "start_char": 0, "end_char": 2, "is_punctuation": False, "start_ms": 1000, "end_ms": 1300},
@@ -397,4 +397,60 @@ def test_filler_words_stripped_across_json3_vtt_and_reading_rows():
     view = reading_rows([legacy_row], "en")
     assert len(view) == 1
     assert view[0]["text_ru"] == "So, coding works."
+    assert view[0]["text_zh"] == "所以编码有效。"
     assert [t["surface"] for t in view[0]["tokens"]] == ["So", ",", "coding", "works", "."]
+
+
+def test_resegment_semantic_upgrades_legacy_long_en_video_and_strips_fillers(tmp_path: Path, monkeypatch):
+    from app.db import get_conn, utc_now
+    from app.routers import captions as cap_router
+    from app.services.captions import PreparedSentence
+
+    client = _setup_client(tmp_path, monkeypatch)
+    now = utc_now()
+    long_text = (
+        "So um coding is obviously dead center call centers parts of sales marketing "
+        "it's actually we find that the most useful way to do it is look at tasks "
+        "as opposed to entire occupations so every job is a bundle of tasks "
+        "like um you know Jeff Hinton the famous uh uh deep learning"
+    )
+    raw_toks = long_text.split()
+    words = [TimedWord(w, i * 320, i * 320 + 280, "caption", 0.95) for i, w in enumerate(raw_toks)]
+
+    with get_conn() as conn:
+        vid = conn.execute(
+            """INSERT INTO videos (youtube_id, url, title, language_code, caption_job, created_at, updated_at)
+               VALUES ('enlegacy001', 'https://www.youtube.com/watch?v=enlegacy001', 'Legacy EN', 'en', 'job1', ?, ?)""",
+            (now, now),
+        ).lastrowid
+    bundle = yt_svc.TrackBundle(
+        video_id="enlegacy001",
+        course_lang="en",
+        language_code="en",
+        is_generated=True,
+        extractor_level="mock",
+        raw_cues=[ParsedCue(0, 0, len(raw_toks) * 320, long_text)],
+        sentences=[PreparedSentence(0, len(raw_toks) * 320, long_text, [0], words, "caption")],
+        job_id="job1",
+    )
+    cap_router.ingest_sentences_for_video(vid, "", bundle=bundle)
+
+    async def _fake_batch(texts: list[str], source_lang: str, target_lang: str, **kwargs):
+        assert source_lang == "en" and target_lang == "zh-CN"
+        return [f"新译文{i + 1}" for i, _ in enumerate(texts)]
+
+    monkeypatch.setattr(tr_svc, "translate_free_gtx_batch", _fake_batch)
+    up = client.post(f"/api/videos/{vid}/resegment-semantic", json={"retranslate": True})
+    assert up.status_code == 200, up.text
+    info = up.json()
+    assert info["before_sentences"] == 1
+    assert info["after_sentences"] >= 3
+    assert info["retranslated_count"] == info["after_sentences"]
+
+    detail = client.get(f"/api/videos/{vid}?study=true").json()
+    assert len(detail["sentences"]) == info["after_sentences"]
+    for s in detail["sentences"]:
+        assert " um " not in f" {s['text_ru'].lower()} "
+        assert " uh " not in f" {s['text_ru'].lower()} "
+        assert len(s["text_ru"].split()) <= 24
+        assert s["text_zh"].startswith("新译文")
