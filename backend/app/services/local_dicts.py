@@ -131,15 +131,70 @@ PACK_SPECS: tuple[DictPackSpec, ...] = (
         priority=1,
     ),
     DictPackSpec(
-        id="freedict_spa_eng",
-        name="FreeDict 西英词典",
+        id="wiktionary_en_zh",
+        name="Wiktionary 现代英汉词典 (Kaikki)",
+        language_code="en",
+        direction="英 → 中",
+        description="12.9 万+ 持续更新的维基词典英汉词条，紧跟当代科技、AI、播客与网络新词，弥补传统词典时效不足。",
+        source_label="Wiktionary 英汉",
+        approx_size_mb=4.8,
+        license="CC BY-SA 4.0",
+        priority=2,
+    ),
+    DictPackSpec(
+        id="oewn_en",
+        name="Open English WordNet 2026 英英词典",
+        language_code="en",
+        direction="英 → 英",
+        description="2026 版权威现代英英词网（16 万+ 词义与地道例句），已收录 LLM、smartphone、podcast 等现代词汇。",
+        source_label="WordNet 2026",
+        approx_size_mb=9.0,
+        license="CC BY 4.0",
+        priority=3,
+    ),
+    DictPackSpec(
+        id="freedict_eng_zho",
+        name="FreeDict 轻量英汉词典",
+        language_code="en",
+        direction="英 → 中",
+        description="轻量极速开源英汉词典（1.9 万+ 核心词条，持续滚动更新），体积不足 1 MB、秒级安装。",
+        source_label="FreeDict 英汉",
+        approx_size_mb=0.8,
+        license="GPL / CC",
+        priority=4,
+    ),
+    DictPackSpec(
+        id="wiktionary_es_zh",
+        name="Wiktionary 现代西汉词典 (Kaikki)",
+        language_code="es",
+        direction="西 → 中",
+        description="28.3 万+ 持续更新的维基词典西班牙语—中文词条，涵盖现代新词、短语、多义项与拉美/西班牙用法。",
+        source_label="Wiktionary 西汉",
+        approx_size_mb=5.9,
+        license="CC BY-SA 4.0",
+        priority=1,
+    ),
+    DictPackSpec(
+        id="wiktionary_es_en",
+        name="Wiktionary 全量西英词典 (Kaikki)",
         language_code="es",
         direction="西 → 英",
-        description="轻量开源西班牙语—英语离线核心词典，点击西语高频词即时返回英文释义。",
+        description="海量西班牙语—英语离线词库，覆盖动词变位、短语、俚语与现代科技词汇，与西汉词典搭配秒出中英双解。",
+        source_label="Wiktionary 西英",
+        approx_size_mb=22.1,
+        license="CC BY-SA 4.0",
+        priority=2,
+    ),
+    DictPackSpec(
+        id="freedict_spa_eng",
+        name="FreeDict 西英轻量词典",
+        language_code="es",
+        direction="西 → 英",
+        description="轻量开源西班牙语—英语离线核心词典（4,500+ 高频词），体积仅 0.2 MB。",
         source_label="FreeDict 西英",
         approx_size_mb=0.2,
         license="GPL / CC",
-        priority=1,
+        priority=3,
     ),
 )
 
@@ -581,6 +636,57 @@ async def _resolve_freedict_url(fd_name: str) -> tuple[str, str]:
     raise RuntimeError(f"未能从 FreeDict 目录找到 {fd_name} 词典包")
 
 
+_KTY_R2_BASE = "https://pub-c3d38cca4dc2403b88934c56748f5144.r2.dev/releases/latest"
+_OEWN_FALLBACK_URL = "https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026-json.zip"
+
+
+async def _resolve_kty_url(pair: str) -> tuple[str, str]:
+    """Resolve latest Wiktionary-to-Yomitan (Kaikki) bilingual ZIP URL and revision."""
+    src_code, tgt_code = pair.split("-", 1)
+    r2_zip = f"{_KTY_R2_BASE}/kty-{pair}.zip"
+    hf_index = f"https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/index/wty-{pair}-index.json"
+    hf_zip = f"https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/{src_code}/{tgt_code}/wty-{pair}.zip"
+    async with _http_client(timeout=15.0) as client:
+        try:
+            hr = await client.head(r2_zip)
+            if hr.status_code == 200:
+                ver = str(hr.headers.get("last-modified") or "latest")[:24]
+                return r2_zip, ver
+        except Exception:
+            pass
+        try:
+            r = await client.get(hf_index)
+            if r.status_code == 200:
+                meta = r.json()
+                dl = str(meta.get("downloadUrl") or hf_zip).strip()
+                ver = str(meta.get("revision") or "latest").strip()
+                if dl:
+                    return dl, ver
+        except Exception:
+            pass
+    return r2_zip, "latest"
+
+
+async def _resolve_oewn_url() -> tuple[str, str]:
+    """Resolve latest Open English WordNet JSON ZIP release from GitHub (with 2026 fallback)."""
+    async with _http_client(timeout=15.0) as client:
+        try:
+            r = await client.get("https://api.github.com/repos/globalwordnet/english-wordnet/releases/latest")
+            if r.status_code == 200:
+                data = r.json()
+                tag = str(data.get("tag_name") or "2026-edition").strip()
+                assets = data.get("assets") or []
+                for a in assets:
+                    name = str(a.get("name") or "").lower()
+                    if name.startswith("english-wordnet-") and name.endswith("-json.zip") and "-plus-" not in name:
+                        url = str(a.get("browser_download_url") or "").strip()
+                        if url:
+                            return url, tag
+        except Exception:
+            pass
+    return _OEWN_FALLBACK_URL, "2026-edition"
+
+
 def _compile_bkrs_dsl_stream(raw_file: Path, tmp_db: Path, final_db: Path, version: str, source_url: str, pack_id: str) -> int:
     conn = _create_pack_db(tmp_db)
     batch: list[tuple[Any, ...]] = []
@@ -713,7 +819,7 @@ def _compile_ecdict_csv(raw_file: Path, tmp_db: Path, final_db: Path, version: s
     return count
 
 
-def parse_freedict_tei_bytes(xml_bytes: bytes, language_code: str) -> list[dict[str, Any]]:
+def parse_freedict_tei_bytes(xml_bytes: bytes, language_code: str, target_field: str = "en") -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     context = ET.iterparse(io.BytesIO(xml_bytes), events=("end",))
     for _event, elem in context:
@@ -738,9 +844,10 @@ def parse_freedict_tei_bytes(xml_bytes: bytes, language_code: str) -> list[dict[
             elif ctag == "quote" and txt not in quotes:
                 quotes.append(txt)
         if orths and quotes:
-            en_summary = "; ".join(quotes[:5])
-            if len(en_summary) > 150:
-                en_summary = en_summary[:147].rstrip(";, ") + "…"
+            sep = "；" if target_field == "zh" else "; "
+            summary = sep.join(quotes[:5])
+            if len(summary) > 150:
+                summary = summary[:147].rstrip("；;, ") + "…"
             senses = [{"pos": pos_val, "meanings": quotes[:5]}]
             for hw in orths[:3]:
                 norm = normalize_lookup_key(hw, language_code)
@@ -753,8 +860,8 @@ def parse_freedict_tei_bytes(xml_bytes: bytes, language_code: str) -> list[dict[
                         "norm_fold": _fold_ru_yo(norm) if language_code == "ru" else norm,
                         "phonetic": phonetic,
                         "pos": pos_val,
-                        "zh": "",
-                        "en": en_summary,
+                        "zh": summary if target_field == "zh" else "",
+                        "en": summary if target_field != "zh" else "",
                         "ref": "",
                         "senses": senses,
                         "examples": [],
@@ -764,7 +871,16 @@ def parse_freedict_tei_bytes(xml_bytes: bytes, language_code: str) -> list[dict[
     return results
 
 
-def _compile_freedict_tar(raw_file: Path, language_code: str, tmp_db: Path, final_db: Path, version: str, source_url: str, pack_id: str) -> int:
+def _compile_freedict_tar(
+    raw_file: Path,
+    language_code: str,
+    tmp_db: Path,
+    final_db: Path,
+    version: str,
+    source_url: str,
+    pack_id: str,
+    target_field: str = "en",
+) -> int:
     xml_bytes = b""
     with tarfile.open(raw_file, mode="r:*") as tf:
         for member in tf.getmembers():
@@ -777,7 +893,7 @@ def _compile_freedict_tar(raw_file: Path, language_code: str, tmp_db: Path, fina
         raise RuntimeError("FreeDict 压缩包内未找到 TEI 词典文件")
 
     _set_rt(pack_id, "indexing", 72, "正在解析 TEI 词条…")
-    parsed_items = parse_freedict_tei_bytes(xml_bytes, language_code)
+    parsed_items = parse_freedict_tei_bytes(xml_bytes, language_code, target_field=target_field)
     conn = _create_pack_db(tmp_db)
     rows = [
         (
@@ -804,6 +920,317 @@ def _compile_freedict_tar(raw_file: Path, language_code: str, tmp_db: Path, fina
     return len(rows)
 
 
+_WIKI_LIST_PREFIX_RE = re.compile(
+    r"^\s*[*#;:]+\s*(?:(?:名詞|名词|動詞|动词|形容詞|形容词|副詞|副词)\s*)?",
+    re.MULTILINE,
+)
+_YOMITAN_POS_MAP = {
+    "n": "n.",
+    "v": "v.",
+    "adj": "adj.",
+    "adv": "adv.",
+    "pron": "pron.",
+    "prep": "prep.",
+    "conj": "conj.",
+    "intj": "intj.",
+    "det": "det.",
+    "num": "num.",
+    "phr": "phr.",
+    "name": "n.",
+    "unknown": "",
+}
+
+
+def _extract_yomitan_glosses_and_examples(node: Any, glosses: list[str], examples: list[str], in_examples: bool = False) -> None:
+    if node is None:
+        return
+    if isinstance(node, str):
+        s = _WIKI_LIST_PREFIX_RE.sub(" ", node)
+        s = _WS_RE.sub(" ", s).strip()
+        if not s:
+            return
+        if in_examples:
+            if len(examples) < _MAX_EXAMPLES and s not in examples and len(s) <= 180:
+                examples.append(s)
+        else:
+            if len(glosses) < 6 and s not in glosses:
+                glosses.append(s)
+        return
+    if isinstance(node, list):
+        for child in node:
+            _extract_yomitan_glosses_and_examples(child, glosses, examples, in_examples)
+        return
+    if isinstance(node, dict):
+        data = node.get("data")
+        content_kind = str(data.get("content") or "") if isinstance(data, dict) else ""
+        if content_kind == "backlink":
+            return
+        if node.get("tag") == "details":
+            if "example" in content_kind.lower():
+                _extract_yomitan_glosses_and_examples(node.get("content"), glosses, examples, True)
+            return
+        if node.get("tag") == "summary":
+            return
+        if node.get("tag") == "li" and not in_examples:
+            buf: list[str] = []
+            _extract_yomitan_glosses_and_examples(node.get("content"), buf, examples, False)
+            joined = " ".join(buf).strip()
+            if joined and joined not in glosses and len(glosses) < 6:
+                glosses.append(joined)
+            return
+        _extract_yomitan_glosses_and_examples(node.get("content"), glosses, examples, in_examples)
+
+
+def parse_yomitan_term_entry(entry: list[Any], language_code: str, target_field: str) -> dict[str, Any] | None:
+    if not isinstance(entry, list) or len(entry) < 6:
+        return None
+    headword = str(entry[0] or "").strip()
+    if not headword:
+        return None
+    norm = normalize_lookup_key(headword, language_code)
+    if not norm:
+        return None
+    raw_pos = str(entry[2] or entry[3] or "").strip().split()[0].lower() if (entry[2] or entry[3]) else ""
+    pos_label = _YOMITAN_POS_MAP.get(raw_pos, raw_pos[:16])
+    glosses: list[str] = []
+    examples: list[str] = []
+    for def_item in (entry[5] if isinstance(entry[5], list) else []):
+        if isinstance(def_item, str):
+            cleaned = _WS_RE.sub(" ", _WIKI_LIST_PREFIX_RE.sub(" ", def_item)).strip()
+            if cleaned and cleaned not in glosses and len(glosses) < 6:
+                glosses.append(cleaned)
+        elif isinstance(def_item, dict):
+            _extract_yomitan_glosses_and_examples(def_item.get("content"), glosses, examples, False)
+    if not glosses:
+        return None
+    sep = "；" if target_field == "zh" else "; "
+    summary = sep.join(glosses[:3])
+    if len(summary) > 150:
+        summary = summary[:147].rstrip("；;, ") + "…"
+    return {
+        "headword": headword,
+        "norm": norm,
+        "norm_fold": _fold_ru_yo(norm) if language_code == "ru" else norm,
+        "phonetic": "",
+        "pos": pos_label,
+        "zh": summary if target_field == "zh" else "",
+        "en": summary if target_field != "zh" else "",
+        "ref": "",
+        "senses": [{"pos": pos_label, "meanings": glosses[:4]}],
+        "examples": examples[:_MAX_EXAMPLES],
+    }
+
+
+def _compile_yomitan_zip(
+    raw_file: Path,
+    language_code: str,
+    target_field: str,
+    tmp_db: Path,
+    final_db: Path,
+    version: str,
+    source_url: str,
+    pack_id: str,
+) -> int:
+    conn = _create_pack_db(tmp_db)
+    batch: list[tuple[Any, ...]] = []
+    count = 0
+
+    def _flush() -> None:
+        nonlocal count
+        if not batch:
+            return
+        conn.executemany(
+            """INSERT INTO entries (norm, norm_fold, headword, phonetic, pos, zh, en, ref, senses_json, examples_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            batch,
+        )
+        count += len(batch)
+        batch.clear()
+
+    with zipfile.ZipFile(raw_file, "r") as zf:
+        if "index.json" in zf.namelist():
+            try:
+                idx_meta = json.loads(zf.read("index.json"))
+                if isinstance(idx_meta, dict) and idx_meta.get("revision"):
+                    version = str(idx_meta["revision"]).strip()
+            except Exception:
+                pass
+        term_banks = sorted(n for n in zf.namelist() if n.startswith("term_bank_") and n.endswith(".json"))
+        if not term_banks:
+            raise RuntimeError("词典压缩包内未找到 term_bank_*.json 数据文件")
+        for bi, tb_name in enumerate(term_banks):
+            arr = json.loads(zf.read(tb_name))
+            if not isinstance(arr, list):
+                continue
+            for item in arr:
+                parsed = parse_yomitan_term_entry(item, language_code, target_field)
+                if not parsed:
+                    continue
+                batch.append(
+                    (
+                        parsed["norm"],
+                        parsed["norm_fold"],
+                        parsed["headword"],
+                        parsed["phonetic"],
+                        parsed["pos"],
+                        parsed["zh"],
+                        parsed["en"],
+                        parsed["ref"],
+                        json.dumps(parsed["senses"], ensure_ascii=False),
+                        json.dumps(parsed["examples"], ensure_ascii=False),
+                    )
+                )
+                if len(batch) >= 10000:
+                    _flush()
+            pct = 62 + int(((bi + 1) / max(1, len(term_banks))) * 30)
+            _set_rt(pack_id, "indexing", min(92, pct), f"正在构建 Wiktionary 索引（已收录 {count + len(batch):,} 条）")
+
+    _flush()
+    _set_rt(pack_id, "indexing", 95, f"正在写入 SQLite 索引（共 {count:,} 条）")
+    _finalize_pack_db(conn, tmp_db, final_db, count, version, source_url)
+    return count
+
+
+_OEWN_POS_MAP = {"n": "n.", "v": "v.", "a": "adj.", "s": "adj.", "r": "adv."}
+
+
+def _compile_oewn_zip(
+    raw_file: Path,
+    tmp_db: Path,
+    final_db: Path,
+    version: str,
+    source_url: str,
+    pack_id: str,
+) -> int:
+    """Compile Open English WordNet JSON ZIP (synsets + entry IPA) into local SQLite pack."""
+    prons: dict[str, str] = {}
+    agg: dict[str, dict[str, Any]] = {}
+
+    with zipfile.ZipFile(raw_file, "r") as zf:
+        json_files = [n for n in zf.namelist() if n.endswith(".json")]
+        entry_files = [n for n in json_files if "/entries-" in n or n.startswith("entries-")]
+        synset_files = [
+            n
+            for n in json_files
+            if n not in entry_files and not n.endswith("frames.json")
+        ]
+        if not synset_files:
+            raise RuntimeError("Open English WordNet 压缩包内未找到词网 JSON 文件")
+
+        for ef in entry_files:
+            try:
+                data = json.loads(zf.read(ef))
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            for lemma_txt, pos_map in data.items():
+                if not isinstance(pos_map, dict):
+                    continue
+                norm = normalize_lookup_key(lemma_txt, "en")
+                if not norm or norm in prons:
+                    continue
+                for p_obj in pos_map.values():
+                    if not isinstance(p_obj, dict):
+                        continue
+                    plist = p_obj.get("pronunciation") or []
+                    for p in plist:
+                        val = str(p.get("value") if isinstance(p, dict) else p or "").strip()
+                        if val:
+                            prons[norm] = f"/{val}/" if not val.startswith(("/", "[")) else val
+                            break
+                    if norm in prons:
+                        break
+
+        for si, sf in enumerate(synset_files):
+            try:
+                data = json.loads(zf.read(sf))
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            for obj in data.values():
+                if not isinstance(obj, dict):
+                    continue
+                defs = [str(d).strip() for d in (obj.get("definition") or []) if str(d).strip()]
+                members = [str(m).strip() for m in (obj.get("members") or []) if str(m).strip()]
+                if not defs or not members:
+                    continue
+                pos_label = _OEWN_POS_MAP.get(str(obj.get("partOfSpeech") or "").strip().lower(), "")
+                raw_ex = obj.get("example") or []
+                ex_list: list[str] = []
+                for ex in raw_ex:
+                    txt = str(ex.get("text") if isinstance(ex, dict) else ex or "").strip()
+                    if txt and len(txt) <= 180:
+                        ex_list.append(txt)
+                def_txt = defs[0]
+                for mem in members:
+                    norm = normalize_lookup_key(mem, "en")
+                    if not norm:
+                        continue
+                    rec = agg.get(norm)
+                    if rec is None:
+                        rec = {
+                            "headword": mem,
+                            "pos_senses": {},
+                            "en_list": [],
+                            "examples": [],
+                        }
+                        agg[norm] = rec
+                    if def_txt not in rec["en_list"] and len(rec["en_list"]) < 4:
+                        rec["en_list"].append(def_txt)
+                    bucket = rec["pos_senses"].setdefault(pos_label, [])
+                    if def_txt not in bucket and len(bucket) < 4:
+                        bucket.append(def_txt)
+                    for ex in ex_list:
+                        if ex not in rec["examples"] and len(rec["examples"]) < _MAX_EXAMPLES:
+                            rec["examples"].append(ex)
+            pct = 62 + int(((si + 1) / max(1, len(synset_files))) * 28)
+            _set_rt(pack_id, "indexing", min(90, pct), f"正在解析 WordNet 词网（已聚合 {len(agg):,} 词条）")
+
+    conn = _create_pack_db(tmp_db)
+    batch: list[tuple[Any, ...]] = []
+    count = 0
+    for norm, rec in agg.items():
+        en_summary = "; ".join(rec["en_list"][:2])
+        if len(en_summary) > 150:
+            en_summary = en_summary[:147].rstrip(";, ") + "…"
+        senses = [{"pos": k, "meanings": v[:4]} for k, v in list(rec["pos_senses"].items())[:_MAX_SENSES]]
+        first_pos = next(iter(rec["pos_senses"].keys()), "")
+        batch.append(
+            (
+                norm,
+                norm,
+                rec["headword"],
+                prons.get(norm, ""),
+                first_pos,
+                "",
+                en_summary,
+                "",
+                json.dumps(senses, ensure_ascii=False),
+                json.dumps(rec["examples"][:_MAX_EXAMPLES], ensure_ascii=False),
+            )
+        )
+        if len(batch) >= 10000:
+            conn.executemany(
+                """INSERT INTO entries (norm, norm_fold, headword, phonetic, pos, zh, en, ref, senses_json, examples_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                batch,
+            )
+            count += len(batch)
+            batch.clear()
+    if batch:
+        conn.executemany(
+            """INSERT INTO entries (norm, norm_fold, headword, phonetic, pos, zh, en, ref, senses_json, examples_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            batch,
+        )
+        count += len(batch)
+    _set_rt(pack_id, "indexing", 95, f"正在写入 WordNet SQLite 索引（共 {count:,} 条）")
+    _finalize_pack_db(conn, tmp_db, final_db, count, version, source_url)
+    return count
+
+
 async def _run_download_job(pack_id: str) -> None:
     spec = PACK_BY_ID[pack_id]
     final_db = pack_db_path(pack_id)
@@ -825,14 +1252,41 @@ async def _run_download_job(pack_id: str) -> None:
             await _download_to_file(url, raw_file, pack_id, spec.name, 5, 60)
             _set_rt(pack_id, "indexing", 62, "下载完成，正在构建 ECDICT 索引…")
             count = await asyncio.to_thread(_compile_ecdict_csv, raw_file, tmp_db, final_db, version, url, pack_id)
-        elif pack_id in ("freedict_rus_eng", "freedict_spa_eng"):
-            fd_name = "rus-eng" if pack_id == "freedict_rus_eng" else "spa-eng"
+        elif pack_id in ("freedict_rus_eng", "freedict_spa_eng", "freedict_eng_zho"):
+            fd_map = {
+                "freedict_rus_eng": ("rus-eng", "en"),
+                "freedict_spa_eng": ("spa-eng", "en"),
+                "freedict_eng_zho": ("eng-zho", "zh"),
+            }
+            fd_name, target_field = fd_map[pack_id]
             url, version = await _resolve_freedict_url(fd_name)
             raw_file = dicts_dir() / f".dl_{pack_id}.tar.xz"
             await _download_to_file(url, raw_file, pack_id, spec.name, 5, 65)
             _set_rt(pack_id, "indexing", 68, "下载完成，正在解析词条…")
             count = await asyncio.to_thread(
-                _compile_freedict_tar, raw_file, spec.language_code, tmp_db, final_db, version, url, pack_id
+                _compile_freedict_tar, raw_file, spec.language_code, tmp_db, final_db, version, url, pack_id, target_field
+            )
+        elif pack_id in ("wiktionary_en_zh", "wiktionary_es_zh", "wiktionary_es_en"):
+            kty_map = {
+                "wiktionary_en_zh": ("en-zh", "zh"),
+                "wiktionary_es_zh": ("es-zh", "zh"),
+                "wiktionary_es_en": ("es-en", "en"),
+            }
+            pair, target_field = kty_map[pack_id]
+            url, version = await _resolve_kty_url(pair)
+            raw_file = dicts_dir() / f".dl_{pack_id}.zip"
+            await _download_to_file(url, raw_file, pack_id, spec.name, 5, 60)
+            _set_rt(pack_id, "indexing", 62, "下载完成，正在构建 Wiktionary 本地索引…")
+            count = await asyncio.to_thread(
+                _compile_yomitan_zip, raw_file, spec.language_code, target_field, tmp_db, final_db, version, url, pack_id
+            )
+        elif pack_id == "oewn_en":
+            url, version = await _resolve_oewn_url()
+            raw_file = dicts_dir() / f".dl_{pack_id}.zip"
+            await _download_to_file(url, raw_file, pack_id, spec.name, 5, 60)
+            _set_rt(pack_id, "indexing", 62, "下载完成，正在构建 WordNet 2026 本地索引…")
+            count = await asyncio.to_thread(
+                _compile_oewn_zip, raw_file, tmp_db, final_db, version, url, pack_id
             )
         else:
             raise RuntimeError(f"词典包 {pack_id} 不支持在线下载")

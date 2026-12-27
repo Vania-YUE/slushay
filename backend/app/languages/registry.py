@@ -82,6 +82,8 @@ RUSSIAN_ADAPTER = LanguageAdapter(
     translation_rules=(
         "Target source language is Russian (Русский). "
         "Keep Russian native filler/discourse nuances honest (e.g., ну, короче, прям). "
+        "Write natural, human-sounding Simplified Chinese with proper Chinese punctuation (，。？！、) matching spoken rhythm—avoid stiff translationese. "
+        "Use up-to-date contemporary Chinese terminology for modern tech, AI, business, and internet terms. "
         "Note grammatical case, verb aspect (perf/impf), and stress if relevant."
     ),
     grammar_rules=(
@@ -111,6 +113,8 @@ SPANISH_ADAPTER = LanguageAdapter(
     detect_expressions=detect_es_expressions,
     translation_rules=(
         "Target source language is Spanish (Español). "
+        "Write natural, human-sounding Simplified Chinese with clear Chinese punctuation (，。？！、) and idiomatic word order—never output unpunctuated walls of text or stiff literal translationese. "
+        "Use contemporary Chinese terms for modern tech, AI, social media, and business vocabulary, and infer modern meanings from context. "
         "Identify infinitive lemma, tense/mood (Indicativo/Subjuntivo/Condicional/Imperativo), "
         "gender/number, enclitic/pronominal forms, fixed idioms, and regional differences (Spain vs Latin America) when applicable."
     ),
@@ -141,8 +145,9 @@ ENGLISH_ADAPTER = LanguageAdapter(
     detect_expressions=detect_en_expressions,
     translation_rules=(
         "Target source language is English (British & American spoken English, podcasts, interviews). "
-        "Preserve natural spoken idioms, contractions (don't, gonna, wanna), phrasal verbs, and British/American nuances. "
-        "Translate faithfully into natural, idiomatic Simplified Chinese."
+        "Translate like an experienced human bilingual subtitle editor into vivid, natural, idiomatic Simplified Chinese with human warmth and clear Chinese punctuation (，。？！、)—even when the English transcript lacks punctuation. "
+        "Reorder clauses into natural Chinese flow, drop redundant pronouns and mechanical filler literalism (don't blindly repeat '你知道' for every 'you know'), and avoid overuse of '……'. "
+        "Always use current contemporary Chinese terminology for modern 2020s tech/AI/business/culture words (e.g., LLM=大语言模型, AI agent=智能体/AI 代理 rather than 代理商, hallucinate=产生幻觉, prompt=提示词, fine-tune=微调, deep learning=深度学习, podcast=播客)."
     ),
     grammar_rules=(
         "In context_note (in Simplified Chinese, concise), cover: exact contextual meaning, "

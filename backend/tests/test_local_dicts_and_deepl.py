@@ -270,3 +270,219 @@ def test_deepl_provider_native_translation(isolated_env, monkeypatch: pytest.Mon
     test_res = asyncio.run(translation.test_provider_connection(pid))
     assert test_res["ok"] is True
     assert test_res["sample"] == {"zh": "你好", "en": "Hello"}
+
+
+def test_new_en_es_offline_packs_yomitan_oewn_and_freedict_zh(isolated_env):
+    import json
+    import zipfile
+
+    tmp_path, _ = isolated_env
+
+    # Verify EN (>= 4 packs) and ES (>= 3 packs) catalog specs
+    en_ids = [p["id"] for p in local_dicts.list_packs("en")]
+    es_ids = [p["id"] for p in local_dicts.list_packs("es")]
+    assert {"ecdict", "wiktionary_en_zh", "oewn_en", "freedict_eng_zho"}.issubset(en_ids)
+    assert {"wiktionary_es_zh", "wiktionary_es_en", "freedict_spa_eng"}.issubset(es_ids)
+
+    # 1. Yomitan Wiktionary EN->ZH compile & lookup (modern words + wiki-markup stripping)
+    kty_en_zip = tmp_path / "kty_en_zh.zip"
+    with zipfile.ZipFile(kty_en_zip, "w") as zf:
+        zf.writestr("index.json", json.dumps({"revision": "2026.03.04"}))
+        zf.writestr(
+            "term_bank_1.json",
+            json.dumps(
+                [
+                    [
+                        "podcast",
+                        "",
+                        "",
+                        "n",
+                        0,
+                        [
+                            {
+                                "type": "structured-content",
+                                "content": [
+                                    {
+                                        "tag": "ol",
+                                        "data": {"content": "glosses"},
+                                        "content": [{"tag": "li", "content": [{"tag": "div", "content": ["播客"]}]}],
+                                    },
+                                    {"tag": "div", "data": {"content": "backlink"}, "content": ["Wiktionary"]},
+                                ],
+                            }
+                        ],
+                    ],
+                    [
+                        "hallucinate",
+                        "",
+                        "",
+                        "v",
+                        0,
+                        [
+                            {
+                                "type": "structured-content",
+                                "content": [
+                                    {
+                                        "tag": "ol",
+                                        "data": {"content": "glosses"},
+                                        "content": [{"tag": "li", "content": [{"tag": "div", "content": ["产生幻觉；使产生幻觉"]}]}],
+                                    }
+                                ],
+                            }
+                        ],
+                    ],
+                ],
+                ensure_ascii=False,
+            ),
+        )
+    en_zh_db = local_dicts.pack_db_path("wiktionary_en_zh")
+    cnt_en_zh = local_dicts._compile_yomitan_zip(
+        kty_en_zip, "en", "zh", en_zh_db.with_suffix(".db.tmp"), en_zh_db, "v1", "https://example.test/kty-en-zh.zip", "wiktionary_en_zh"
+    )
+    assert cnt_en_zh == 2
+
+    # 2. Open English WordNet 2026 compile & combined lookup with wiktionary_en_zh
+    oewn_zip = tmp_path / "oewn_2026.zip"
+    with zipfile.ZipFile(oewn_zip, "w") as zf:
+        zf.writestr(
+            "src/yaml/entries-p.json",
+            json.dumps({"podcast": {"n": {"pronunciation": [{"value": "ˈpɒdkɑːst"}]}}}),
+        )
+        zf.writestr(
+            "src/yaml/noun.communication.json",
+            json.dumps(
+                {
+                    "00001-n": {
+                        "partOfSpeech": "n",
+                        "members": ["podcast"],
+                        "definition": ["a digital audio file made available on the Internet"],
+                        "example": [{"text": "She hosts a weekly podcast."}],
+                    },
+                    "00002-n": {
+                        "partOfSpeech": "n",
+                        "members": ["LLM", "large language model"],
+                        "definition": ["a language model trained on extremely large amounts of data"],
+                    },
+                }
+            ),
+        )
+    oewn_db = local_dicts.pack_db_path("oewn_en")
+    cnt_oewn = local_dicts._compile_oewn_zip(
+        oewn_zip, oewn_db.with_suffix(".db.tmp"), oewn_db, "2026-edition", "https://example.test/oewn.zip", "oewn_en"
+    )
+    assert cnt_oewn == 3
+
+    pod_hit = local_dicts.lookup_local_dictionaries("podcast", "en")
+    assert pod_hit is not None
+    assert "播客" in pod_hit["zh"]
+    assert "digital audio file" in pod_hit["en"]
+    assert pod_hit["phonetic"] == "/ˈpɒdkɑːst/"
+    assert pod_hit["examples"] == ["She hosts a weekly podcast."]
+    assert "Wiktionary 英汉" in pod_hit["sources"]
+    assert "WordNet 2026" in pod_hit["sources"]
+
+    # 3. Spanish Wiktionary ES->ZH + ES->EN dual offline lookup with diacritic isolation
+    kty_es_zh_zip = tmp_path / "kty_es_zh.zip"
+    with zipfile.ZipFile(kty_es_zh_zip, "w") as zf:
+        zf.writestr("index.json", json.dumps({"revision": "2026.03.04"}))
+        zf.writestr(
+            "term_bank_1.json",
+            json.dumps(
+                [
+                    [
+                        "hospital",
+                        "",
+                        "",
+                        "n",
+                        0,
+                        [
+                            {
+                                "type": "structured-content",
+                                "content": [
+                                    {
+                                        "tag": "ol",
+                                        "data": {"content": "glosses"},
+                                        "content": [{"tag": "li", "content": [{"tag": "div", "content": ["*名詞\n*#醫院"]}]}],
+                                    }
+                                ],
+                            }
+                        ],
+                    ],
+                    [
+                        "año",
+                        "",
+                        "",
+                        "n",
+                        0,
+                        [
+                            {
+                                "type": "structured-content",
+                                "content": [
+                                    {
+                                        "tag": "ol",
+                                        "data": {"content": "glosses"},
+                                        "content": [{"tag": "li", "content": [{"tag": "div", "content": ["年；岁"]}]}],
+                                    }
+                                ],
+                            }
+                        ],
+                    ],
+                ],
+                ensure_ascii=False,
+            ),
+        )
+    kty_es_en_zip = tmp_path / "kty_es_en.zip"
+    with zipfile.ZipFile(kty_es_en_zip, "w") as zf:
+        zf.writestr("index.json", json.dumps({"revision": "2026.03.04"}))
+        zf.writestr(
+            "term_bank_1.json",
+            json.dumps(
+                [
+                    [
+                        "año",
+                        "",
+                        "",
+                        "n",
+                        0,
+                        [
+                            {
+                                "type": "structured-content",
+                                "content": [
+                                    {
+                                        "tag": "ol",
+                                        "data": {"content": "glosses"},
+                                        "content": [{"tag": "li", "content": [{"tag": "div", "content": ["year"]}]}],
+                                    }
+                                ],
+                            }
+                        ],
+                    ]
+                ],
+                ensure_ascii=False,
+            ),
+        )
+    es_zh_db = local_dicts.pack_db_path("wiktionary_es_zh")
+    es_en_db = local_dicts.pack_db_path("wiktionary_es_en")
+    assert local_dicts._compile_yomitan_zip(kty_es_zh_zip, "es", "zh", es_zh_db.with_suffix(".db.tmp"), es_zh_db, "v1", "u", "wiktionary_es_zh") == 2
+    assert local_dicts._compile_yomitan_zip(kty_es_en_zip, "es", "en", es_en_db.with_suffix(".db.tmp"), es_en_db, "v1", "u", "wiktionary_es_en") == 1
+
+    hosp_hit = local_dicts.lookup_local_dictionaries("hospital", "es")
+    assert hosp_hit is not None and hosp_hit["zh"] == "醫院" and "*名詞" not in hosp_hit["zh"]
+    ano_tilde_hit = local_dicts.lookup_local_dictionaries("año", "es")
+    assert ano_tilde_hit is not None and "年" in ano_tilde_hit["zh"] and ano_tilde_hit["en"] == "year"
+    assert local_dicts.lookup_local_dictionaries("ano", "es") is None
+
+    # 4. FreeDict eng-zho writes into zh field
+    tei_en_zh = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <TEI><text><body>
+      <entry><form><orth>algorithm</orth></form><sense><cit type="trans"><quote>\xe7\xae\x97\xe6\xb3\x95</quote></cit></sense></entry>
+    </body></text></TEI>"""
+    fd_items = local_dicts.parse_freedict_tei_bytes(tei_en_zh, "en", target_field="zh")
+    assert fd_items[0]["zh"] == "算法" and fd_items[0]["en"] == ""
+
+    # 5. Free ZH punctuation & modern EN->ZH MT polish
+    assert "AI intelligent agents" in translation._prepare_en_for_free_mt("AI agents are changing work.")
+    assert "ChatGPT" in translation._prepare_en_for_free_mt("Chat GPT versus Wikipedia")
+    polished = translation._polish_free_zh_punctuation("所以um我们发现最有用的方法是看任务而不是整个职业杰夫*辛顿着名")
+    assert "um" not in polished and "着名" not in polished and "著名" in polished and "杰夫·辛顿" in polished
+    assert "，而不是" in polished
