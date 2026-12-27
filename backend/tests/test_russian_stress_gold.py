@@ -2,8 +2,15 @@
 
 from time import perf_counter
 
+import pytest
+
 from app.db import get_conn, init_db
-from app.services.russian_stress import RussianStressResolver, candidates, plain
+from app.services.russian_stress import LEXICON as RU_STRESS_LEXICON, RussianStressResolver, candidates, plain
+
+_SKIP_NO_STRESS_LEXICON = pytest.mark.skipif(
+    not RU_STRESS_LEXICON.exists(),
+    reason="Requires offline Russian stress lexicon (data/ru_stress_lexicon.db)",
+)
 
 COMMON = """
 бу́дьте бы́ло бы́ли скажи́те сказа́л сказа́ла сказа́ло сказа́ли
@@ -115,6 +122,7 @@ PAIRS = """
 """.strip().splitlines()
 
 
+@_SKIP_NO_STRESS_LEXICON
 def test_gold(tmp_path):
     path = tmp_path / "gold.db"
     init_db(path)
@@ -165,6 +173,7 @@ def test_gold(tmp_path):
     ]
 
 
+@_SKIP_NO_STRESS_LEXICON
 def test_unicode_and_unknown():
     resolver = RussianStressResolver()
     for word, form, idx in [

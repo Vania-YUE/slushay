@@ -34,7 +34,7 @@ done
 
 if [[ "$REBUILD" -eq 1 || ! -f "$ROOT_DIR/frontend/dist/index.html" ]]; then
   if ! command -v npm >/dev/null 2>&1; then
-    echo "Error: Node.js / npm is required to build the frontend. Install Node.js 20+ first." >&2
+    echo "Error: Node.js / npm is required to build the frontend. Install Node.js 22+ first." >&2
     exit 1
   fi
   echo "[Slushay] Building frontend..."
@@ -51,18 +51,28 @@ cd "$ROOT_DIR/backend"
 PYTHON_BIN="$ROOT_DIR/backend/.venv/bin/python"
 
 if [[ ! -x "$PYTHON_BIN" ]]; then
-  if ! command -v uv >/dev/null 2>&1; then
-    echo "Error: uv is required to install Python dependencies. Install from https://docs.astral.sh/uv/" >&2
+  if command -v uv >/dev/null 2>&1; then
+    echo "[Slushay] Setting up Python virtual environment via uv..."
+    uv sync
+  elif command -v python3 >/dev/null 2>&1; then
+    echo "[Slushay] uv not found; setting up Python virtual environment via python3 -m venv + pip..."
+    python3 -m venv "$ROOT_DIR/backend/.venv"
+    REQ_TMP="$(mktemp)"
+    trap 'rm -f "$REQ_TMP"' EXIT
+    "$PYTHON_BIN" -c "import pathlib, sys, tomllib; deps = tomllib.loads(pathlib.Path('pyproject.toml').read_text('utf-8'))['project']['dependencies']; pathlib.Path(sys.argv[1]).write_text('\n'.join(deps) + '\n', encoding='utf-8')" "$REQ_TMP"
+    "$PYTHON_BIN" -m pip install -r "$REQ_TMP"
+    rm -f "$REQ_TMP"
+    trap - EXIT
+  else
+    echo "Error: Neither uv nor python3 (3.11+) was found. Install Python 3.11+ or uv first." >&2
     exit 1
   fi
-  echo "[Slushay] Setting up Python virtual environment via uv..."
-  uv sync
 fi
 
 if [[ ! -f "$ROOT_DIR/data/ru_stress_lexicon.db" ]]; then
   echo "[Slushay] Tip: Offline Russian stress dictionary not found yet."
   echo "          To enable verified offline Russian stress marks, run once:"
-  echo "          cd \"$ROOT_DIR/backend\" && uv run python scripts/build_ru_stress_lexicon.py"
+  echo "          cd \"$ROOT_DIR/backend\" && .venv/bin/python scripts/build_ru_stress_lexicon.py"
 fi
 
 URL="http://127.0.0.1:${PORT}"

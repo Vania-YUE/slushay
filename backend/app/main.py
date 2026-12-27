@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from app.db import ROOT_DIR, init_db
 from app.routers import auth, backup, captions, catalog, corpus, nlp, translate, videos
 from app.schemas import UpdateIgnoreRequest, YouTubeProxyTestRequest, YouTubeSettingsUpdate
+from app.version import APP_VERSION
 
 
 def build_allowed_origins() -> list[str]:
@@ -79,7 +80,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Слушай API",
-    version="0.1.0",
+    version=APP_VERSION,
     lifespan=lifespan,
 )
 
@@ -203,8 +204,8 @@ if FRONTEND_DIST.exists():
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
-        if full_path.startswith("api/"):
-            return {"detail": "Not found"}
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
         candidate = (FRONTEND_DIST / full_path).resolve()
         if candidate.is_relative_to(FRONTEND_DIST.resolve()) and candidate.is_file():
             return FileResponse(str(candidate))

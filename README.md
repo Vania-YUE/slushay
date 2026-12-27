@@ -206,7 +206,7 @@ docker compose -f docker-compose.local.yml exec app python scripts/build_ru_stre
 <details>
 <summary><strong>展开查看 macOS / Linux 与 Windows 源码启动命令</strong></summary>
 
-**环境要求 / Prerequisites**: Python 3.11+ (3.12 recommended), Node.js 20+, [`uv`](https://docs.astral.sh/uv/).
+**环境要求 / Prerequisites**: Python 3.11+ (3.12 recommended), Node.js 22+ (24+ for Android `cap:sync`), [`uv`](https://docs.astral.sh/uv/) (optional; `start.sh` falls back to `python3 -m venv` + `pip`).
 
 ```bash
 # macOS / Linux

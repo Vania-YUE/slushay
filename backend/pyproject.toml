@@ -1,6 +1,6 @@
 [project]
 name = "slushay-backend"
-version = "0.1.0"
+version = "1.0.3"
 description = "Слушай — Local-first Russian Language Learning Platform Backend"
 requires-python = ">=3.11"
 dependencies = [
@@ -27,3 +27,6 @@ dependencies = [
 dev = [
     "pytest>=8.3.0",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

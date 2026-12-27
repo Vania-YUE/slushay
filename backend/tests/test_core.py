@@ -17,7 +17,13 @@ from app.services.captions import (
     resegment_raw_cues,
 )
 from app.services.russian_nlp import analyze_word, detect_colloquial_expressions
+from app.services.russian_stress import LEXICON as RU_STRESS_LEXICON
 from app.services.translation import translate_text
+
+_SKIP_NO_STRESS_LEXICON = pytest.mark.skipif(
+    not RU_STRESS_LEXICON.exists(),
+    reason="Requires offline Russian stress lexicon (data/ru_stress_lexicon.db)",
+)
 
 
 @pytest.fixture()
@@ -28,6 +34,13 @@ def temp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.services.youtube.enqueue", lambda *args, **kwargs: None)
     init_db(db_file)
     return db_file
+
+
+def test_unknown_api_route_returns_404():
+    client = TestClient(app)
+    res = client.get("/api/nonexistent")
+    assert res.status_code == 404
+    assert res.json()["detail"].lower() == "not found"
 
 
 def test_srt_vtt_and_error_handling():
@@ -68,6 +81,7 @@ def test_interval_alignment_different_line_counts():
     assert aligned[2] == "第二句"
 
 
+@_SKIP_NO_STRESS_LEXICON
 def test_poc3_russian_morphology_and_homographs():
     r1 = analyze_word("человеком", "Я познакомился с интересным человеком.")
     assert r1["primary"]["lemma"] == "человек"
@@ -160,6 +174,7 @@ def test_api_end_to_end_lemma_search_and_backup(temp_db: Path):
     assert len(client.get("/api/videos").json()) == 1
 
 
+@_SKIP_NO_STRESS_LEXICON
 def test_m4_stress_lexicon_yo_and_colloquial_detection():
     # Expanded stress lexicon
     r_stress = analyze_word("человеком", "Я познакомился с интересным человеком.")

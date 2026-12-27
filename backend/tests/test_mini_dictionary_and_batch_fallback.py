@@ -7,7 +7,12 @@ import pytest
 
 from app.db import get_conn, init_db, utc_now
 from app.services import translation
-from app.services.russian_nlp import analyze_word
+from app.services.russian_nlp import _GLOSS_DB_PATH, analyze_word
+
+_SKIP_NO_GLOSS_DB = pytest.mark.skipif(
+    not _GLOSS_DB_PATH.exists(),
+    reason="Requires offline OpenRussian gloss lexicon (data/ru_gloss_lexicon.db)",
+)
 
 
 @pytest.fixture()
@@ -113,6 +118,7 @@ def test_mini_dictionary_paradigm_table_for_noun_and_verb():
     assert "я" in labels and "мы" in labels and "过去时" in labels
 
 
+@_SKIP_NO_GLOSS_DB
 def test_russian_acronym_protection_and_openrussian_gloss(temp_db: Path):
     from app.services.russian_nlp import lookup_openrussian_gloss
 
@@ -149,6 +155,7 @@ def test_translation_quality_validator_rejects_corrupted_outputs():
     assert translation.is_valid_translation("К 2030 году ИИ будет умнее всего человечества.", "By 2030, AI will be smarter than all of humanity.", "ru", "en") is True
 
 
+@_SKIP_NO_GLOSS_DB
 def test_hover_builtin_only_skips_paid_ai_and_merges_zh_en(temp_db: Path, monkeypatch: pytest.MonkeyPatch):
     now = utc_now()
     with get_conn() as conn:

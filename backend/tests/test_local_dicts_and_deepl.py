@@ -8,6 +8,7 @@ import pytest
 
 from app.db import get_conn, init_db, utc_now
 from app.services import local_dicts, translation
+from app.services.russian_nlp import _GLOSS_DB_PATH
 
 
 @pytest.fixture()
@@ -144,6 +145,10 @@ def test_ecdict_and_freedict_spanish_diacritic_isolation(isolated_env):
     assert "ano" not in by_norm
 
 
+@pytest.mark.skipif(
+    not _GLOSS_DB_PATH.exists(),
+    reason="Requires offline OpenRussian gloss lexicon (data/ru_gloss_lexicon.db)",
+)
 def test_translate_text_local_pack_bypasses_slow_remote_and_ai(isolated_env, monkeypatch: pytest.MonkeyPatch):
     tmp_path, _ = isolated_env
     now = utc_now()

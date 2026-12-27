@@ -7,6 +7,7 @@ from app.db import get_conn
 from app.main import app
 from app.routers import captions
 from app.services.captions import ParsedCue, PreparedSentence, TimedWord
+from app.services.russian_stress import LEXICON as RU_STRESS_LEXICON
 from app.services.segmenter import SemanticSentenceSegmenter, SentenceIntegrityValidator
 from app.services.youtube import TrackBundle
 
@@ -179,6 +180,10 @@ def test_upgrade(video, monkeypatch):
     assert before[1] == snapshot(vid)[1]
 
 
+@pytest.mark.skipif(
+    not RU_STRESS_LEXICON.exists(),
+    reason="Requires offline Russian stress lexicon (data/ru_stress_lexicon.db)",
+)
 def test_override(video):
     client, url, vid = video
     endpoint = "/api/nlp/stress/override"
