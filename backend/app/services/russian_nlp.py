@@ -10,7 +10,7 @@ import pymorphy3
 
 from app.db import get_db_path
 
-from .russian_stress import RussianStressResolver, links
+from .russian_stress import CUES, RussianStressResolver, links, plain as stress_plain
 
 _GLOSS_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "ru_gloss_lexicon.db"
 
@@ -1358,6 +1358,17 @@ def _build_paradigm_table(parse_obj: Any, resolver: RussianStressResolver | None
     return []
 
 
+_HOMOGRAPH_CUES_LEMMAS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
+    "плачу": (("плакать", "VERB"), ("платить", "VERB")),
+    "стоит": (("стоить", "VERB"), ("стоять", "VERB")),
+    "стоят": (("стоить", "VERB"), ("стоять", "VERB")),
+    "стою": (("стоить", "VERB"), ("стоять", "VERB")),
+    "уже": (("узкий", "COMP"), ("уже", "ADVB")),
+    "дорога": (("дорога", "NOUN"), ("дорогой", "ADJS")),
+    "дома": (("дома", "ADVB"), ("дом", "NOUN")),
+}
+
+
 def analyze_word(
     word: str, sentence: str = "", include_paradigm: bool = True, *, resolver=None
 ) -> dict[str, Any]:
@@ -1526,6 +1537,36 @@ def analyze_word(
                 selected_idx = idx
                 disambiguation_note = "词典与语境匹配 " + detail["lemma"]
                 break
+
+    # Fallback homograph heuristics when offline stress lexicon is absent or unresolved
+    if not disambiguation_note and len({c["lemma"] for c in candidates}) > 1:
+        if sentence and clean in _HOMOGRAPH_CUES_LEMMAS and clean in CUES:
+            ctx_text = stress_plain(sentence).replace("ё", "е").replace(",", "")
+            if len(re.findall(r"\b" + re.escape(clean) + r"\b", ctx_text)) == 1:
+                hits = [
+                    bool(re.search(r"\b(?:" + pattern + ")", ctx_text))
+                    for pattern in CUES[clean]
+                ]
+                if sum(hits) == 1:
+                    target_lemma, target_pos = _HOMOGRAPH_CUES_LEMMAS[clean][1 if hits[1] else 0]
+                    for idx, cand in enumerate(candidates):
+                        if cand["lemma"] == target_lemma and (not target_pos or cand["pos"] == target_pos):
+                            selected_idx = idx
+                            disambiguation_note = "语境启发式匹配 " + target_lemma
+                            break
+                    else:
+                        for idx, cand in enumerate(candidates):
+                            if cand["lemma"] == target_lemma:
+                                selected_idx = idx
+                                disambiguation_note = "语境启发式匹配 " + target_lemma
+                                break
+        if not disambiguation_note and clean == "плачу" and candidates[selected_idx]["lemma"] == "плач":
+            # Prefer common verbs (платить / плакать) over obscure dative noun плач on score ties,
+            # while keeping is_ambiguous=True and preserving all candidates.
+            for idx, cand in enumerate(candidates):
+                if cand["pos"] == "VERB" and cand["lemma"] in ("платить", "плакать"):
+                    selected_idx = idx
+                    break
 
     primary = candidates[selected_idx]
     distinct_lemmas = {c["lemma"] for c in candidates}

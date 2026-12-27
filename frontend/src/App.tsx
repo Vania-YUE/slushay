@@ -1,14 +1,23 @@
 import { preferences, type Account } from './api/session';
 import { Skeleton, Tooltips } from './components/Studio';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { api } from './api/client';
-import { CorpusDrawer } from './components/CorpusDrawer';
 import { LibraryView } from './components/LibraryView';
-import { SettingsModal } from './components/SettingsModal';
 import { UpdateBanner } from './components/UpdateBanner';
-import { WorkbenchView } from './components/WorkbenchView';
-import { LiterarySplashOverlay } from './splash/LiterarySplashOverlay';
 import type { LiteraryTheme } from './splash/literaryThemes';
+
+const WorkbenchView = lazy(() =>
+  import('./components/WorkbenchView').then((m) => ({ default: m.WorkbenchView })),
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const CorpusDrawer = lazy(() =>
+  import('./components/CorpusDrawer').then((m) => ({ default: m.CorpusDrawer })),
+);
+const LiterarySplashOverlay = lazy(() =>
+  import('./splash/LiterarySplashOverlay').then((m) => ({ default: m.LiterarySplashOverlay })),
+);
 import { primeSplashAudio } from './splash/pixelAudio';
 import {
   isSplashEnabled,
@@ -274,68 +283,74 @@ export function App({ user }: { user: Account }) {
           onOpenCorpus={() => setShowCorpus(true)}
         />
       ) : (
-        <WorkbenchView
-          key={navigation}
-          user={user}
-          catalogTopics={catalogTopics}
-          videoId={activeVideoId}
-          initialSeekMs={initialSeekMs}
-          languages={languages}
-          activeLanguage={activeLanguage}
-          dark={dark}
-          pauseOnLookup={pauseOnLookup}
-          splashDocking={splashBrandHidden}
-          splashLanded={splashBrandLanded}
-          onSyncLanguage={setActiveLanguage}
-          onToggleDark={handleToggleDark}
-          onBack={() => {
-            if(libraryFilter !== 'all') setLibraryFilter(activeLanguage);
-            history.replaceState(null,'',location.pathname);
-            setActiveSplash(null);
-            setSplashBrandHidden(false);
-            setSplashBrandLanded(false);
-            setActiveVideoId(null);
-            refreshVideos();
-          }}
-          onOpenSettings={() => setSettingsTab('account')}
-          onOpenCorpus={() => setShowCorpus(true)}
-        />
+        <Suspense fallback={<Skeleton />}>
+          <WorkbenchView
+            key={navigation}
+            user={user}
+            catalogTopics={catalogTopics}
+            videoId={activeVideoId}
+            initialSeekMs={initialSeekMs}
+            languages={languages}
+            activeLanguage={activeLanguage}
+            dark={dark}
+            pauseOnLookup={pauseOnLookup}
+            splashDocking={splashBrandHidden}
+            splashLanded={splashBrandLanded}
+            onSyncLanguage={setActiveLanguage}
+            onToggleDark={handleToggleDark}
+            onBack={() => {
+              if(libraryFilter !== 'all') setLibraryFilter(activeLanguage);
+              history.replaceState(null,'',location.pathname);
+              setActiveSplash(null);
+              setSplashBrandHidden(false);
+              setSplashBrandLanded(false);
+              setActiveVideoId(null);
+              refreshVideos();
+            }}
+            onOpenSettings={() => setSettingsTab('account')}
+            onOpenCorpus={() => setShowCorpus(true)}
+          />
+        </Suspense>
       )}
 
       {activeSplash && activeVideoId !== null && (
-        <LiterarySplashOverlay
-          key={activeSplash.key}
-          theme={activeSplash.theme}
-          soundEnabled={splashSound}
-          dark={dark}
-          onRevealTargetBrand={revealWorkbenchBrand}
-          onFinish={() => {
-            setSplashBrandHidden(false);
-            setActiveSplash(null);
-          }}
-        />
+        <Suspense fallback={null}>
+          <LiterarySplashOverlay
+            key={activeSplash.key}
+            theme={activeSplash.theme}
+            soundEnabled={splashSound}
+            dark={dark}
+            onRevealTargetBrand={revealWorkbenchBrand}
+            onFinish={() => {
+              setSplashBrandHidden(false);
+              setActiveSplash(null);
+            }}
+          />
+        </Suspense>
       )}
 
       {settingsTab && (
-        <SettingsModal
-          initialTab={settingsTab}
-          user={user}
-          activeLanguage={activeLanguage}
-          pauseOnLookup={pauseOnLookup}
-          onChangePauseOnLookup={setPauseOnLookup}
-          readingFont={readingFont}
-          onChangeReadingFont={setReadingFont}
-          splashEnabled={splashEnabled}
-          onChangeSplashEnabled={setSplashEnabled}
-          splashSound={splashSound}
-          onChangeSplashSound={setSplashSound}
-          updateStatus={updateStatus}
-          onUpdateStatusChange={(next) => {
-            setUpdateStatus(next);
-            setUpdateBannerDismissed(false);
-          }}
-          onClose={() => setSettingsTab(null)}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            initialTab={settingsTab}
+            user={user}
+            activeLanguage={activeLanguage}
+            pauseOnLookup={pauseOnLookup}
+            onChangePauseOnLookup={setPauseOnLookup}
+            readingFont={readingFont}
+            onChangeReadingFont={setReadingFont}
+            splashEnabled={splashEnabled}
+            onChangeSplashEnabled={setSplashEnabled}
+            splashSound={splashSound}
+            onChangeSplashSound={setSplashSound}
+            updateStatus={updateStatus}
+            onUpdateStatusChange={(next) => {
+              setUpdateStatus(next);
+              setUpdateBannerDismissed(false);
+            }}
+            onClose={() => setSettingsTab(null)}
+          />
+        </Suspense>
       )}
 
       {user.role === 'admin' && !updateBannerDismissed && (
@@ -347,13 +362,15 @@ export function App({ user }: { user: Account }) {
       )}
 
       {showCorpus && (
-        <CorpusDrawer
-          activeLanguage={activeLanguage}
-          currentVideoId={activeVideoId ?? undefined}
-          onChangeLanguage={handleSelectLanguage}
-          onJumpToVideoSentence={(vid, ms) => { setShowCorpus(false); handleOpenVideo(vid, ms); }}
-          onClose={() => setShowCorpus(false)}
-        />
+        <Suspense fallback={null}>
+          <CorpusDrawer
+            activeLanguage={activeLanguage}
+            currentVideoId={activeVideoId ?? undefined}
+            onChangeLanguage={handleSelectLanguage}
+            onJumpToVideoSentence={(vid, ms) => { setShowCorpus(false); handleOpenVideo(vid, ms); }}
+            onClose={() => setShowCorpus(false)}
+          />
+        </Suspense>
       )}
     </>
   );

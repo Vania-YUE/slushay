@@ -363,7 +363,7 @@ def vocabulary_stats(video_id: int | None = None, language_code: str | None = No
     }
 
 @router.get("/notes")
-def sentence_notes(language_code: Literal["ru", "es", "en", "all"]):
+def sentence_notes(language_code: Literal["ru", "es", "en", "all"] = "all"):
     uid = user_id()
     with get_conn() as conn:
         rows = conn.execute(
@@ -386,7 +386,7 @@ def sentence_notes(language_code: Literal["ru", "es", "en", "all"]):
 
 
 @router.get("/review")
-def due_items(language_code: Literal["ru", "es", "en", "all"]):
+def due_items(language_code: Literal["ru", "es", "en", "all"] = "all"):
     """Oldest due words first, then new material. Limit a study round to 20."""
     with get_conn() as conn:
         rows = conn.execute(

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 
 class VideoCreate(BaseModel):
@@ -160,8 +160,10 @@ class DictionarySourceCreate(BaseModel):
 
 
 class CorpusItemCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     item_type: Literal["word", "phrase", "expression", "sentence", "note"] = "word"
-    text_ru: str
+    text_ru: str = Field(min_length=1)
     language_code: Literal["ru", "en", "es"] = "ru"
     lemma_text: str = ""
     word_form_text: str = ""
@@ -176,6 +178,30 @@ class CorpusItemCreate(BaseModel):
     timestamp_ms: int = 0
     mastery_status: Literal["New", "Learning", "Reviewing", "Known", "Ignored"] = "Learning"
     note: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_aliases(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        if "text" in out:
+            alias_text = out.pop("text")
+            if not str(out.get("text_ru") or "").strip():
+                out["text_ru"] = alias_text
+        if isinstance(out.get("text_ru"), str):
+            out["text_ru"] = out["text_ru"].strip()
+        for alias in ("translation_zh", "text_zh", "gloss_zh"):
+            if alias in out:
+                val = out.pop(alias)
+                if not str(out.get("meaning_zh") or "").strip() and val is not None:
+                    out["meaning_zh"] = str(val)
+        for alias in ("translation_en", "text_en", "gloss_en"):
+            if alias in out:
+                val = out.pop(alias)
+                if not str(out.get("meaning_en") or "").strip() and val is not None:
+                    out["meaning_en"] = str(val)
+        return out
 
 
 class CorpusItemUpdate(BaseModel):

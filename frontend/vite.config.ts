@@ -24,6 +24,22 @@ export default defineConfig({
         source: worker.replace('__SLUSHAY_SHELL__', JSON.stringify({ cacheName, files })) });
     },
   }],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('lucide-react')) return 'vendor-icons';
+          if (id.includes('@capacitor/')) return 'vendor-capacitor';
+          if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')
+              || id.includes('\\react\\') || id.includes('\\react-dom\\') || id.includes('\\scheduler\\')) {
+            return 'vendor-react';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,

@@ -227,3 +227,105 @@ def test_cancel_after_first_upload_keeps_only_actual_usage(tmp_path, monkeypatch
     assert billing.quota()["asr"]["used"] == 1
     with billing.reserve("asr", 1):
         pass
+
+
+def test_bilibili_412_html_and_non_json_raises_blocked_not_internal_error(monkeypatch):
+    from app.services.media_sources.bilibili_provider import (
+        BilibiliRequestBlockedError,
+        _WBI_CACHE,
+    )
+    from app.services.youtube import classify_caption_error
+
+    _WBI_CACHE.clear()
+    provider = BilibiliProvider()
+    ref = registry.detect_media_source("BV1xx411c7mD")
+
+    # 1. HTTP 412 anti-bot response
+    resp_412 = requests.Response()
+    resp_412.status_code = 412
+    resp_412._content = b"<html><body>412 Precondition Failed</body></html>"
+    monkeypatch.setattr(requests.Session, "get", lambda *a, **kw: resp_412)
+    with pytest.raises(BilibiliRequestBlockedError) as exc_412:
+        provider.fetch_metadata(ref)
+    code, msg = classify_caption_error(exc_412.value)
+    assert code == "REQUEST_BLOCKED" and "412" in msg
+
+    # 2. HTTP 200 HTML block page (response.json() raises ValueError)
+    resp_html = requests.Response()
+    resp_html.status_code = 200
+    resp_html._content = b"<!DOCTYPE html><html><body>blocked</body></html>"
+    monkeypatch.setattr(requests.Session, "get", lambda *a, **kw: resp_html)
+    with pytest.raises(BilibiliRequestBlockedError) as exc_html:
+        provider.fetch_metadata(ref)
+    code2, msg2 = classify_caption_error(exc_html.value)
+    assert code2 == "REQUEST_BLOCKED" and "HTML" in msg2
+
+
+def test_bilibili_wbi_signing_and_caption_error_distinction(monkeypatch):
+    from app.services.media_sources.bilibili_provider import (
+        BilibiliLoginRequiredError,
+        BilibiliRequestBlockedError,
+        _WBI_CACHE,
+        sign_wbi_params,
+    )
+    from app.services.youtube import classify_caption_error
+
+    _WBI_CACHE.clear()
+    signed = sign_wbi_params({"aid": 123, "cid": 46}, "a" * 32, wts=1700000000)
+    assert signed["wts"] == "1700000000" and len(signed["w_rid"]) == 32
+
+    seen_wbi_params = {}
+
+    def fake_get(session, url, params=None, **kwargs):
+        resp = requests.Response()
+        resp.status_code = 200
+        if url.endswith("/nav"):
+            body = {
+                "code": 0,
+                "data": {
+                    "wbi_img": {
+                        "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                        "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+                    }
+                },
+            }
+        elif url.endswith("/view"):
+            body = {"code": 0, "data": {"aid": 123, "pages": [{"cid": 46}]}}
+        elif url.endswith("/wbi/v2"):
+            seen_wbi_params.update(params or {})
+            body = {"code": 0, "data": {"subtitle": {"subtitles": []}}}
+        else:
+            raise AssertionError(f"unexpected url: {url}")
+        import json as _json
+        resp._content = _json.dumps(body).encode("utf-8")
+        return resp
+
+    monkeypatch.setattr(requests.Session, "get", fake_get)
+    provider = BilibiliProvider()
+    ref = registry.detect_media_source("av123")
+
+    # Genuinely no CC subtitles -> returns None and sends WBI signature params
+    assert provider.fetch_captions(ref, "ru") is None
+    assert "w_rid" in seen_wbi_params and "wts" in seen_wbi_params
+
+    # Blocked (-352) must raise BilibiliRequestBlockedError (not silently return None)
+    def blocked_api(url, params, proxy):
+        if url.endswith("/view"):
+            return {"code": 0, "data": {"aid": 123, "pages": [{"cid": 46}]}}
+        raise BilibiliRequestBlockedError("B 站接口触发风控或鉴权限制（code=-352）")
+
+    monkeypatch.setattr(provider, "_json", blocked_api)
+    with pytest.raises(BilibiliRequestBlockedError) as exc_blk:
+        provider.fetch_captions(ref, "ru")
+    assert classify_caption_error(exc_blk.value)[0] == "REQUEST_BLOCKED"
+
+    # Login required (need_login_subtitle=True with no SESSDATA) must raise BilibiliLoginRequiredError
+    def login_api(url, params, proxy):
+        if url.endswith("/view"):
+            return {"code": 0, "data": {"aid": 123, "pages": [{"cid": 46}]}}
+        return {"code": 0, "data": {"need_login_subtitle": True, "subtitle": {"subtitles": []}}}
+
+    monkeypatch.setattr(provider, "_json", login_api)
+    with pytest.raises(BilibiliLoginRequiredError) as exc_login:
+        provider.fetch_captions(ref, "ru")
+    assert classify_caption_error(exc_login.value)[0] == "LOGIN_REQUIRED"

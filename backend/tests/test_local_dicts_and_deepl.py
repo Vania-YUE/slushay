@@ -491,3 +491,36 @@ def test_new_en_es_offline_packs_yomitan_oewn_and_freedict_zh(isolated_env):
     polished = translation._polish_free_zh_punctuation("所以um我们发现最有用的方法是看任务而不是整个职业杰夫*辛顿着名")
     assert "um" not in polished and "着名" not in polished and "著名" in polished and "杰夫·辛顿" in polished
     assert "，而不是" in polished
+
+
+def test_openrussian_pack_status_consistency(isolated_env, monkeypatch: pytest.MonkeyPatch):
+    tmp_path, _ = isolated_env
+    missing_gloss = tmp_path / "missing_ru_gloss_lexicon.db"
+    monkeypatch.setattr(local_dicts, "get_gloss_db_path", lambda: missing_gloss)
+
+    # When ru_gloss_lexicon.db is missing: never report builtin=True alongside installed=False
+    st_missing = local_dicts.get_pack_status("openrussian")
+    assert st_missing["installed"] is False
+    assert st_missing["builtin"] is False
+    assert st_missing["enabled"] is False
+    assert st_missing["entry_count"] == 0
+    assert st_missing["state"] == "not_installed"
+    assert st_missing["message"]
+
+    # When ru_gloss_lexicon.db exists: builtin=True, installed=True, entry_count > 0
+    import sqlite3 as _sqlite3
+
+    present_gloss = tmp_path / "ru_gloss_lexicon.db"
+    conn = _sqlite3.connect(str(present_gloss))
+    conn.execute("CREATE TABLE lexicon_glosses(normalized TEXT, lemma TEXT, accented TEXT, pos TEXT, translations_en TEXT)")
+    conn.execute("INSERT INTO lexicon_glosses VALUES ('мир', 'мир', 'мир', 'nouns', 'world; peace')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(local_dicts, "get_gloss_db_path", lambda: present_gloss)
+
+    st_ready = local_dicts.get_pack_status("openrussian")
+    assert st_ready["installed"] is True
+    assert st_ready["builtin"] is True
+    assert st_ready["enabled"] is True
+    assert st_ready["entry_count"] == 1
+    assert st_ready["state"] == "ready"

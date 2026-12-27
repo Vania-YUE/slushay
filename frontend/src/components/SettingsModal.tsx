@@ -475,6 +475,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             >
                               {pack.direction}
                             </span>
+                            {pack.builtin && pack.installed && (
+                              <span
+                                className="text-[11px] px-1.5 py-0.5 rounded border"
+                                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                              >
+                                内置
+                              </span>
+                            )}
                             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
                               {pack.installed
                                 ? `${pack.entry_count.toLocaleString()} 词条 · ${pack.disk_size_mb} MB`
@@ -539,6 +547,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
                           <div className="text-xs" style={{ color: 'var(--text-muted)' }}>{pack.message}</div>
                         </div>
+                      )}
+                      {pack.state === 'not_installed' && pack.message && (
+                        <div className="text-xs" style={{ color: 'var(--text-muted)' }}>{pack.message}</div>
                       )}
                       {pack.state === 'error' && pack.message && (
                         <div className="text-xs text-red-500" role="alert">{pack.message}</div>

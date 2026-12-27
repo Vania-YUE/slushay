@@ -331,6 +331,12 @@ class RussianStressResolver:
             result = self.result(
                 surface, info["lemma"], form, SOURCE, info["sourceReference"]
             )
+        elif not choices and word.count("ё") == 1 and ACUTE not in surface:
+            # Russian orthography guarantee: a single 'ё' in a word is always stressed,
+            # even when the offline OpenRussian stress lexicon has not been built yet.
+            result = self.result(
+                surface, lemma, word, "Russian Orthography (ё rule)", "rule:yo"
+            )
         else:
             result = self.result(surface, lemma, "", SOURCE if rows else "", "")
             if choices:

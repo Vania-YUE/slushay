@@ -74,3 +74,35 @@ def test_combined_library_retains_language_for_notes_search_and_rating(tmp_path,
         due = c.get(review + "?language_code=all").json()
         assert len(due) == 20
         assert {r["language_code"] for r in due} == {"ru", "es"}
+
+
+def test_corpus_item_aliases_strict_fields_and_review_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("SLUSHAY_DB_PATH", str(tmp_path / "corpus_ux.db"))
+    with TestClient(app) as c:
+        # Accepts generic 'text' and 'translation_zh'/'translation_en' aliases
+        res = c.post(
+            "/api/corpus/items",
+            json={
+                "text": "привет",
+                "language_code": "ru",
+                "translation_zh": "你好",
+                "translation_en": "hello",
+            },
+        )
+        assert res.status_code == 200, res.text
+        created = res.json()
+        assert created["text_ru"] == "привет"
+        assert created["meaning_zh"] == "你好"
+        assert created["meaning_en"] == "hello"
+
+        # Unrecognized typo field must raise 422 instead of silently saving empty
+        bad = c.post(
+            "/api/corpus/items",
+            json={"text": "спасибо", "language_code": "ru", "unknown_meaning_field": "谢谢"},
+        )
+        assert bad.status_code == 422
+
+        # GET /api/corpus/review works without language_code (defaults to 'all')
+        due_default = c.get("/api/corpus/review")
+        assert due_default.status_code == 200
+        assert [row["text_ru"] for row in due_default.json()] == ["привет"]

@@ -347,3 +347,28 @@ def test_v21_spanish_api_isolation_cache_search_and_dicts(temp_db: Path):
     assert ru_stats["unique_lemmas"] > 0
     assert es_stats["unique_lemmas"] > 0
     assert ru_stats["unique_lemmas"] != es_stats["unique_lemmas"]
+
+
+def test_russian_yo_stress_and_homograph_fallback_without_offline_lexicon(tmp_path: Path):
+    from app.services.russian_stress import RussianStressResolver
+
+    missing_lexicon = tmp_path / "nonexistent_stress.db"
+    no_dict_resolver = RussianStressResolver(lexicon_path=missing_lexicon)
+
+    # 1. Words containing 'ё' always have deterministic stress even without ru_stress_lexicon.db
+    r_yo = analyze_word("живёт", "В Москве живёт много людей.", resolver=no_dict_resolver)
+    assert r_yo["stressed_form"] == "живёт"
+    assert r_yo["stress_confidence"] == "high"
+    assert r_yo["stress_detail"]["confidence"] == "VERIFIED"
+    assert r_yo["stress_detail"]["stressPositions"] == [3]
+
+    # 2. High-frequency homograph 'плачу' prefers verbs over obscure dative noun 'плач'
+    r_pay = analyze_word("плачу", "Я плачу за квартиру.", resolver=no_dict_resolver)
+    assert r_pay["primary"]["lemma"] == "платить"
+
+    r_cry = analyze_word("плачу", "Я плачу от счастья.", resolver=no_dict_resolver)
+    assert r_cry["primary"]["lemma"] == "плакать"
+
+    r_bare = analyze_word("плачу", "", resolver=no_dict_resolver)
+    assert r_bare["primary"]["lemma"] in {"платить", "плакать"}
+    assert r_bare["is_ambiguous"] is True

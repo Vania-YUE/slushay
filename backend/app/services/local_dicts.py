@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 
 from app.db import get_conn, utc_now
-from app.services.russian_nlp import _GLOSS_DB_PATH, normalize_ru
+from app.services.russian_nlp import get_gloss_db_path, normalize_ru
 
 _DEFAULT_DATA_DIR = Path(__file__).resolve().parents[3] / "data"
 
@@ -101,7 +101,7 @@ PACK_SPECS: tuple[DictPackSpec, ...] = (
         name="OpenRussian 俄英词典",
         language_code="ru",
         direction="俄 → 英",
-        description="内置 4.5 万+ 俄语词元权威英文释义（CC BY-SA 4.0），与大BKRS 配合可离线秒出中英双解。",
+        description="4.5 万+ 俄语词元权威英文释义（CC BY-SA 4.0），与大BKRS 配合可离线秒出中英双解。",
         source_label="OpenRussian",
         approx_size_mb=7.0,
         license="CC BY-SA 4.0",
@@ -218,7 +218,7 @@ def dicts_dir() -> Path:
 
 def pack_db_path(pack_id: str) -> Path:
     if pack_id == "openrussian":
-        return _GLOSS_DB_PATH
+        return get_gloss_db_path()
     return dicts_dir() / f"{pack_id}.db"
 
 
@@ -311,6 +311,9 @@ def get_pack_status(pack_id: str) -> dict[str, Any]:
 
     meta = _read_pack_meta(path, builtin=spec.builtin) if installed else {}
     disk_mb = round(path.stat().st_size / 1048576, 1) if installed else 0.0
+    is_builtin = bool(spec.builtin and installed)
+    if spec.builtin and not installed and state == "not_installed" and not message:
+        message = "尚未构建本地词库，可点击下载安装或运行 backend/scripts/build_ru_stress_lexicon.py"
 
     return {
         "id": spec.id,
@@ -322,9 +325,9 @@ def get_pack_status(pack_id: str) -> dict[str, Any]:
         "approx_size_mb": spec.approx_size_mb,
         "disk_size_mb": disk_mb,
         "license": spec.license,
-        "builtin": spec.builtin,
+        "builtin": is_builtin,
         "installed": installed,
-        "enabled": spec.id not in disabled,
+        "enabled": (spec.id not in disabled) if installed else False,
         "entry_count": meta.get("entry_count", 0),
         "version": meta.get("version", ""),
         "installed_at": meta.get("installed_at", ""),
@@ -1288,6 +1291,8 @@ async def _run_download_job(pack_id: str) -> None:
             count = await asyncio.to_thread(
                 _compile_oewn_zip, raw_file, tmp_db, final_db, version, url, pack_id
             )
+        elif pack_id == "openrussian":
+            count = await _download_and_compile_openrussian(final_db, pack_id, spec.name)
         else:
             raise RuntimeError(f"词典包 {pack_id} 不支持在线下载")
 
@@ -1312,11 +1317,67 @@ async def _run_download_job(pack_id: str) -> None:
             _ACTIVE_TASKS.pop(pack_id, None)
 
 
+async def _download_and_compile_openrussian(final_db: Path, pack_id: str, name: str) -> int:
+    base_url = "https://raw.githubusercontent.com/Badestrand/russian-dictionary/master/"
+    raw_dir = final_db.parent / "lexicon_raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    parts = ("nouns", "verbs", "adjectives", "others")
+    for idx, part in enumerate(parts):
+        dst = raw_dir / f"{part}.csv"
+        pct_lo = 5 + idx * 14
+        pct_hi = pct_lo + 13
+        await _download_to_file(base_url + dst.name, dst, pack_id, f"{name} ({dst.name})", pct_lo, pct_hi)
+    _set_rt(pack_id, "indexing", 65, "下载完成，正在构建 OpenRussian 俄英释义索引…")
+
+    def _build() -> int:
+        tmp = final_db.with_suffix(".db.tmp")
+        final_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(tmp))
+        count = 0
+        try:
+            conn.executescript(
+                """
+                DROP TABLE IF EXISTS lexicon_glosses;
+                CREATE TABLE lexicon_glosses(
+                    normalized TEXT, lemma TEXT, accented TEXT, pos TEXT, translations_en TEXT
+                );
+                """
+            )
+            batch: list[tuple[str, str, str, str, str]] = []
+            for part in parts:
+                path = raw_dir / f"{part}.csv"
+                with path.open(encoding="utf-8-sig", newline="") as fp:
+                    reader = csv.DictReader(fp, delimiter="\t", quoting=csv.QUOTE_NONE)
+                    for row in reader:
+                        bare = (row.get("bare") or "").strip().lower()
+                        en = (row.get("translations_en") or "").strip()
+                        if not bare or not en:
+                            continue
+                        accented = (row.get("accented") or bare).strip().replace("'", "\u0301").replace("ё́", "ё")
+                        batch.append((bare.replace("ё", "е"), bare, accented, part, en))
+            conn.executemany("INSERT INTO lexicon_glosses VALUES (?,?,?,?,?)", batch)
+            count = len(batch)
+            conn.executescript(
+                """
+                CREATE INDEX idx_gloss_norm ON lexicon_glosses(normalized);
+                CREATE INDEX idx_gloss_lemma ON lexicon_glosses(lemma);
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        os.replace(tmp, final_db)
+        return count
+
+    return await asyncio.to_thread(_build)
+
+
 def start_pack_download(pack_id: str) -> dict[str, Any]:
     if pack_id not in PACK_BY_ID:
         raise ValueError(f"未知词典包: {pack_id}")
     spec = PACK_BY_ID[pack_id]
-    if spec.builtin:
+    path = pack_db_path(pack_id)
+    if spec.builtin and path.exists() and path.stat().st_size > 0:
         raise ValueError("该词典已内置，无需下载")
     with _STATE_LOCK:
         existing = _ACTIVE_TASKS.get(pack_id)
@@ -1372,10 +1433,11 @@ def _query_pack_db(db_path: Path, candidates: list[str], language_code: str) -> 
 
 
 def _query_openrussian_builtin(candidates: list[str]) -> str:
-    if not _GLOSS_DB_PATH.exists():
+    gloss_path = get_gloss_db_path()
+    if not gloss_path.exists():
         return ""
     try:
-        conn = sqlite3.connect(f"file:{_GLOSS_DB_PATH}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{gloss_path}?mode=ro", uri=True)
         try:
             for cand in candidates:
                 if " " in cand:

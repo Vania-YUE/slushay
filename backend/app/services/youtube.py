@@ -208,6 +208,8 @@ def classify_caption_error(exc: Exception) -> tuple[str, str]:
         return "DNS_ERROR", "域名解析失败，请检查网络连接或代理 DNS 设置。"
     if "ssl" in low or "certificate" in low or "tls" in low:
         return "TLS_ERROR", "安全连接（TLS）校验失败，请检查系统时间或网络环境。"
+    if getattr(exc, "error_code", None) in {"REQUEST_BLOCKED", "LOGIN_REQUIRED"}:
+        return str(exc.error_code), raw[:180] or "平台请求受限，请稍后重试或检查登录配置。"
     if isinstance(exc, PoTokenRequired) or "po token" in low or "exp=xpe" in low:
         return "REQUEST_BLOCKED", "YouTube 对该视频的字幕正文启用了额外的浏览器验证令牌限制（本工具不绕过验证）。可直接点击「粘贴 YouTube 文字记录」或「导入字幕」。"
     if isinstance(exc, RequestBlocked) and not isinstance(exc, IpBlocked):
@@ -2954,10 +2956,18 @@ def _retrieve_media(video, lang, job, tracer, progress):
     from pathlib import Path
     from requests import RequestException
 
+    from app.services.media_sources.bilibili_provider import (
+        BilibiliLoginRequiredError,
+        BilibiliRequestBlockedError,
+    )
+
     provider, ref = _media_source(video)
     progress("FETCHING_CAPTION_BODY", 15, "正在查找原生字幕…")
     try:
         native = provider.fetch_captions(ref, lang)
+    except (BilibiliRequestBlockedError, BilibiliLoginRequiredError) as exc:
+        tracer.fallback_reason = f"{exc.error_code}: {_sanitize_text(str(exc), 120)}"
+        native = None
     except (RequestException, ValueError, OSError):
         native = None
     duration = video.get("duration_ms") or 0

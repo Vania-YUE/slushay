@@ -1,6 +1,8 @@
+import hashlib
 import os
 import re
-from urllib.parse import parse_qs, urljoin, urlsplit
+import time
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 import requests
 
@@ -9,6 +11,54 @@ from .base import MediaMetadata, MediaSourceRef, media_session, validate_public_
 from .generic_provider import GenericProvider
 
 VIDEO_ID = r"(BV[0-9A-Za-z]{10}|av\d+)"
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+_MIXIN_KEY_ENC_TAB = (
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+    27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+    37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+    22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+)
+_WBI_TTL_SECONDS = 1800
+_WBI_CACHE: dict[str, tuple[float, str]] = {}
+
+
+class BilibiliRequestBlockedError(RuntimeError):
+    """Raised when Bilibili returns HTTP 412/403/429, HTML block page, or risk-control code."""
+
+    error_code = "REQUEST_BLOCKED"
+
+
+class BilibiliLoginRequiredError(RuntimeError):
+    """Raised when Bilibili requires login / SESSDATA to access metadata or CC subtitles."""
+
+    error_code = "LOGIN_REQUIRED"
+
+
+def _mixin_key(img_key: str, sub_key: str) -> str:
+    raw = img_key + sub_key
+    if len(raw) < max(_MIXIN_KEY_ENC_TAB) + 1:
+        raise BilibiliRequestBlockedError("B 站 WBI 密钥格式异常，无法完成请求签名。")
+    return "".join(raw[i] for i in _MIXIN_KEY_ENC_TAB)[:32]
+
+
+def _extract_wbi_key(url: str) -> str:
+    stem = (url or "").rsplit("/", 1)[-1].split(".", 1)[0]
+    return stem.strip()
+
+
+def sign_wbi_params(params: dict, mixin_key: str, *, wts: int | None = None) -> dict[str, str]:
+    signed = {str(k): str(v) for k, v in (params or {}).items() if v is not None}
+    signed["wts"] = str(int(time.time()) if wts is None else int(wts))
+    cleaned = {
+        k: re.sub(r"[!'()*]", "", v)
+        for k, v in sorted(signed.items())
+    }
+    query = urlencode(cleaned)
+    cleaned["w_rid"] = hashlib.md5((query + mixin_key).encode("utf-8")).hexdigest()
+    return cleaned
 
 
 def _domain(host, domain):
@@ -70,7 +120,7 @@ class BilibiliProvider(GenericProvider):
             ydl.cookiejar.set_cookie(requests.cookies.create_cookie(
                 "SESSDATA", value, domain=".bilibili.com", secure=True))
 
-    def _json(self, url, params, proxy):
+    def _request_json(self, url: str, params: dict, proxy: str) -> dict:
         parts = urlsplit(url)
         host = parts.hostname or ""
         if parts.scheme != "https" or not any(_domain(host, d) for d in ("bilibili.com", "hdslb.com", "bilivideo.com")):
@@ -79,35 +129,120 @@ class BilibiliProvider(GenericProvider):
             value = os.getenv("SLUSHAY_BILIBILI_SESSDATA", "").strip()
             if value and _domain(host, "bilibili.com"):
                 session.cookies.set("SESSDATA", value, domain=".bilibili.com", secure=True)
-            response = session.get(validate_public_url(url), params=params, timeout=10,
-                                   headers={"Referer": "https://www.bilibili.com/"}, allow_redirects=False)
+            response = session.get(
+                validate_public_url(url),
+                params=params,
+                timeout=10,
+                headers={"Referer": "https://www.bilibili.com/", "User-Agent": _BROWSER_UA},
+                allow_redirects=False,
+            )
+            if response.status_code in (403, 412, 429):
+                raise BilibiliRequestBlockedError(
+                    f"B 站接口触发风控拦截（HTTP {response.status_code}），请稍后重试或在环境变量配置 SLUSHAY_BILIBILI_SESSDATA。"
+                )
+            if response.status_code == 401:
+                raise BilibiliLoginRequiredError(
+                    "B 站接口需要登录后访问（HTTP 401），请配置 SLUSHAY_BILIBILI_SESSDATA。"
+                )
             response.raise_for_status()
-            return response.json()
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                snippet = (response.text or "").lstrip()[:120].lower()
+                hint = "HTML 拦截页" if snippet.startswith(("<!doctype", "<html")) else "非 JSON 响应"
+                raise BilibiliRequestBlockedError(
+                    f"B 站接口返回{hint}（疑似反爬/412 风控拦截），请稍后重试或配置 SLUSHAY_BILIBILI_SESSDATA。"
+                ) from exc
+        if not isinstance(payload, dict):
+            raise BilibiliRequestBlockedError("B 站接口返回格式异常（非 JSON 对象），请稍后重试。")
+        code = payload.get("code")
+        if code is not None and code != 0:
+            if code == -101:
+                raise BilibiliLoginRequiredError(
+                    "B 站接口需要登录（code=-101），请配置 SLUSHAY_BILIBILI_SESSDATA 后重试。"
+                )
+            if code in (-352, -412, -403, -509, -799):
+                raise BilibiliRequestBlockedError(
+                    f"B 站接口触发风控或鉴权限制（code={code}），请稍后重试或配置 SLUSHAY_BILIBILI_SESSDATA。"
+                )
+            if code in (-404, 62002, 62004):
+                raise ValueError(f"B 站视频不存在或不可访问（code={code}）")
+            msg = str(payload.get("message") or "").strip()
+            raise ValueError(f"B 站接口返回错误（code={code}{'：' + msg if msg else ''}）")
+        return payload
+
+    def _wbi_mixin_key(self, proxy: str) -> str:
+        cache_key = proxy or "direct"
+        cached = _WBI_CACHE.get(cache_key)
+        now = time.monotonic()
+        if cached and now - cached[0] < _WBI_TTL_SECONDS:
+            return cached[1]
+        nav = self._request_json("https://api.bilibili.com/x/web-interface/nav", {}, proxy)
+        wbi = (nav.get("data") or {}).get("wbi_img") or {}
+        img_key = _extract_wbi_key(wbi.get("img_url") or "")
+        sub_key = _extract_wbi_key(wbi.get("sub_url") or "")
+        if not img_key or not sub_key:
+            raise BilibiliRequestBlockedError("无法从 B 站获取 WBI 签名密钥，请稍后重试或配置 SLUSHAY_BILIBILI_SESSDATA。")
+        key = _mixin_key(img_key, sub_key)
+        _WBI_CACHE[cache_key] = (now, key)
+        return key
+
+    def _json(self, url, params, proxy):
+        req_params = params or {}
+        if "/wbi/" in url and req_params:
+            mixin = self._wbi_mixin_key(proxy)
+            req_params = sign_wbi_params(req_params, mixin)
+        return self._request_json(url, req_params, proxy)
 
     def _view(self, ref, proxy):
         ident, _, page = ref.source_id.partition(":p")
         params = {"bvid": ident} if ident.startswith("BV") else {"aid": ident[2:]}
-        data = self._json("https://api.bilibili.com/x/web-interface/view", params, proxy)["data"]
-        return data, data["pages"][int(page or 1) - 1]
+        payload = self._json("https://api.bilibili.com/x/web-interface/view", params, proxy)
+        data = payload.get("data")
+        pages = data.get("pages") if isinstance(data, dict) else None
+        idx = int(page or 1) - 1
+        if not isinstance(data, dict) or not isinstance(pages, list) or not (0 <= idx < len(pages)):
+            raise ValueError("B 站视频元数据不完整或分 P 不存在")
+        return data, pages[idx]
 
     def fetch_metadata(self, ref, *, proxy=""):
         data, page = self._view(ref, proxy)
-        return MediaMetadata(data["title"], data["owner"]["name"], round(page["duration"] * 1000), data["pic"])
+        owner = data.get("owner") or {}
+        duration = page.get("duration") or data.get("duration") or 0
+        return MediaMetadata(
+            str(data.get("title") or ""),
+            str(owner.get("name") or ""),
+            round(float(duration) * 1000),
+            str(data.get("pic") or ""),
+        )
 
     def fetch_captions(self, ref, lang, *, proxy=""):
-        try:
-            video, page = self._view(ref, proxy)
-            params = {"aid": video["aid"], "cid": page["cid"]}
-            player = self._json("https://api.bilibili.com/x/player/wbi/v2", params, proxy)
-            tracks = (player.get("data") or {}).get("subtitle", {}).get("subtitles") or []
-            for track in sorted(tracks, key=lambda t: t["lan"].startswith("ai-")):
-                code = track["lan"].removeprefix("ai-").split("-")[0]
-                if code not in ({"ru", "es", "en"} if lang == "auto" else {lang}):
-                    continue
-                url = urljoin("https://www.bilibili.com/", track["subtitle_url"])
-                cues = parse_cc(self._json(url, {}, proxy))
-                if cues:
-                    return cues, [], code
-        except (KeyError, TypeError, ValueError, IndexError, requests.RequestException):
+        video, page = self._view(ref, proxy)
+        params = {"aid": video["aid"], "cid": page["cid"]}
+        player = self._json("https://api.bilibili.com/x/player/wbi/v2", params, proxy)
+        pdata = player.get("data") or {}
+        tracks = (pdata.get("subtitle") or {}).get("subtitles") or []
+        if not tracks:
+            if pdata.get("need_login_subtitle") and not os.getenv("SLUSHAY_BILIBILI_SESSDATA", "").strip():
+                raise BilibiliLoginRequiredError(
+                    "该 B 站视频的 CC 字幕需要登录后获取，请配置 SLUSHAY_BILIBILI_SESSDATA。"
+                )
             return None
+        for track in sorted(tracks, key=lambda t: str(t.get("lan") or "").startswith("ai-")):
+            lan = str(track.get("lan") or "")
+            code = lan.removeprefix("ai-").split("-")[0]
+            if code not in ({"ru", "es", "en"} if lang == "auto" else {lang}):
+                continue
+            subtitle_url = str(track.get("subtitle_url") or "").strip()
+            if not subtitle_url:
+                continue
+            url = urljoin("https://www.bilibili.com/", subtitle_url)
+            try:
+                cues = parse_cc(self._json(url, {}, proxy))
+            except (BilibiliRequestBlockedError, BilibiliLoginRequiredError):
+                raise
+            except (KeyError, TypeError, ValueError, IndexError):
+                continue
+            if cues:
+                return cues, [], code
         return None
