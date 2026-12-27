@@ -15,21 +15,8 @@ permissions:
   contents: write
 
 jobs:
-  build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            variant: Full
-          - runner: macos-15
-            arch: arm64
-            variant: Lite
-          - runner: macos-15-intel
-            arch: x64
-            variant: Lite
-    runs-on: ${{ matrix.runner }}
+  build-macos-arm64:
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -58,9 +45,9 @@ jobs:
             fi
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
-          echo "Resolved macOS version: $ver"
+          echo "Resolved macOS arm64 version: $ver"
 
-      - name: Build, sign, smoke-test, and package macOS DMG
+      - name: Build, sign, smoke-test, and package Apple Silicon Full + Lite DMGs
         shell: bash
         env:
           PYTHONUTF8: '1'
@@ -68,25 +55,83 @@ jobs:
         run: |
           chmod +x packaging/macos/build_macos.sh
           ./packaging/macos/build_macos.sh \
-            --variant "${{ matrix.variant }}" \
+            --variant Full \
             --version "${{ steps.meta.outputs.version }}" \
-            --arch "${{ matrix.arch }}"
+            --arch arm64
+          ./packaging/macos/build_macos.sh \
+            --variant Lite \
+            --version "${{ steps.meta.outputs.version }}" \
+            --arch arm64 \
+            --skip-frontend-build
 
-      - name: Upload macOS DMG artifact
+      - name: Upload Apple Silicon DMG artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: slushay-macos-${{ matrix.arch }}-${{ matrix.variant }}
+          name: slushay-macos-arm64
+          path: |
+            packaging/macos/dist/*.dmg
+            packaging/macos/dist/*.sha256
+          retention-days: 30
+
+  build-macos-x64:
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Determine release version
+        id: meta
+        shell: bash
+        run: |
+          ver="${{ github.event.inputs.version }}"
+          if [[ -z "$ver" ]]; then
+            if [[ "${{ github.ref_type }}" == "tag" ]]; then
+              ver="${{ github.ref_name }}"
+              ver="${ver#v}"
+            else
+              ver="0.1.0"
+            fi
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "Resolved macOS x64 version: $ver"
+
+      - name: Build, sign, smoke-test, and package Intel Lite DMG
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+        run: |
+          chmod +x packaging/macos/build_macos.sh
+          ./packaging/macos/build_macos.sh \
+            --variant Lite \
+            --version "${{ steps.meta.outputs.version }}" \
+            --arch x64
+
+      - name: Upload Intel DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slushay-macos-x64
           path: |
             packaging/macos/dist/*.dmg
             packaging/macos/dist/*.sha256
           retention-days: 30
 
   publish-macos-release:
-    needs: build-macos
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos-arm64, build-macos-x64]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-macos-arm64.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Download all macOS artifacts
+      - name: Download built macOS artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist-macos
@@ -103,7 +148,6 @@ jobs:
           cat dist-macos/*.sha256 | sort -k2 > dist-macos/SHA256SUMS-macOS.txt
           cat dist-macos/SHA256SUMS-macOS.txt
 
-          # Retry release creation/upload cleanly in case release-windows.yml creates the release concurrently
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --title "Слушай (Slushay) $tag" --notes "Слушай (Slushay) $tag — Windows & macOS desktop installers." || true
           fi
