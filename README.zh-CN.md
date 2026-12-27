@@ -4,7 +4,7 @@
 
 # Слушай · Slushay
 
-**本地优先的俄语 / 西班牙语 / 英语逐词精听工作台**
+**面向外语学习者的本地优先逐词精听工作台**
 
 **简体中文** | **[English + 双语主页](./README.md)**
 
@@ -21,11 +21,11 @@
 
 ### 🌐 项目核心定位（中 / 英 / 俄）
 
-> 🇨🇳 **中文**：**Слушай（俄语「听」）**是一款面向**俄语、西班牙语与英语**学习者的本地优先**逐词精听工作台**——粘贴视频链接或导入本地音视频，即可体验毫秒级点词即播、82 万词典权威俄语重音、离线六格变格表、盲听训练与个人语料库复习；100% 本地运行，零遥测、免注册。
+> 🇨🇳 **中文**：**Слушай（俄语「听」）**是一款**面向外语学习者的本地优先逐词精听工作台**（现内置俄语、西班牙语与英语深度支持）——粘贴视频链接或导入本地音视频，即可体验毫秒级点词即播、82 万词典权威俄语重音、离线六格变格表、盲听训练与个人语料库复习；100% 本地运行，零遥测、免注册。
 >
-> 🇺🇸 **English**: **Слушай (Slushay)** is a **local-first, word-level intensive listening workbench** for Russian, Spanish, and English learners — click-to-seek word replay, 820k-form dictionary-verified Russian stress marks, offline declension tables, blind listening, and personal SRS corpus review with zero telemetry.
+> 🇺🇸 **English**: **Слушай (Slushay)** is a **local-first, word-level intensive listening workbench for foreign language learners** (built-in support for Russian, Spanish, and English) — click-to-seek word replay, 820k-form dictionary-verified Russian stress marks, offline declension tables, blind listening, and personal SRS corpus review with zero telemetry.
 >
-> 🇷🇺 **Русский**: **Слушай (Slushay)** — локальная платформа для пословного аудирования на русском, испанском и английском языках: точное воспроизведение любого слова по клику, словарные ударения (820 тыс. форм), оффлайн-склонения и параллельные субтитры без сбора данных.
+> 🇷🇺 **Русский**: **Слушай (Slushay)** — локальная платформа для пословного аудирования для изучающих иностранные языки (встроенная поддержка русского, испанского и английского): точное воспроизведение любого слова по клику, словарные ударения (820 тыс. форм), оффлайн-склонения и параллельные субтитры без сбора данных.
 
 ---
 

@@ -4,7 +4,7 @@
 
 # Слушай · Slushay
 
-**沉浸式多语种逐词精听工作台 · Word-Level Intensive Listening Studio · Пословное аудирование**
+**面向外语学习者的沉浸式逐词精听工作台 · Word-Level Intensive Listening Studio for Language Learners · Пословное аудирование**
 
 <p>
   <a href="https://github.com/Vania-YUE/slushay/releases/latest"><img src="https://img.shields.io/github/v/release/Vania-YUE/slushay?style=flat-square&label=Release&color=111827" alt="Latest Release" /></a>
@@ -30,11 +30,11 @@
 
 ### 🌐 What is Слушай · Slushay? / 项目简介 / О проекте
 
-> 🇨🇳 **中文**：**Слушай（俄语「听」）**是一款面向**俄语、西班牙语与英语**学习者的本地优先**逐词精听工作台**——粘贴 YouTube / B 站等视频链接或导入本地音视频，自动完成语义断句与逐词时间轴对齐，支持**单击任意单词毫秒级回播、82 万词典权威俄语重音、离线六格变格表、盲听训练与个人语料库复习**；100% 本地运行，零遥测、无需注册。
+> 🇨🇳 **中文**：**Слушай（俄语「听」）**是一款**面向外语学习者的本地优先逐词精听工作台**（现内置俄语、西班牙语与英语深度支持）——粘贴 YouTube / B 站等视频链接或导入本地音视频，自动完成语义断句与逐词时间轴对齐，支持**单击任意单词毫秒级回播、82 万词典权威俄语重音、离线六格变格表、盲听训练与个人语料库复习**；100% 本地运行，零遥测、无需注册。
 >
-> 🇺🇸 **English**: **Слушай (Slushay — Russian for *"Listen"*)** is a **local-first, word-level intensive listening workbench** for **Russian, Spanish, and English** learners. Paste a video link or load local media for automatic semantic segmentation, **millisecond click-to-seek word replay, 820k-form dictionary-verified Russian stress marks, offline 6-case declension tables, blind listening mode, and personal SRS corpus review** — running 100% locally with zero telemetry.
+> 🇺🇸 **English**: **Слушай (Slushay — Russian for *"Listen"*)** is a **local-first, word-level intensive listening workbench for foreign language learners** (with deep built-in support for Russian, Spanish, and English). Paste a video link or load local media for automatic semantic segmentation, **millisecond click-to-seek word replay, 820k-form dictionary-verified Russian stress marks, offline 6-case declension tables, blind listening mode, and personal SRS corpus review** — running 100% locally with zero telemetry.
 >
-> 🇷🇺 **Русский**: **Слушай (Slushay)** — это **локальная платформа для пословного аудирования** на русском, испанском и английском языках. Вставьте ссылку на видео или откройте локальный файл: автоматическая сегментация и выравнивание по словам, **точное воспроизведение любого слова по клику, словарные ударения (820 тыс. форм), оффлайн-таблица падежей, режим слепого аудирования и личный словарь с интервальным повторением** — 100% локально, без телеметрии и регистрации.
+> 🇷🇺 **Русский**: **Слушай (Slushay)** — это **локальная платформа для пословного аудирования для изучающих иностранные языки** (встроенная поддержка русского, испанского и английского). Вставьте ссылку на видео или откройте локальный файл: автоматическая сегментация и выравнивание по словам, **точное воспроизведение любого слова по клику, словарные ударения (820 тыс. форм), оффлайн-таблица падежей, режим слепого аудирования и личный словарь с интервальным повторением** — 100% локально, без телеметрии и регистрации.
 
 ---
 
