@@ -414,7 +414,8 @@ def test_resegment_semantic_upgrades_legacy_long_en_video_and_strips_fillers(tmp
         "as opposed to entire occupations so every job is a bundle of tasks "
         "like um you know Jeff Hinton the famous uh uh deep learning"
     )
-    raw_toks = long_text.split()
+    raw_cue_text = long_text + " Uh, please."
+    raw_toks = raw_cue_text.split()
     words = [TimedWord(w, i * 320, i * 320 + 280, "caption", 0.95) for i, w in enumerate(raw_toks)]
 
     with get_conn() as conn:
@@ -423,14 +424,18 @@ def test_resegment_semantic_upgrades_legacy_long_en_video_and_strips_fillers(tmp
                VALUES ('enlegacy001', 'https://www.youtube.com/watch?v=enlegacy001', 'Legacy EN', 'en', 'job1', ?, ?)""",
             (now, now),
         ).lastrowid
+    split_n = len(long_text.split())
     bundle = yt_svc.TrackBundle(
         video_id="enlegacy001",
         course_lang="en",
         language_code="en",
         is_generated=True,
         extractor_level="mock",
-        raw_cues=[ParsedCue(0, 0, len(raw_toks) * 320, long_text)],
-        sentences=[PreparedSentence(0, len(raw_toks) * 320, long_text, [0], words, "caption")],
+        raw_cues=[ParsedCue(0, 0, len(raw_toks) * 320, raw_cue_text)],
+        sentences=[
+            PreparedSentence(0, split_n * 320, long_text, [0], words[:split_n], "caption"),
+            PreparedSentence(split_n * 320, len(raw_toks) * 320, "Uh, please.", [0], words[split_n:], "caption"),
+        ],
         job_id="job1",
     )
     cap_router.ingest_sentences_for_video(vid, "", bundle=bundle)
@@ -443,8 +448,8 @@ def test_resegment_semantic_upgrades_legacy_long_en_video_and_strips_fillers(tmp
     up = client.post(f"/api/videos/{vid}/resegment-semantic", json={"retranslate": True})
     assert up.status_code == 200, up.text
     info = up.json()
-    assert info["before_sentences"] == 1
-    assert info["after_sentences"] >= 3
+    assert info["before_sentences"] == 2
+    assert info["after_sentences"] >= 4
     assert info["retranslated_count"] == info["after_sentences"]
 
     detail = client.get(f"/api/videos/{vid}?study=true").json()

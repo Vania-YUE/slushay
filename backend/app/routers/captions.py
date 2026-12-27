@@ -26,7 +26,6 @@ from app.services.captions import (
     PreparedSentence,
     TimedWord,
     align_translation_by_interval,
-    clean_caption_text,
     deduplicate_rolling_cues,
     is_filler_word,
     norm_match_token,
@@ -1358,9 +1357,9 @@ def plan_upgrade(conn, video_id, options):
     validator = SentenceIntegrityValidator(options.hard_max_sec)
     report = validator.validate(current, segments, expected, manual)
     if not edited:
-        raw_clean_tokens = tokens(" ".join(clean_caption_text(r["raw_text"]) for r in raw))
-        cur_clean_tokens = tokens(" ".join(clean_caption_text(c.text) for c in current))
-        if raw_clean_tokens != cur_clean_tokens:
+        if tokens(" ".join(r["raw_text"] for r in raw)) != tokens(
+            " ".join(s["text_ru"] for s in old)
+        ):
             report["issues"].append("raw text differs from stored sentences")
             report["token_preservation_rate"] = 0.0
         clean_backup = [w for w in backup if not is_filler_word(w.text)]
