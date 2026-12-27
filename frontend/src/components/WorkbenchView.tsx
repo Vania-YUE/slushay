@@ -1495,7 +1495,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         loading: needsFetch,
         startMs: tok.start_ms,
         timingSource: tok.timing_source,
-        x: Math.max(8, Math.min(rect.left, window.innerWidth - 308)),
+        x: Math.max(8, Math.min(rect.left, window.innerWidth - 348)),
         y: rect.top > 180 ? rect.top - 8 : rect.bottom + 8, above: rect.top > 180,
       });
 
@@ -3443,42 +3443,38 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
           }}
           onMouseLeave={() => setHoverTip(null)}
-          className="study-hover fixed z-40 max-w-xs px-3 py-2 rounded-md border shadow-md text-xs pointer-events-auto"
+          className="study-hover fixed z-40 rounded-md border shadow-md pointer-events-auto"
           style={{
             left: hoverTip.x,
             top: hoverTip.y,
             translate: hoverTip.above ? '0 -100%' : undefined,
-            width: 'min(300px, 100vw - 16px)', maxHeight: hoverTip.above ? hoverTip.y - 12 : window.innerHeight - hoverTip.y - 12,
-            overflow: 'auto', overflowWrap: 'anywhere',
-            backgroundColor: 'var(--bg-panel)',
-            borderColor: 'var(--border-subtle)',
+            maxHeight: hoverTip.above ? hoverTip.y - 12 : window.innerHeight - hoverTip.y - 12,
           }}
         >
-          <div className="flex items-baseline justify-between gap-2">
-            <div className="flex items-baseline gap-1.5">
-              <span className="ru-text font-semibold text-sm" lang={videoLang}>{hoverTip.word}</span>
-              {hoverTip.lemma && hoverTip.lemma.toLowerCase() !== hoverTip.word.replace(/\u0301/g, '').toLowerCase() && (
-                <span style={{ color: 'var(--accent)' }}>→ {hoverTip.lemma}</span>
-              )}
-            </div>
-            {hoverTip.startMs != null && (
-              <span className="text-[10px] font-mono" style={{ color: 'var(--text-muted)' }}>
-                {formatMsPrecise(hoverTip.startMs)} · {hoverTip.timingSource === 'caption' || hoverTip.timingSource === 'asr' ? '精确词轴' : '估算'}
-              </span>
+          <div className="study-hover-head">
+            <span className="study-hover-word ru-text" lang={videoLang}>{hoverTip.word}</span>
+            {hoverTip.lemma && hoverTip.lemma.toLowerCase() !== hoverTip.word.replace(/\u0301/g, '').toLowerCase() && (
+              <span className="study-hover-lemma" lang={videoLang}>→ {hoverTip.lemma}</span>
             )}
           </div>
           {hoverTip.zh && (
-            <div className="mt-1 leading-snug" lang="zh-CN" style={{ color: 'var(--text-primary)' }}>
+            <div className="study-hover-zh" lang="zh-CN">
               {hoverTip.zh}
             </div>
           )}
           {hoverTip.en && (
-            <div className="mt-0.5 leading-snug" lang="en" style={{ color: 'var(--text-muted)' }}>
+            <div className="study-hover-en" lang="en">
               {hoverTip.en}
             </div>
           )}
           {hoverTip.loading && !hoverTip.zh && !hoverTip.en && (
-            <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>释义加载中…</div>
+            <div className="study-hover-loading">释义加载中…</div>
+          )}
+          {hoverTip.startMs != null && (
+            <div className="study-hover-meta">
+              <span>{formatMsPrecise(hoverTip.startMs)}</span>
+              <span>{hoverTip.timingSource === 'caption' || hoverTip.timingSource === 'asr' ? '精确词轴' : '估算'}</span>
+            </div>
           )}
         </div>
       )}
