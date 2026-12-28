@@ -233,29 +233,32 @@ export function App({ user }: { user: Account }) {
     let active = true;
     let lastCheckedAt = 0;
 
-    const runCheck = () => {
+    const runCheck = (force = false) => {
       lastCheckedAt = Date.now();
       api
-        .getAppUpdate(false)
+        .getAppUpdate(force)
         .then((res) => {
           if (active) handleUpdateStatusChange(res);
         })
         .catch(() => {});
     };
 
-    const initialTimer = window.setTimeout(runCheck, 800);
-    const intervalTimer = window.setInterval(runCheck, 10 * 60 * 1000);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastCheckedAt > 3 * 60 * 1000) {
-        runCheck();
+    // Bypass stale cache on fresh page load so newly published releases appear immediately
+    const initialTimer = window.setTimeout(() => runCheck(true), 800);
+    const intervalTimer = window.setInterval(() => runCheck(false), 2 * 60 * 1000);
+    const onResume = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastCheckedAt > 60 * 1000) {
+        runCheck(false);
       }
     };
-    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
     return () => {
       active = false;
       window.clearTimeout(initialTimer);
       window.clearInterval(intervalTimer);
-      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
     };
   }, [user.role, handleUpdateStatusChange]);
 
