@@ -68,6 +68,8 @@ interface LibraryViewProps {
   onRefresh: () => Promise<void>;
   readiness?: SystemReadinessStatus | null;
   onReadinessChange?: (next: SystemReadinessStatus) => void;
+  forceShelfSignal?: number;
+  onStartTour?: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onOpenCorpus: () => void;
 }
@@ -127,6 +129,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onRefresh,
   readiness = null,
   onReadinessChange,
+  forceShelfSignal = 0,
+  onStartTour,
   onOpenSettings,
   onOpenCorpus,
 }) => {
@@ -143,6 +147,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       setActiveTab('discover');
     }
   }, [catalogLessons.length, videos.length]);
+
+  useEffect(() => {
+    if (forceShelfSignal > 0) {
+      setActiveTab('shelf');
+    }
+  }, [forceShelfSignal]);
 
   const switchHomeTab = (next: HomeTab) => {
     tabManuallyPicked.current = true;
@@ -538,11 +548,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       return `${v.sentence_count} 句${readyTag}`;
     }
     if (v.caption_state === 'failed') {
+      const isBili = v.source_platform === 'bilibili';
       switch (v.caption_error_code) {
         case 'REQUEST_BLOCKED':
-          return '平台访问受限 · 请手动上传字幕';
+          return isBili ? 'B 站风控拦截 · 请配置 SESSDATA 或上传字幕' : '平台访问受限 · 请手动上传字幕';
         case 'LOGIN_REQUIRED':
-          return '需要登录凭据 · 请检查配置或上传字幕';
+          return isBili ? 'B 站需登录凭据 · 请配置 SESSDATA 或上传字幕' : '需要登录凭据 · 请检查配置或上传字幕';
         case 'AUDIO_UNAVAILABLE':
           return '媒体不可读取 · 请检查链接或上传字幕';
         case 'NO_CAPTIONS':
@@ -611,6 +622,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <span>我的书架</span>
         </button>
         <button
+          data-tour="corpus-entry"
           aria-label="个人语料库与复习"
           data-tip={railExpanded ? undefined : '个人语料库与复习'}
           onClick={() => {
@@ -660,7 +672,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             ))}
           </StudioTabs>
           <div className="actions">
-            <button className="mobile-action" aria-label="个人语料库与复习" data-tip="个人语料库与复习" onClick={onOpenCorpus}>
+            <button data-tour="corpus-entry" className="mobile-action" aria-label="个人语料库与复习" data-tip="个人语料库与复习" onClick={onOpenCorpus}>
               <BookMarked size={17} />
               <span>个人语料库</span>
             </button>
@@ -693,6 +705,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <Upload size={15} />
                     恢复学习备份
                   </button>
+                  {onStartTour && (
+                    <button
+                      onClick={() => {
+                        setMenu(false);
+                        onStartTour();
+                      }}
+                    >
+                      <Compass size={15} />
+                      重新查看新手引导
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -703,7 +726,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               size={18}
               className="theme-switch"
             />
-            <button className="settings-action" aria-label="设置" data-tip="设置" onClick={() => onOpenSettings('account')}>
+            <button data-tour="settings-entry" className="settings-action" aria-label="设置" data-tip="设置" onClick={() => onOpenSettings('account')}>
               <Settings size={17} />
               <span>设置</span>
             </button>
@@ -882,7 +905,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </section>
         ) : (
           <>
-            <form className="import-bar" aria-label="添加课程" onSubmit={handleCreate}>
+            <form className="import-bar" data-tour="import-bar" aria-label="添加课程" onSubmit={handleCreate}>
               <label>
                 {parsedInput?.ok ? <Check aria-label={parsedInput.label} /> : <Link2 />}
                 <input
@@ -1000,7 +1023,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </details>
             )}
 
-            {lessons.map((v) => {
+            {lessons.map((v, idx) => {
               const isOwned = ownedIds.has(v.id);
               const isPublished = v.visibility === 'catalog';
               const platformBadge = v.source_platform && v.source_platform !== 'youtube'
@@ -1009,7 +1032,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               const thumbSrc = v.cover_url ? resolveApiUrl(v.cover_url) : v.thumbnail_url ? resolveApiUrl(v.thumbnail_url) : '';
 
               return (
-                <article key={v.id} data-current={recent === v} aria-label={displayTitle(v)}>
+                <article key={v.id} data-tour={idx === 0 ? 'workbench-preview' : undefined} data-current={recent === v} aria-label={displayTitle(v)}>
                   <button
                     className="unit"
                     aria-label={`${v === recent ? '继续学习' : '打开'} ${displayTitle(v)}`}
@@ -1127,7 +1150,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </p>
             )}
             {!sampleInList && !search && (
-              <button className="sample" disabled={busy} onClick={handleSeedSample}>
+              <button
+                className="sample"
+                data-tour={lessons.length === 0 ? 'workbench-preview' : undefined}
+                disabled={busy}
+                onClick={handleSeedSample}
+              >
                 {sampleLang === 'ru' ? <Matryoshka /> : <BookOpen size={18} />}
                 <span>打开字幕示例</span>
                 <span>{SAMPLES[sampleLang]}</span>

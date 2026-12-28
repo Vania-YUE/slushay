@@ -161,6 +161,7 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
 
   return (
     <section
+      data-tour="readiness-banner"
       className={`readiness-strip${compact ? ' is-compact' : ''}${collapsed ? ' is-collapsed' : ''}`}
       aria-label="初始化就绪状态"
     >

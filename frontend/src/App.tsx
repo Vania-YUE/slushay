@@ -3,6 +3,7 @@ import { Skeleton, Tooltips } from './components/Studio';
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { api } from './api/client';
 import { LibraryView } from './components/LibraryView';
+import { hasCompletedOnboardingTour, OnboardingTour } from './components/OnboardingTour';
 import { UpdateBanner } from './components/UpdateBanner';
 import type { LiteraryTheme } from './splash/literaryThemes';
 
@@ -76,6 +77,9 @@ export function App({ user }: { user: Account }) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [readiness, setReadiness] = useState<SystemReadinessStatus | null>(null);
   const [showCorpus, setShowCorpus] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [forceShelfSignal, setForceShelfSignal] = useState(0);
+  const tourAutoCheckedRef = React.useRef(false);
   const [incomingShare, setIncomingShare] = useState<{ id: number; text: string } | null>(null);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
@@ -204,6 +208,23 @@ export function App({ user }: { user: Account }) {
     refreshVideos();
   }, [refreshVideos]);
 
+  // Auto-open interactive onboarding tour once for brand-new users (no existing real courses & never completed/skipped)
+  useEffect(() => {
+    if (booting || tourAutoCheckedRef.current || activeVideoId !== null) return;
+    tourAutoCheckedRef.current = true;
+    if (hasCompletedOnboardingTour()) return;
+    const hasRealCourses = videos.some((v) => v.channel !== 'Слушай Built-in Fixture');
+    if (hasRealCourses) return;
+    const timer = window.setTimeout(() => setTourOpen(true), 450);
+    return () => window.clearTimeout(timer);
+  }, [booting, activeVideoId, videos]);
+
+  const handleStartTour = useCallback(() => {
+    setShowCorpus(false);
+    setSettingsTab(null);
+    setTourOpen(true);
+  }, []);
+
   useEffect(() => {
     if (user.role !== 'admin') return;
     let active = true;
@@ -301,6 +322,8 @@ export function App({ user }: { user: Account }) {
           onRefresh={refreshVideos}
           readiness={readiness}
           onReadinessChange={setReadiness}
+          forceShelfSignal={forceShelfSignal}
+          onStartTour={handleStartTour}
           onOpenSettings={(tab?: SettingsTab) => setSettingsTab(tab || 'account')}
           onOpenCorpus={() => setShowCorpus(true)}
         />
@@ -374,6 +397,7 @@ export function App({ user }: { user: Account }) {
             }}
             readiness={readiness}
             onReadinessChange={setReadiness}
+            onStartTour={handleStartTour}
             onClose={() => {
               setSettingsTab(null);
               void refreshReadiness();
@@ -401,6 +425,12 @@ export function App({ user }: { user: Account }) {
           />
         </Suspense>
       )}
+
+      <OnboardingTour
+        open={tourOpen}
+        onEnsureShelf={() => setForceShelfSignal((n) => n + 1)}
+        onFinish={() => setTourOpen(false)}
+      />
     </>
   );
 };

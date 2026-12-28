@@ -12,7 +12,13 @@ from fastapi.staticfiles import StaticFiles
 
 from app.db import ROOT_DIR, init_db
 from app.routers import auth, backup, captions, catalog, corpus, nlp, translate, videos
-from app.schemas import FreeTranslateSettingUpdate, UpdateIgnoreRequest, YouTubeProxyTestRequest, YouTubeSettingsUpdate
+from app.schemas import (
+    BilibiliSettingsUpdate,
+    FreeTranslateSettingUpdate,
+    UpdateIgnoreRequest,
+    YouTubeProxyTestRequest,
+    YouTubeSettingsUpdate,
+)
 from app.version import APP_VERSION
 
 
@@ -254,6 +260,23 @@ def probe_youtube_proxy(payload: YouTubeProxyTestRequest):
 
     try:
         return test_youtube_proxy(proxy_url=payload.youtube_proxy, probe_video_id=payload.probe_video_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/system/bilibili-settings", dependencies=[Depends(auth.admin)])
+def get_bilibili_settings():
+    from app.services.media_sources.bilibili_provider import get_bilibili_sessdata_settings
+
+    return get_bilibili_sessdata_settings()
+
+
+@app.put("/api/system/bilibili-settings", dependencies=[Depends(auth.admin)])
+def update_bilibili_settings(payload: BilibiliSettingsUpdate):
+    from app.services.media_sources.bilibili_provider import save_bilibili_sessdata_settings
+
+    try:
+        return save_bilibili_sessdata_settings(payload.sessdata)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

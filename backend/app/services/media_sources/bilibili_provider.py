@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import re
 import time
@@ -6,9 +7,13 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 import requests
 
+from app.db import get_conn
 from app.services.captions import ParsedCue
+from app.tenancy import ADMIN_ID
 from .base import MediaMetadata, MediaSourceRef, media_session, validate_public_url
 from .generic_provider import GenericProvider
+
+_BILIBILI_SESSDATA_SETTING_KEY = "bilibili_sessdata"
 
 VIDEO_ID = r"(BV[0-9A-Za-z]{10}|av\d+)"
 _BROWSER_UA = (
@@ -23,6 +28,76 @@ _MIXIN_KEY_ENC_TAB = (
 )
 _WBI_TTL_SECONDS = 1800
 _WBI_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _clean_sessdata(raw: str) -> str:
+    val = (raw or "").strip()
+    if val.upper().startswith("SESSDATA="):
+        val = val.split("=", 1)[1].strip()
+    if ";" in val:
+        val = val.split(";", 1)[0].strip()
+    if any(ch in val for ch in ("\r", "\n", "\x00")):
+        raise ValueError("SESSDATA 包含非法换行或控制字符")
+    return val
+
+
+def mask_sessdata(raw: str) -> str:
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    if len(val) <= 8:
+        return "****"
+    return f"****{val[-4:]}"
+
+
+def _read_db_bilibili_sessdata() -> str:
+    try:
+        with get_conn(system=True) as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE user_id=? AND key = ?",
+                (ADMIN_ID, _BILIBILI_SESSDATA_SETTING_KEY),
+            ).fetchone()
+            if row and row["value_json"]:
+                data = json.loads(row["value_json"])
+                if isinstance(data, dict):
+                    return str(data.get("sessdata") or "").strip()
+                if isinstance(data, str):
+                    return data.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def get_effective_bilibili_sessdata() -> str:
+    return _read_db_bilibili_sessdata() or os.getenv("SLUSHAY_BILIBILI_SESSDATA", "").strip()
+
+
+def get_bilibili_sessdata_settings() -> dict:
+    db_val = _read_db_bilibili_sessdata()
+    env_val = os.getenv("SLUSHAY_BILIBILI_SESSDATA", "").strip()
+    effective = db_val or env_val
+    source = "db" if db_val else ("env" if env_val else "none")
+    return {
+        "configured": bool(effective),
+        "saved_in_db": bool(db_val),
+        "using_env_fallback": bool(not db_val and env_val),
+        "source": source,
+        "masked": mask_sessdata(effective),
+    }
+
+
+def save_bilibili_sessdata_settings(sessdata: str) -> dict:
+    cleaned = _clean_sessdata(sessdata)
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO main.app_settings (key, value_json) VALUES (?, ?)
+            ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json
+            """,
+            (_BILIBILI_SESSDATA_SETTING_KEY, json.dumps({"sessdata": cleaned}, ensure_ascii=False)),
+        )
+    _WBI_CACHE.clear()
+    return get_bilibili_sessdata_settings()
 
 
 class BilibiliRequestBlockedError(RuntimeError):
@@ -115,7 +190,7 @@ def parse_cc(data: dict) -> list[ParsedCue]:
 
 class BilibiliProvider(GenericProvider):
     def _configure(self, ydl):
-        value = os.getenv("SLUSHAY_BILIBILI_SESSDATA", "").strip()
+        value = get_effective_bilibili_sessdata()
         if value:
             ydl.cookiejar.set_cookie(requests.cookies.create_cookie(
                 "SESSDATA", value, domain=".bilibili.com", secure=True))
@@ -126,7 +201,7 @@ class BilibiliProvider(GenericProvider):
         if parts.scheme != "https" or not any(_domain(host, d) for d in ("bilibili.com", "hdslb.com", "bilivideo.com")):
             raise ValueError("字幕服务器域名无效")
         with media_session(proxy) as session:
-            value = os.getenv("SLUSHAY_BILIBILI_SESSDATA", "").strip()
+            value = get_effective_bilibili_sessdata()
             if value and _domain(host, "bilibili.com"):
                 session.cookies.set("SESSDATA", value, domain=".bilibili.com", secure=True)
             response = session.get(
@@ -138,11 +213,11 @@ class BilibiliProvider(GenericProvider):
             )
             if response.status_code in (403, 412, 429):
                 raise BilibiliRequestBlockedError(
-                    f"B 站接口触发风控拦截（HTTP {response.status_code}），请稍后重试或在环境变量配置 SLUSHAY_BILIBILI_SESSDATA。"
+                    f"B 站接口触发风控拦截（HTTP {response.status_code}），请稍后重试或在「设置 → 字幕」配置 B 站 SESSDATA。"
                 )
             if response.status_code == 401:
                 raise BilibiliLoginRequiredError(
-                    "B 站接口需要登录后访问（HTTP 401），请配置 SLUSHAY_BILIBILI_SESSDATA。"
+                    "B 站接口需要登录后访问（HTTP 401），请在「设置 → 字幕」配置 B 站 SESSDATA。"
                 )
             response.raise_for_status()
             try:
@@ -151,7 +226,7 @@ class BilibiliProvider(GenericProvider):
                 snippet = (response.text or "").lstrip()[:120].lower()
                 hint = "HTML 拦截页" if snippet.startswith(("<!doctype", "<html")) else "非 JSON 响应"
                 raise BilibiliRequestBlockedError(
-                    f"B 站接口返回{hint}（疑似反爬/412 风控拦截），请稍后重试或配置 SLUSHAY_BILIBILI_SESSDATA。"
+                    f"B 站接口返回{hint}（疑似反爬/412 风控拦截），请稍后重试或在「设置 → 字幕」配置 B 站 SESSDATA。"
                 ) from exc
         if not isinstance(payload, dict):
             raise BilibiliRequestBlockedError("B 站接口返回格式异常（非 JSON 对象），请稍后重试。")
@@ -159,11 +234,11 @@ class BilibiliProvider(GenericProvider):
         if code is not None and code != 0:
             if code == -101:
                 raise BilibiliLoginRequiredError(
-                    "B 站接口需要登录（code=-101），请配置 SLUSHAY_BILIBILI_SESSDATA 后重试。"
+                    "B 站接口需要登录（code=-101），请在「设置 → 字幕」配置 B 站 SESSDATA 后重试。"
                 )
             if code in (-352, -412, -403, -509, -799):
                 raise BilibiliRequestBlockedError(
-                    f"B 站接口触发风控或鉴权限制（code={code}），请稍后重试或配置 SLUSHAY_BILIBILI_SESSDATA。"
+                    f"B 站接口触发风控或鉴权限制（code={code}），请稍后重试或在「设置 → 字幕」配置 B 站 SESSDATA。"
                 )
             if code in (-404, 62002, 62004):
                 raise ValueError(f"B 站视频不存在或不可访问（code={code}）")
@@ -182,7 +257,7 @@ class BilibiliProvider(GenericProvider):
         img_key = _extract_wbi_key(wbi.get("img_url") or "")
         sub_key = _extract_wbi_key(wbi.get("sub_url") or "")
         if not img_key or not sub_key:
-            raise BilibiliRequestBlockedError("无法从 B 站获取 WBI 签名密钥，请稍后重试或配置 SLUSHAY_BILIBILI_SESSDATA。")
+            raise BilibiliRequestBlockedError("无法从 B 站获取 WBI 签名密钥，请稍后重试或在「设置 → 字幕」配置 B 站 SESSDATA。")
         key = _mixin_key(img_key, sub_key)
         _WBI_CACHE[cache_key] = (now, key)
         return key
@@ -223,9 +298,9 @@ class BilibiliProvider(GenericProvider):
         pdata = player.get("data") or {}
         tracks = (pdata.get("subtitle") or {}).get("subtitles") or []
         if not tracks:
-            if pdata.get("need_login_subtitle") and not os.getenv("SLUSHAY_BILIBILI_SESSDATA", "").strip():
+            if pdata.get("need_login_subtitle") and not get_effective_bilibili_sessdata():
                 raise BilibiliLoginRequiredError(
-                    "该 B 站视频的 CC 字幕需要登录后获取，请配置 SLUSHAY_BILIBILI_SESSDATA。"
+                    "该 B 站视频的 CC 字幕需要登录后获取，请在「设置 → 字幕」配置 B 站 SESSDATA。"
                 )
             return None
         for track in sorted(tracks, key=lambda t: str(t.get("lan") or "").startswith("ai-")):

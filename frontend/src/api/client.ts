@@ -2,6 +2,7 @@ import type {
   AIProviderItem,
   AppUpdateStatus,
   AsrCapabilitiesResponse,
+  BilibiliSettingsResponse,
   CaptionDiagnostics,
   CaptionPreviewResponse,
   CatalogLesson,
@@ -236,6 +237,12 @@ export const api = {
     request<YouTubeProxyTestResponse>('/api/system/youtube-proxy/test', {
       method: 'POST',
       body: JSON.stringify(payload || {}),
+    }),
+  getBilibiliSettings: () => request<BilibiliSettingsResponse>('/api/system/bilibili-settings', { cache: 'no-store' }),
+  updateBilibiliSettings: (payload: { sessdata: string }) =>
+    request<BilibiliSettingsResponse>('/api/system/bilibili-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     }),
   getAppUpdate: (force = false) =>
     request<AppUpdateStatus>(`/api/system/update${force ? '?force=1' : ''}`, { cache: 'no-store' }),

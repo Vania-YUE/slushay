@@ -6,7 +6,13 @@ from fastapi import APIRouter, Body, HTTPException, Query
 
 from app.db import get_conn, utc_now
 from app.languages.registry import get_adapter, list_languages
-from app.schemas import CorpusItemCreate, CorpusItemUpdate, CorpusReviewRateRequest, LemmaStatusUpdate
+from app.schemas import (
+    CorpusItemCreate,
+    CorpusItemUpdate,
+    CorpusReviewRateRequest,
+    LemmaStatusUpdate,
+    parse_review_rating,
+)
 from app.tenancy import fetch_accessible_sentence, fetch_accessible_video, user_id
 
 router = APIRouter(prefix="/api/corpus", tags=["corpus"])
@@ -418,13 +424,19 @@ def due_items(language_code: Literal["ru", "es", "en", "all"] = "all"):
 def rate_item(
     item_id: int,
     language_code: Literal["ru", "es", "en"] | None = Query(default=None),
-    rating: int | None = Query(default=None, ge=1, le=3),
+    rating: str | None = Query(default=None),
     payload: CorpusReviewRateRequest | None = Body(default=None),
 ):
-    """Fixed intervals. Supports JSON body or query params; defaults language_code to the item's language."""
-    eff_rating = payload.rating if payload is not None else rating
-    if eff_rating is None:
-        raise HTTPException(422, "请提供 1-3 的复习评分 rating")
+    """Fixed intervals. Supports JSON body or query params (int 1-3 or again/hard/good/easy); defaults language_code to the item's language."""
+    if payload is not None:
+        eff_rating = int(payload.rating)
+    elif rating is not None:
+        try:
+            eff_rating = parse_review_rating(rating)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    else:
+        raise HTTPException(422, "请提供复习评分 rating：整数 1-3，或字符串 again/hard (1)、good/medium (2)、easy (3)。")
     eff_lang = language_code or (payload.language_code if payload is not None else None)
     status = "Learning" if eff_rating == 1 else "Reviewing"
     days = (10 / 1440, 1, 7)[eff_rating - 1]

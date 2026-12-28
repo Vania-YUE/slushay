@@ -211,9 +211,38 @@ class CorpusItemUpdate(BaseModel):
     note: str | None = None
 
 
+_REVIEW_RATING_ALIASES: dict[str, int] = {
+    "1": 1, "again": 1, "hard": 1, "forgot": 1, "fail": 1, "poor": 1, "relearn": 1,
+    "忘记": 1, "生疏": 1, "重来": 1, "困难": 1,
+    "2": 2, "good": 2, "ok": 2, "medium": 2, "normal": 2, "pass": 2,
+    "记得": 2, "模糊": 2, "一般": 2, "良好": 2,
+    "3": 3, "easy": 3, "known": 3, "mastered": 3, "great": 3, "perfect": 3,
+    "熟练": 3, "简单": 3, "掌握": 3,
+}
+
+
+def parse_review_rating(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError("无效的复习评分 rating：请传入整数 1-3，或字符串 again/hard (1)、good/medium (2)、easy (3)。")
+    if isinstance(value, int):
+        if 1 <= value <= 3:
+            return value
+        raise ValueError("无效的复习评分 rating：合法取值范围为整数 1-3，或字符串 again/hard (1)、good/medium (2)、easy (3)。")
+    if isinstance(value, str):
+        mapped = _REVIEW_RATING_ALIASES.get(value.strip().lower())
+        if mapped is not None:
+            return mapped
+    raise ValueError("无效的复习评分 rating：合法取值范围为整数 1-3，或字符串 again/hard (1)、good/medium (2)、easy (3)。")
+
+
 class CorpusReviewRateRequest(BaseModel):
-    rating: int = Field(ge=1, le=3)
+    rating: int | str
     language_code: Literal["ru", "es", "en"] | None = None
+
+    @model_validator(mode="after")
+    def _normalize_rating(self) -> "CorpusReviewRateRequest":
+        self.rating = parse_review_rating(self.rating)
+        return self
 
 
 class LemmaStatusUpdate(BaseModel):
@@ -298,3 +327,7 @@ class UpdateIgnoreRequest(BaseModel):
 
 class FreeTranslateSettingUpdate(BaseModel):
     enabled: bool
+
+
+class BilibiliSettingsUpdate(BaseModel):
+    sessdata: str = Field(default="", max_length=512)

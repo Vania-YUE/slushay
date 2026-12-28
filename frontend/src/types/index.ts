@@ -127,6 +127,14 @@ export interface YouTubeProxyTestResponse {
   detail: string;
 }
 
+export interface BilibiliSettingsResponse {
+  configured: boolean;
+  saved_in_db: boolean;
+  using_env_fallback: boolean;
+  source: 'db' | 'env' | 'none';
+  masked: string;
+}
+
 export interface VideoItem {
   caption_state?: string;
   caption_message?: string;

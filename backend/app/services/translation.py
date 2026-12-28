@@ -36,6 +36,20 @@ _EN_LEGAL_CTX_RE = re.compile(
 )
 _EN_AGI_NON_AI_CTX_RE = re.compile(r"\b(?:adjusted\s+gross\s+income|tax|irs|silver\s+iodide|graphic\s+design)\b", re.I)
 _YOUDAO_SINGLE_CHAR_LIST_RE = re.compile(r"^[\u4e00-\u9fff](?:[；;]\s*[\u4e00-\u9fff]){2,}$")
+_MT_GARBAGE_EN_RE = re.compile(
+    r"(?:"
+    r"mymemory\s+warning"
+    r"|query\s+length\s+limit"
+    r"|please\s+select\s+two\s+distinct"
+    r"|sorry[,!\s]+my\s+spell?ing"
+    r"|my\s+spell?ing\s+in\s+english"
+    r"|i\s+don'?t\s+speak\s+english\s+very\s+well"
+    r"|please\s+translate\s+this"
+    r")",
+    re.I,
+)
+_SRC_APOLOGY_RE = re.compile(r"(?:извин|прост|ошиб|правопис|орфограф|sorry|spelling|perd[oó]n|disculp|ortograf)", re.I)
+_WORD_TOKEN_RE = re.compile(r"[А-Яа-яЁёA-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+")
 
 
 def _lookup_curated_acronym(text: str, source_lang: str) -> tuple[str, dict[str, Any]] | None:
@@ -102,6 +116,25 @@ def _polish_free_zh_punctuation(zh: str) -> str:
     return out
 
 
+def _is_truncated_free_mt(src: str, translated: str, source_lang: str, target_lang: str) -> bool:
+    """Detect obvious truncation/collapse in free MT output for full multi-word sentences."""
+    orig_clean = (src or "").replace("\u0301", "").strip()
+    tr_clean = (translated or "").replace("\u0301", "").strip()
+    src_words = _WORD_TOKEN_RE.findall(orig_clean)
+    if len(src_words) < 5 or len(orig_clean) < 24:
+        return False
+    if target_lang.lower().startswith("zh"):
+        return len(_CJK_RE.findall(tr_clean)) < 2
+    en_words = _WORD_TOKEN_RE.findall(tr_clean)
+    return len(en_words) < 2 or len(tr_clean) < 6
+
+
+def is_valid_free_mt(src: str, translated: str, source_lang: str, target_lang: str) -> bool:
+    return is_valid_translation(src, translated, source_lang, target_lang) and not _is_truncated_free_mt(
+        src, translated, source_lang, target_lang
+    )
+
+
 def is_valid_translation(src: str, translated: str, source_lang: str, target_lang: str) -> bool:
     """Reject obvious machine-translation corruption: untranslated Cyrillic in ZH/EN, or CJK leaking into EN."""
     tr = (translated or "").strip()
@@ -119,6 +152,13 @@ def is_valid_translation(src: str, translated: str, source_lang: str, target_lan
     # Some multilingual captions include short ASR artifacts in an unrelated
     # script. An echoed fragment is not a translation, even if only two letters.
     if same_as_src and any(c.isalpha() for c in tr_clean) and not (cjk_cnt or lat_cnt or cyr_cnt):
+        return False
+
+    # Reject obvious crowdsourced/MT error pollution (e.g. MyMemory spam like "sorry my speling in english isnt very well")
+    if _MT_GARBAGE_EN_RE.search(tr_clean) and not _SRC_APOLOGY_RE.search(orig_clean):
+        return False
+    # Reject absurd length bloat (hallucination / injected warning)
+    if orig_clean and len(tr_clean) > max(180, len(orig_clean) * 5):
         return False
 
     if is_zh:
@@ -878,7 +918,7 @@ async def translate_free_yandex_batch(
                         raise TranslationError("YANDEX_BAD_PAYLOAD")
                     for k, src_t, tr_t in zip(chunk_indices, sub_texts, translated_arr):
                         tr_clean = str(tr_t or "").strip()
-                        if src_t and is_valid_translation(src_t, tr_clean, sl, target_lang):
+                        if src_t and is_valid_free_mt(src_t, tr_clean, sl, target_lang):
                             out[k] = tr_clean
                             chunk_valid += 1
                     chunk_exc = None
@@ -902,7 +942,7 @@ async def translate_free_yandex_batch(
 
     if any(cleaned) and not any(out) and last_exc is not None:
         raise last_exc
-    if tl == "zh-CN":
+    if tl == "zh":
         out = [_polish_free_zh_punctuation(x) if x else "" for x in out]
     return out
 
@@ -1024,10 +1064,54 @@ async def translate_free_gtx_batch(
             raise TranslationError("MYMEMORY_RATE_LIMITED")
         resp.raise_for_status()
         data = resp.json()
-        txt = str((data.get("responseData") or {}).get("translatedText") or "").strip()
-        if not txt or "MYMEMORY WARNING" in txt.upper():
+        resp_data = data.get("responseData") or {}
+        primary_txt = str(resp_data.get("translatedText") or "").strip()
+        try:
+            primary_match = float(resp_data.get("match") or 0.0)
+        except (TypeError, ValueError):
+            primary_match = 0.0
+
+        # Prefer clean machine-translation ("MT!") or high-confidence matches over unvetted crowdsourced TM noise.
+        candidates: list[tuple[int, float, str]] = []
+        matches = data.get("matches")
+        if isinstance(matches, list):
+            for m in matches:
+                if not isinstance(m, dict):
+                    continue
+                seg_tr = str(m.get("translation") or "").strip()
+                if not seg_tr or "MYMEMORY WARNING" in seg_tr.upper():
+                    continue
+                if not is_valid_free_mt(q_text, seg_tr, sl, tl):
+                    continue
+                created_by = str(m.get("created-by") or "").strip().upper()
+                try:
+                    m_score = float(m.get("match") or 0.0)
+                except (TypeError, ValueError):
+                    m_score = 0.0
+                try:
+                    m_qual = float(m.get("quality") or 0.0)
+                except (TypeError, ValueError):
+                    m_qual = 0.0
+                is_mt = created_by.startswith("MT")
+                if is_mt:
+                    candidates.append((3, m_score, seg_tr))
+                elif m_score >= 0.90 and m_qual >= 74:
+                    candidates.append((2, m_score, seg_tr))
+                elif m_score >= 0.85 and m_qual >= 70:
+                    candidates.append((1, m_score, seg_tr))
+
+        if candidates:
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            return candidates[0][2]
+
+        if not primary_txt or "MYMEMORY WARNING" in primary_txt.upper():
             raise TranslationError("免费翻译服务暂时限流，已保留当前已译内容，请稍后继续补全。")
-        return txt
+        # Reject low-match crowdsourced TM entries when no clean MT match was returned
+        if isinstance(matches, list) and matches and primary_match < 0.85:
+            raise TranslationError("MYMEMORY_LOW_CONFIDENCE")
+        if not is_valid_free_mt(q_text, primary_txt, sl, tl):
+            raise TranslationError("MYMEMORY_INVALID_OUTPUT")
+        return primary_txt
 
     async def _request_gtx(client: httpx.AsyncClient, q_text: str) -> str:
         url = "https://translate.googleapis.com/translate_a/single"
@@ -1080,67 +1164,56 @@ async def translate_free_gtx_batch(
         raise TranslationError("YOUDAO_EMPTY")
 
     async def _translate_youdao_chunk(sub: list[str]) -> list[str]:
-        """Translate a chunk of RU/EN/ES sentences to ZH or EN via direct Youdao jsonapi_s (no proxy captcha)."""
+        """Translate a chunk of RU/EN/ES sentences independently via direct Youdao jsonapi_s.
+        Per-sentence calls prevent cross-sentence newline merging/truncation and preserve exact index alignment."""
         le_src = sl if sl in ("ru", "en", "es") else "ru"
         async with httpx.AsyncClient(timeout=timeout, trust_env=False) as yd:
-            # First get Chinese (preserving exact line count and validating each item)
             zh_lines: list[str] = [""] * len(sub)
-            if len(sub) > 1 and all(sub):
-                try:
-                    raw_zh = await _request_youdao(yd, "\n".join(sub), le_src)
-                    split_zh = [ln.strip() for ln in raw_zh.splitlines()]
-                    if len(split_zh) == len(sub):
-                        for p, (src_t, tr_t) in enumerate(zip(sub, split_zh)):
-                            if src_t and is_valid_translation(src_t, tr_t, sl, "zh-CN"):
-                                zh_lines[p] = tr_t
-                except Exception:
-                    pass
-            miss_zh = [p for p, t in enumerate(sub) if t and not zh_lines[p]]
-            if miss_zh:
-                sem_y = asyncio.Semaphore(4)
+            sem_y = asyncio.Semaphore(4)
 
-                async def _yd_one(p: int, t: str) -> None:
-                    async with sem_y:
+            async def _yd_one_zh(p: int, t: str) -> None:
+                if not t:
+                    return
+                async with sem_y:
+                    for attempt in range(2):
                         try:
                             cand = (await _request_youdao(yd, t, le_src)).strip()
-                            if is_valid_translation(t, cand, sl, "zh-CN"):
+                            if is_valid_free_mt(t, cand, sl, "zh-CN"):
                                 zh_lines[p] = cand
+                                return
                         except Exception:
-                            return
+                            if attempt == 0:
+                                await asyncio.sleep(0.25)
+                            else:
+                                return
 
-                await asyncio.gather(*(_yd_one(p, sub[p]) for p in miss_zh))
+            await asyncio.gather(*(_yd_one_zh(p, sub[p]) for p in range(len(sub)) if sub[p]))
             if tl == "zh-CN":
                 return zh_lines
-            # For English target, translate valid Chinese lines -> English via Youdao le=en (index-preserving)
-            en_lines: list[str] = [""] * len(sub)
-            valid_zh_idx = [p for p, z in enumerate(zh_lines) if z]
-            if len(valid_zh_idx) > 1:
-                try:
-                    raw_en = await _request_youdao(yd, "\n".join(zh_lines[p] for p in valid_zh_idx), "en")
-                    split_en = [ln.strip() for ln in raw_en.splitlines()]
-                    if len(split_en) == len(valid_zh_idx):
-                        for p, tr_t in zip(valid_zh_idx, split_en):
-                            if is_valid_translation(sub[p], tr_t, sl, "en"):
-                                en_lines[p] = tr_t
-                except Exception:
-                    pass
-            miss_en = [p for p in valid_zh_idx if not en_lines[p]]
-            if miss_en:
-                sem_e = asyncio.Semaphore(4)
 
-                async def _yd_en(p: int, zh_t: str) -> None:
-                    async with sem_e:
+            # For English target, translate each validated Chinese sentence independently -> English
+            en_lines: list[str] = [""] * len(sub)
+            sem_e = asyncio.Semaphore(4)
+
+            async def _yd_one_en(p: int, zh_t: str) -> None:
+                async with sem_e:
+                    for attempt in range(2):
                         try:
                             cand = (await _request_youdao(yd, zh_t, "en")).strip()
-                            if is_valid_translation(sub[p], cand, sl, "en"):
+                            if is_valid_free_mt(sub[p], cand, sl, "en"):
                                 en_lines[p] = cand
+                                return
                         except Exception:
-                            return
+                            if attempt == 0:
+                                await asyncio.sleep(0.25)
+                            else:
+                                return
 
-                await asyncio.gather(*(_yd_en(p, zh_lines[p]) for p in miss_en))
+            await asyncio.gather(*(_yd_one_en(p, zh_lines[p]) for p in range(len(sub)) if zh_lines[p]))
             return en_lines
 
     gtx_limited = False
+    gtx_transport_failures = 0
     mymemory_limited = False
     async with httpx.AsyncClient(timeout=timeout) as client:
         # Sub-chunk to ~12 lines / ~1000 chars so both GTX and Youdao stay well within payload limits
@@ -1166,20 +1239,26 @@ async def translate_free_gtx_batch(
                     joined = "\n".join(sub_texts)
                     raw_trans = await _request_gtx(client, joined)
                     lines = [ln.strip() for ln in raw_trans.splitlines()]
-                    if len(lines) == len(sub_texts):
+                    if len(lines) == len(sub_texts) and all(
+                        (not src_t) or is_valid_free_mt(src_t, tr, sl, tl)
+                        for src_t, tr in zip(sub_texts, lines)
+                    ):
                         for k, src_t, tr in zip(chunk_indices, sub_texts, lines):
-                            if src_t and is_valid_translation(src_t, tr, sl, tl):
+                            if src_t:
                                 out[k] = tr
                 except TranslationError as exc:
                     gtx_limited = True
                     last_exc = exc
                 except Exception as exc:
+                    gtx_transport_failures += 1
+                    if gtx_transport_failures >= 2:
+                        gtx_limited = True
                     last_exc = exc
 
             rem_indices = [k for k in chunk_indices if cleaned[k] and not out[k]]
             tried_youdao = False
             if rem_indices and gtx_limited:
-                # GTX is blocked/rate-limited -> use direct Youdao batch (zero proxy captcha)
+                # GTX is blocked/rate-limited -> use direct per-sentence Youdao (zero proxy captcha)
                 tried_youdao = True
                 try:
                     yd_res = await _translate_youdao_chunk([cleaned[k] for k in rem_indices])
@@ -1196,7 +1275,7 @@ async def translate_free_gtx_batch(
                 sem = asyncio.Semaphore(3)
 
                 async def _one(k: int, txt: str) -> None:
-                    nonlocal gtx_limited, mymemory_limited, last_exc
+                    nonlocal gtx_limited, gtx_transport_failures, mymemory_limited, last_exc
                     if not txt:
                         out[k] = ""
                         return
@@ -1204,19 +1283,23 @@ async def translate_free_gtx_batch(
                         if not gtx_limited:
                             try:
                                 cand = (await _request_gtx(client, txt)).strip()
-                                if is_valid_translation(txt, cand, sl, tl):
+                                if is_valid_free_mt(txt, cand, sl, tl):
                                     out[k] = cand
                                     return
                             except TranslationError as exc:
                                 gtx_limited = True
                                 last_exc = exc
                             except Exception as exc:
+                                gtx_transport_failures += 1
+                                if gtx_transport_failures >= 2:
+                                    gtx_limited = True
                                 last_exc = exc
-                        if gtx_limited and not tried_youdao:
+                        # Always try per-sentence Youdao before MyMemory whenever GTX failed or returned invalid output!
+                        if not tried_youdao:
                             try:
                                 yd_one = await _translate_youdao_chunk([txt])
                                 cand = (yd_one[0] if yd_one else "").strip()
-                                if is_valid_translation(txt, cand, sl, tl):
+                                if is_valid_free_mt(txt, cand, sl, tl):
                                     out[k] = cand
                                     return
                             except Exception as exc:
@@ -1224,10 +1307,11 @@ async def translate_free_gtx_batch(
                         if not mymemory_limited:
                             try:
                                 cand = (await _request_mymemory(client, txt)).strip()
-                                if is_valid_translation(txt, cand, sl, tl):
+                                if is_valid_free_mt(txt, cand, sl, tl):
                                     out[k] = cand
                             except TranslationError as exc:
-                                mymemory_limited = True
+                                if "RATE_LIMITED" in str(exc) or "限流" in str(exc):
+                                    mymemory_limited = True
                                 last_exc = exc
                             except Exception as exc:
                                 last_exc = exc
@@ -1239,7 +1323,7 @@ async def translate_free_gtx_batch(
 
     if any(cleaned) and not any(out) and last_exc is not None:
         raise last_exc
-    if tl == "zh-CN":
+    if tl == "zh":
         out = [_polish_free_zh_punctuation(x) if x else "" for x in out]
     return out
 
