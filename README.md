@@ -181,6 +181,30 @@
 
 ---
 
+### 🍎 macOS 一键安装（Apple Silicon M1–M4 & Intel 通用，免装 Python / Node / Homebrew）
+
+打开 macOS **终端（Terminal）** 粘贴以下 **1 行命令** 即可自动安装（会在 `/Applications` 生成带图标的 **`Слушай.app`**，本机生成**零 Gatekeeper 报错**，学习数据独立保存在 `~/Library/Application Support/Slushay`，重复执行即可无损升级）：
+
+```bash
+# 完整版（Full，俄语学习者首选：内置独立 Python 3.12 + 82 万离线俄语重音词典 + 本地语音识别）
+curl -fsSL https://raw.githubusercontent.com/Vania-YUE/slushay/main/packaging/macos/install_macos.sh | bash
+```
+
+<details>
+<summary><strong>macOS 轻量版安装 / 卸载命令 · Lite Install & Uninstall</strong></summary>
+
+```bash
+# 轻量版（Lite：不含离线俄语重音库与本地 Whisper，体积更小）
+curl -fsSL https://raw.githubusercontent.com/Vania-YUE/slushay/main/packaging/macos/install_macos.sh | bash -s -- --lite
+
+# 卸载应用（自动保留你的全部学习数据）
+curl -fsSL https://raw.githubusercontent.com/Vania-YUE/slushay/main/packaging/macos/install_macos.sh | bash -s -- --uninstall
+```
+
+</details>
+
+---
+
 ### 🐳 Docker 一键启动（macOS / Linux / Windows / NAS）
 
 ```bash

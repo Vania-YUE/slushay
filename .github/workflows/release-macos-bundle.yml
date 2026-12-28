@@ -1,0 +1,129 @@
+name: Build macOS Prebuilt Bundle (for 1-Line Installer)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      attach_release_tag:
+        description: 'Release tag to attach slushay-macos-bundle.tar.gz to (e.g. v1.0.5)'
+        required: true
+        default: 'v1.0.5'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Resolve version and release tag
+        id: meta
+        shell: bash
+        run: |
+          tag="${{ github.event.inputs.attach_release_tag }}"
+          if [[ -z "$tag" ]]; then
+            tag="${{ github.ref_name }}"
+          fi
+          ver="${tag#v}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "Building slushay-macos-bundle.tar.gz for tag=$tag (version=$ver)"
+
+      - name: Build frontend production bundle
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Stage and smoke-test slushay_server.py on POSIX
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="dist-macos-bundle/stage"
+          rm -rf dist-macos-bundle
+          mkdir -p "$STAGE/backend/scripts" "$STAGE/frontend/public" "$STAGE/packaging/macos"
+
+          cp -R backend/app "$STAGE/backend/app"
+          find "$STAGE/backend/app" -type d -name "__pycache__" -prune -exec rm -rf {} +
+          cp backend/pyproject.toml "$STAGE/backend/pyproject.toml"
+          cp backend/scripts/build_ru_stress_lexicon.py "$STAGE/backend/scripts/build_ru_stress_lexicon.py"
+          cp -R frontend/dist "$STAGE/frontend/dist"
+          cp frontend/public/slushay-512.png "$STAGE/frontend/public/slushay-512.png"
+          cp packaging/macos/slushay_server.py "$STAGE/packaging/macos/slushay_server.py"
+          cp packaging/macos/SlushayMenuBar.swift "$STAGE/packaging/macos/SlushayMenuBar.swift"
+          printf '%s\n' "${{ steps.meta.outputs.version }}" > "$STAGE/VERSION"
+          for doc in LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_LICENSES.md README.md README.zh-CN.md; do
+            [[ -f "$doc" ]] && cp "$doc" "$STAGE/$doc"
+          done
+
+          # Syntax-check install_macos.sh and slushay_server.py
+          bash -n packaging/macos/install_macos.sh
+          python3 -m py_compile "$STAGE/packaging/macos/slushay_server.py"
+
+          # Real POSIX smoke test of slushay_server.py (using Lite deps for fast CI verification)
+          MOCK_APP="dist-macos-bundle/mock-app"
+          mkdir -p "$MOCK_APP/backend" "$MOCK_APP/frontend" "$MOCK_APP/launcher" "$MOCK_APP/data"
+          cp -R "$STAGE/backend/app" "$MOCK_APP/backend/app"
+          cp -R "$STAGE/frontend/dist" "$MOCK_APP/frontend/dist"
+          cp "$STAGE/packaging/macos/slushay_server.py" "$MOCK_APP/launcher/slushay_server.py"
+          echo "lite" > "$MOCK_APP/lite.marker"
+
+          uv venv --python 3.12 dist-macos-bundle/venv
+          python3 - backend/pyproject.toml dist-macos-bundle/req-lite.txt <<'PY'
+          import pathlib, sys, tomllib
+          deps = tomllib.loads(pathlib.Path(sys.argv[1]).read_text("utf-8"))["project"]["dependencies"]
+          deps = [d for d in deps if not d.lower().startswith("faster-whisper")]
+          pathlib.Path(sys.argv[2]).write_text("\n".join(deps) + "\n", encoding="utf-8")
+          PY
+          uv pip install --python dist-macos-bundle/venv/bin/python -r dist-macos-bundle/req-lite.txt
+
+          TMP_USER="$(mktemp -d /tmp/slushay-posix-测试.XXXXXX)"
+          trap 'rm -rf "$TMP_USER"' EXIT
+          SLUSHAY_USER_DATA_DIR="$TMP_USER" dist-macos-bundle/venv/bin/python "$MOCK_APP/launcher/slushay_server.py" --port 18896 &
+          SRV_PID=$!
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18896/api/health 2>/dev/null | grep -q '"slushay"'; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -fsS http://127.0.0.1:18896/ | grep -q '<div id="root"'
+          curl -fsS http://127.0.0.1:18896/api/languages >/dev/null
+          curl -fsS http://127.0.0.1:18896/api/videos >/dev/null
+          # Verify single-instance check
+          OUT="$(SLUSHAY_USER_DATA_DIR="$TMP_USER" dist-macos-bundle/venv/bin/python "$MOCK_APP/launcher/slushay_server.py" --port 18896)"
+          echo "$OUT" | grep -q "ALREADY_RUNNING"
+          # Verify graceful --stop
+          SLUSHAY_USER_DATA_DIR="$TMP_USER" dist-macos-bundle/venv/bin/python "$MOCK_APP/launcher/slushay_server.py" --stop
+          wait "$SRV_PID" || true
+          echo "[POSIX SMOKE PASS] slushay_server.py verified cleanly!"
+
+          tar -czf dist-macos-bundle/slushay-macos-bundle.tar.gz -C "$STAGE" .
+          ls -lh dist-macos-bundle/slushay-macos-bundle.tar.gz
+
+      - name: Attach slushay-macos-bundle.tar.gz to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.meta.outputs.tag }}"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "Слушай (Slushay) $tag" --notes "Слушай (Slushay) $tag" || true
+          fi
+          gh release upload "$tag" dist-macos-bundle/slushay-macos-bundle.tar.gz --clobber

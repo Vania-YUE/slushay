@@ -69,7 +69,19 @@
 
 > **Windows SmartScreen 提示**：首次运行未签名 `.exe` 如弹出「Windows 已保护你的电脑」，点 **「更多信息」→「仍要运行」** 即可（可对照 [SHA256SUMS.txt](https://github.com/Vania-YUE/slushay/releases/download/v1.0.6/SHA256SUMS.txt) 校验完整性）。
 
-### 方式二：Docker 一键运行（macOS / Linux / Windows / NAS）
+### 方式二：macOS 一键安装（M1–M4 与 Intel 通用，免装 Python / Node / Homebrew）
+
+打开 **终端（Terminal）** 粘贴 1 行命令即可自动在「应用程序」生成 **`Слушай.app`**（本机创建，无苹果 Gatekeeper 拦截，数据保存在 `~/Library/Application Support/Slushay` 升级不丢记录）：
+
+```bash
+# 完整版（俄语首选，含 82 万离线重音词典与本地 Whisper）
+curl -fsSL https://raw.githubusercontent.com/Vania-YUE/slushay/main/packaging/macos/install_macos.sh | bash
+
+# 轻量版（体积更小）
+curl -fsSL https://raw.githubusercontent.com/Vania-YUE/slushay/main/packaging/macos/install_macos.sh | bash -s -- --lite
+```
+
+### 方式三：Docker 一键运行（macOS / Linux / Windows / NAS）
 
 ```bash
 git clone https://github.com/Vania-YUE/slushay.git

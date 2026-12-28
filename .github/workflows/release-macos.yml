@@ -1,9 +1,8 @@
 name: Build macOS Installers (Apple Silicon Full/Lite & Intel Lite)
 
 on:
-  push:
-    tags:
-      - 'v*'
+  # Manual trigger only until GitHub-hosted macOS runner capacity/billing is unlocked;
+  # release-macos-bundle.yml automatically publishes the macOS 1-line installer bundle on every v* tag.
   workflow_dispatch:
     inputs:
       version:
