@@ -12,6 +12,7 @@
 ## Improvements / 体验与界面优化
 - [2026-12-29] (`0b63e9e`) 提速应用内自动更新检测：后端 Release 缓存由 5 分钟缩短至 60 秒；前端页面首载/刷新自动穿透缓存、后台轮询由 10 分钟缩短至 2 分钟，并在切回标签页或浏览器窗口（`visibilitychange` / `focus`）满 60 秒时自动静默复查更新（`backend/app/services/updater.py`、`frontend/src/App.tsx`）。
 - [2026-12-29] (1c0d14d) 重绘构成主义海报与 35mm 电影主题，新增人像拼贴、12 格原创电影画面、逐字笔画与默片字幕卡动效，支持减少动态效果（Brand、Appearance、editions.css）。
+- [2026-12-29] (8ccdaca) 用真实电影画面和历史印刷品替换生成图。构成主义采用海报网格与左侧字幕，电影主题采用主片和片目双栏及逐句字幕卡，并修复分栏拖动（LibraryView、WorkbenchView、theme/archive）。
 
 ## Fixes / 缺陷修复
 - [2026-12-29] (`c74dacd`) 修复 Windows 静默更新卡在 96% 转圈并提示「暂未确认新版启动」的根因：为 `/api/health` 增加非敏感 `instance_id` 隔离本机不同实例（避免 8765 端口被其他实例占用时新版启动器误判退出）、在升级前 `PrepareToInstall` 通过 `--stop --preserve-port` 持久化原监听端口至 `relaunch_port.json` 并在新版启动后无缝回绑、消除旧进程已退出时 `taskkill` 误报中止；同时后端监控安装器提前退出并写入 `.install.log`，前端顶栏按钮改为显示「正在安装 XX%」且超时/失败时自动退出转圈并展示重试入口（`backend/app/main.py`、`backend/app/services/updater.py`、`packaging/windows/slushay_desktop.py`、`packaging/windows/slushay.iss`、`frontend/src/components/UpdateBanner.tsx`、`frontend/src/App.tsx`）。
