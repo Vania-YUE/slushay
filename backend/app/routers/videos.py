@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
 from app.services.captions import fill_estimated_token_timings, rebalance_sentence_dicts
-from app.services import asr
+from app.services import asr, youtube as yt_service
 from app.services.study_rows import missing_count, reading_counts, reading_rows
 from app.services.youtube import (
     cancel_job,
@@ -82,6 +83,67 @@ def list_videos(language_code: str | None = None, study: bool = False):
         return lessons
 
 
+def _fetch_yt_meta_safe(yt_id: str) -> dict:
+    """Lightweight YouTube oEmbed metadata lookup; skips real outbound network during pytest unless monkeypatched."""
+    fn = yt_service.fetch_youtube_metadata
+    if os.environ.get("PYTEST_CURRENT_TEST") and getattr(fn, "__module__", "") == "app.services.youtube":
+        return {}
+    try:
+        return fn(yt_id) or {}
+    except Exception:
+        return {}
+
+
+@router.get("/resolve-meta")
+def resolve_video_meta(url: str):
+    try:
+        from app.services.media_sources.registry import detect_media_source
+    except ImportError:
+        detect_media_source = None
+
+    if detect_media_source is not None:
+        try:
+            ref = detect_media_source(url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        platform = ref.platform or "youtube"
+        source_id = ref.source_id
+        canonical_url = ref.canonical_url
+        title = (ref.title_hint or "").strip()
+        channel = ""
+        duration_ms = 0
+        thumbnail_url = ref.thumbnail_url or (
+            f"https://i.ytimg.com/vi/{source_id}/hqdefault.jpg" if platform == "youtube" else ""
+        )
+    else:
+        source_id = extract_youtube_id(url)
+        platform = "youtube"
+        canonical_url = f"https://www.youtube.com/watch?v={source_id}"
+        title = ""
+        channel = ""
+        duration_ms = 0
+        thumbnail_url = f"https://i.ytimg.com/vi/{source_id}/hqdefault.jpg"
+
+    if platform == "youtube":
+        meta = _fetch_yt_meta_safe(source_id)
+        title = str(meta.get("title") or "").strip() or title
+        channel = str(meta.get("channel") or "").strip() or channel
+        duration_ms = int(meta.get("duration_ms") or 0) or duration_ms
+        thumb_from_meta = str(meta.get("thumbnail_url") or "").strip()
+        if thumb_from_meta:
+            thumbnail_url = thumb_from_meta
+
+    return {
+        "platform": platform,
+        "source_id": source_id,
+        "canonical_url": canonical_url,
+        "title": title,
+        "channel": channel,
+        "duration_ms": duration_ms,
+        "thumbnail_url": thumbnail_url,
+    }
+
+
 @router.post("")
 def create_video(payload: VideoCreate, tasks: BackgroundTasks):
     try:
@@ -112,6 +174,19 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
         title_hint = ""
         source_meta_json = "{}"
 
+    channel_hint = payload.channel.strip()
+    duration_hint = int(payload.duration_ms or 0)
+    if platform == "youtube" and (not payload.title.strip() or not channel_hint):
+        yt_meta = _fetch_yt_meta_safe(yt_id)
+        if not title_hint and yt_meta.get("title"):
+            title_hint = str(yt_meta["title"]).strip()
+        if not channel_hint and yt_meta.get("channel"):
+            channel_hint = str(yt_meta["channel"]).strip()
+        if yt_meta.get("thumbnail_url"):
+            thumb = str(yt_meta["thumbnail_url"]).strip() or thumb
+        if duration_hint <= 0 and int(yt_meta.get("duration_ms") or 0) > 0:
+            duration_hint = int(yt_meta["duration_ms"])
+
     now = utc_now()
     is_auto = payload.language_code == "auto"
     label = _PLATFORM_LABELS.get(platform, "在线媒体")
@@ -140,6 +215,19 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
                 (platform, source_id, yt_id, req_lang),
             ).fetchone()
         if old:
+            # Backfill placeholder title/channel/cover/duration if newly resolved via oEmbed
+            if title_hint and (not old["title"] or f"({yt_id})" in old["title"]):
+                conn.execute(
+                    """UPDATE main.videos
+                       SET title = ?,
+                           channel = COALESCE(NULLIF(channel, ''), ?),
+                           thumbnail_url = COALESCE(NULLIF(thumbnail_url, ''), ?),
+                           duration_ms = CASE WHEN COALESCE(duration_ms, 0) <= 0 AND ? > 0 THEN ? ELSE duration_ms END,
+                           updated_at = ?
+                       WHERE user_id=current_user_id() AND id = ?""",
+                    (title, channel_hint, thumb, duration_hint, duration_hint, now, old["id"]),
+                )
+                old = conn.execute("SELECT * FROM videos WHERE id = ?", (old["id"],)).fetchone()
             has_sent = conn.execute("SELECT 1 FROM sentences WHERE video_id=? LIMIT 1", (old["id"],)).fetchone()
             if not has_sent:
                 if is_auto and old["language_code"] != "auto" and old["caption_state"] not in ("fetching", "checking"):
@@ -170,8 +258,8 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
                 yt_id,
                 canonical_url,
                 title,
-                payload.channel.strip(),
-                payload.duration_ms,
+                channel_hint,
+                duration_hint,
                 thumb,
                 req_lang,
                 platform,

@@ -18,8 +18,13 @@ from typing import Any
 
 import httpx
 
-from app.db import get_conn, utc_now
-from app.services.russian_nlp import get_gloss_db_path, normalize_ru
+from app.db import get_conn, get_db_path, utc_now
+from app.services.russian_nlp import get_gloss_db_path, lookup_openrussian_gloss, normalize_ru
+from app.services.russian_stress import (
+    candidates as stress_candidates_cache,
+    dictionary as stress_dictionary_cache,
+    get_stress_lexicon_path,
+)
 
 _DEFAULT_DATA_DIR = Path(__file__).resolve().parents[3] / "data"
 
@@ -203,6 +208,12 @@ PACK_BY_ID: dict[str, DictPackSpec] = {p.id: p for p in PACK_SPECS}
 _STATE_LOCK = threading.Lock()
 _DOWNLOAD_STATES: dict[str, dict[str, Any]] = {}
 _ACTIVE_TASKS: dict[str, asyncio.Task[Any]] = {}
+_RU_STRESS_TASK_ID = "__ru_stress_lexicon__"
+_ZH_PACK_IDS_BY_LANG: dict[str, tuple[str, ...]] = {
+    "ru": ("dabruks",),
+    "en": ("ecdict", "wiktionary_en_zh", "freedict_eng_zho"),
+    "es": ("wiktionary_es_zh",),
+}
 
 
 def dicts_dir() -> Path:
@@ -1369,7 +1380,262 @@ async def _download_and_compile_openrussian(final_db: Path, pack_id: str, name: 
         os.replace(tmp, final_db)
         return count
 
-    return await asyncio.to_thread(_build)
+    cnt = await asyncio.to_thread(_build)
+    _clear_openrussian_caches()
+    return cnt
+
+
+def _iter_openrussian_stress_forms(path: Path):
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        rows = csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE)
+        fieldnames = rows.fieldnames or []
+        slots = [
+            "accented",
+            *fieldnames[{"verbs": 6, "nouns": 10}.get(path.stem, 4) :],
+        ]
+        for row in rows:
+            bare = (row.get("bare") or "").strip().lower()
+            if not bare:
+                continue
+            for slot in slots:
+                value = (row.get(slot) or "") or (bare if slot == "accented" else "")
+                for part in re.split("[,;]", value):
+                    form = (
+                        part.strip(" ()")
+                        .lower()
+                        .replace("'", "\u0301")
+                        .replace("ё́", "ё")
+                    )
+                    if not form or form == "-":
+                        continue
+                    raw = form.replace("\u0301", "")
+                    yield (
+                        raw.replace("ё", "е"),
+                        raw,
+                        form,
+                        bare,
+                        path.stem,
+                        slot,
+                        f"{path.name}:{rows.line_num}",
+                    )
+
+
+def _iter_openrussian_glosses(path: Path):
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        rows = csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE)
+        for row in rows:
+            bare = (row.get("bare") or "").strip().lower()
+            en = (row.get("translations_en") or "").strip()
+            if not bare or not en:
+                continue
+            accented = (
+                (row.get("accented") or bare)
+                .strip()
+                .replace("'", "\u0301")
+                .replace("ё́", "ё")
+            )
+            yield (bare.replace("ё", "е"), bare, accented, path.stem, en)
+
+
+def _clear_openrussian_caches() -> None:
+    try:
+        stress_dictionary_cache.cache_clear()
+        stress_candidates_cache.cache_clear()
+        lookup_openrussian_gloss.cache_clear()
+    except Exception:
+        pass
+
+
+def get_ru_stress_lexicon_status() -> dict[str, Any]:
+    path = get_stress_lexicon_path()
+    installed = path.exists() and path.stat().st_size > 0
+    with _STATE_LOCK:
+        rt = dict(_DOWNLOAD_STATES.get(_RU_STRESS_TASK_ID) or {})
+
+    state = rt.get("state") or ("ready" if installed else "not_installed")
+    if state in ("downloading", "indexing"):
+        progress = int(rt.get("progress", 0))
+        message = str(rt.get("message", ""))
+    elif state == "error":
+        progress = 0
+        message = str(rt.get("message", "构建失败"))
+    else:
+        state = "ready" if installed else "not_installed"
+        progress = 100 if installed else 0
+        message = str(rt.get("message", ""))
+
+    entry_count = 0
+    disk_mb = 0.0
+    if installed:
+        disk_mb = round(path.stat().st_size / 1048576, 1)
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                entry_count = int(conn.execute("SELECT COUNT(*) FROM lexicon_forms").fetchone()[0])
+            finally:
+                conn.close()
+        except Exception:
+            entry_count = 0
+
+    return {
+        "installed": installed,
+        "path_hint": "data/ru_stress_lexicon.db",
+        "entry_count": entry_count,
+        "disk_size_mb": disk_mb,
+        "state": state,
+        "progress": progress,
+        "message": message or ("" if installed else "未检测到俄语重音词典，一键构建后可显示权威词典核实重音"),
+    }
+
+
+async def _run_ru_stress_lexicon_job() -> None:
+    base_url = "https://raw.githubusercontent.com/Badestrand/russian-dictionary/master/"
+    target_stress = get_db_path().parent / "ru_stress_lexicon.db"
+    target_gloss = get_db_path().parent / "ru_gloss_lexicon.db"
+    raw_dir = target_stress.parent / "lexicon_raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    parts = ("nouns", "verbs", "adjectives", "others")
+    try:
+        for idx, part in enumerate(parts):
+            dst = raw_dir / f"{part}.csv"
+            pct_lo = 5 + idx * 14
+            pct_hi = pct_lo + 13
+            if dst.exists() and dst.stat().st_size > 1024:
+                try:
+                    head = dst.read_bytes()[:32]
+                except OSError:
+                    head = b""
+                if head.startswith(b"bare\taccented"):
+                    _set_rt(_RU_STRESS_TASK_ID, "downloading", pct_hi, f"已复用本地 OpenRussian 词源 ({dst.name})")
+                    continue
+            await _download_to_file(base_url + dst.name, dst, _RU_STRESS_TASK_ID, f"OpenRussian 俄语重音词典 ({dst.name})", pct_lo, pct_hi)
+
+        _set_rt(_RU_STRESS_TASK_ID, "indexing", 65, "词源已就绪，正在构建俄语重音与释义 SQLite 索引…")
+
+        def _build() -> tuple[int, int]:
+            import hashlib
+
+            tmp_stress = target_stress.with_suffix(".building")
+            db = sqlite3.connect(str(tmp_stress))
+            try:
+                db.executescript(
+                    """
+                    DROP TABLE IF EXISTS lexicon_meta;
+                    DROP TABLE IF EXISTS lexicon_forms;
+                    DROP TABLE IF EXISTS lexicon_glosses;
+                    CREATE TABLE lexicon_meta(key TEXT PRIMARY KEY, value TEXT);
+                    CREATE TABLE lexicon_forms(
+                        normalized TEXT, surface_lower TEXT, stressed TEXT,
+                        lemma TEXT, pos TEXT, slot TEXT, ref TEXT
+                    );
+                    CREATE TABLE lexicon_glosses(
+                        normalized TEXT, lemma TEXT, accented TEXT, pos TEXT, translations_en TEXT
+                    );
+                    """
+                )
+                meta = {"source": base_url, "license": "OpenRussian CC BY-SA 4.0"}
+                for part in parts:
+                    p = raw_dir / f"{part}.csv"
+                    meta[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+                    db.executemany("INSERT INTO lexicon_forms VALUES(?,?,?,?,?,?,?)", _iter_openrussian_stress_forms(p))
+                    db.executemany("INSERT INTO lexicon_glosses VALUES(?,?,?,?,?)", _iter_openrussian_glosses(p))
+                db.execute(
+                    "INSERT INTO lexicon_forms VALUES(?,?,?,?,?,?,?)",
+                    ("атлас", "атлас", "атла́с", "атлас", "nouns", "accented", "https://en.openrussian.org/ru/атлас#27321"),
+                )
+                db.executemany("INSERT INTO lexicon_meta VALUES(?,?)", meta.items())
+                db.executescript(
+                    """
+                    CREATE INDEX idx_norm ON lexicon_forms(normalized);
+                    CREATE INDEX idx_surface ON lexicon_forms(surface_lower);
+                    CREATE INDEX idx_gloss_norm ON lexicon_glosses(normalized);
+                    CREATE INDEX idx_gloss_lemma ON lexicon_glosses(lemma);
+                    """
+                )
+                db.commit()
+                form_cnt = int(db.execute("SELECT COUNT(*) FROM lexicon_forms").fetchone()[0])
+                gloss_cnt = int(db.execute("SELECT COUNT(*) FROM lexicon_glosses").fetchone()[0])
+            finally:
+                db.close()
+            os.replace(tmp_stress, target_stress)
+
+            if not (target_gloss.exists() and target_gloss.stat().st_size > 0):
+                tmp_gloss = target_gloss.with_suffix(".building")
+                gdb = sqlite3.connect(str(tmp_gloss))
+                try:
+                    gdb.executescript(
+                        """
+                        DROP TABLE IF EXISTS lexicon_glosses;
+                        CREATE TABLE lexicon_glosses(
+                            normalized TEXT, lemma TEXT, accented TEXT, pos TEXT, translations_en TEXT
+                        );
+                        """
+                    )
+                    for part in parts:
+                        p = raw_dir / f"{part}.csv"
+                        gdb.executemany("INSERT INTO lexicon_glosses VALUES(?,?,?,?,?)", _iter_openrussian_glosses(p))
+                    gdb.executescript(
+                        """
+                        CREATE INDEX idx_gloss_norm ON lexicon_glosses(normalized);
+                        CREATE INDEX idx_gloss_lemma ON lexicon_glosses(lemma);
+                        """
+                    )
+                    gdb.commit()
+                finally:
+                    gdb.close()
+                os.replace(tmp_gloss, target_gloss)
+            return form_cnt, gloss_cnt
+
+        form_cnt, _ = await asyncio.to_thread(_build)
+        _clear_openrussian_caches()
+        _set_rt(_RU_STRESS_TASK_ID, "ready", 100, f"俄语重音词典已就绪（{form_cnt:,} 条词形）")
+    except asyncio.CancelledError:
+        _set_rt(_RU_STRESS_TASK_ID, "not_installed" if not target_stress.exists() else "ready", 0, "已取消构建")
+        raise
+    except Exception as exc:
+        _set_rt(_RU_STRESS_TASK_ID, "error", 0, f"重音词典构建失败：{exc}")
+    finally:
+        with _STATE_LOCK:
+            _ACTIVE_TASKS.pop(_RU_STRESS_TASK_ID, None)
+
+
+def start_ru_stress_lexicon_build() -> dict[str, Any]:
+    with _STATE_LOCK:
+        existing = _ACTIVE_TASKS.get(_RU_STRESS_TASK_ID)
+        if existing and not existing.done():
+            return get_ru_stress_lexicon_status()
+        _DOWNLOAD_STATES[_RU_STRESS_TASK_ID] = {
+            "state": "downloading",
+            "progress": 1,
+            "message": "正在准备下载 OpenRussian 俄语重音词源…",
+        }
+        task = asyncio.create_task(_run_ru_stress_lexicon_job())
+        _ACTIVE_TASKS[_RU_STRESS_TASK_ID] = task
+    return get_ru_stress_lexicon_status()
+
+
+def has_offline_zh_dict(language_code: str) -> bool:
+    sl = language_code if language_code in ("ru", "en", "es") else "ru"
+    disabled = _get_disabled_pack_ids()
+    for pid in _ZH_PACK_IDS_BY_LANG.get(sl, ()):
+        if pid in disabled:
+            continue
+        p = pack_db_path(pid)
+        if p.exists() and p.stat().st_size > 0:
+            return True
+    return False
+
+
+def has_any_offline_dict(language_code: str) -> bool:
+    sl = language_code if language_code in ("ru", "en", "es") else "ru"
+    disabled = _get_disabled_pack_ids()
+    for spec in PACK_SPECS:
+        if spec.language_code != sl or spec.id in disabled:
+            continue
+        p = pack_db_path(spec.id)
+        if p.exists() and p.stat().st_size > 0:
+            return True
+    return False
 
 
 def start_pack_download(pack_id: str) -> dict[str, Any]:

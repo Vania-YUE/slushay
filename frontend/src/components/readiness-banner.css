@@ -1,0 +1,227 @@
+.readiness-strip {
+  margin: 12px 0 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-panel) 90%, var(--bg-page));
+  box-shadow: var(--surface-sheen);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.readiness-strip.is-compact {
+  margin: 6px 12px 2px;
+  padding: 7px 11px;
+  font-size: 12px;
+  gap: 6px;
+}
+
+.readiness-strip.is-collapsed {
+  padding-block: 7px;
+  gap: 0;
+}
+
+.readiness-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 24px;
+}
+
+.readiness-head-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.readiness-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--accent);
+}
+
+.readiness-dot[data-warn='true'] {
+  background: #d9822b;
+}
+
+.readiness-title {
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 12.5px;
+  letter-spacing: -0.01em;
+}
+
+.readiness-summary {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.readiness-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.readiness-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  min-height: 26px !important;
+  border-radius: var(--pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.readiness-icon-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+}
+
+.readiness-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 8px;
+}
+
+.readiness-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.readiness-item-text {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 240px;
+  line-height: 1.45;
+}
+
+.readiness-item-text strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.readiness-item-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.readiness-item-icon.is-ok {
+  color: var(--accent);
+}
+
+.readiness-item-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.readiness-btn-primary,
+.readiness-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px !important;
+  min-height: 27px !important;
+  border-radius: var(--pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.readiness-btn-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid transparent;
+}
+
+.readiness-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.readiness-btn-primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.readiness-btn-ghost {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.readiness-btn-ghost:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+}
+
+.readiness-err {
+  color: var(--danger);
+  font-size: 11.5px;
+}
+
+/* YouTube paste auto-resolved metadata preview under import bar */
+.meta-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: -6px;
+  margin-bottom: 12px;
+  padding: 7px 11px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-panel) 85%, transparent);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.meta-preview img {
+  width: 56px;
+  height: 32px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-subtle);
+}
+
+.meta-preview-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.meta-preview-info strong {
+  color: var(--text-primary);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meta-preview-info span {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}

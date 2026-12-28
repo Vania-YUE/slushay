@@ -57,14 +57,17 @@ import type {
   MorphAnalysisResponse,
   SemanticResegmentResponse,
   SentenceItem,
+  SettingsTab,
   StressDetail,
   StressMode,
+  SystemReadinessStatus,
   TokenOccurrence,
   TranslationResponse,
   UpgradePreviewResponse,
   VideoItem,
 } from '../types';
 import { formatMs, formatMsPrecise } from '../utils/time';
+import { ReadinessBanner } from './ReadinessBanner';
 import { SubtitleImportModal, type ImportModalTab } from './SubtitleImportModal';
 import { UpgradePreviewModal } from './UpgradePreviewModal';
 import { VideoInsightsModal } from './VideoInsightsModal';
@@ -81,10 +84,12 @@ interface WorkbenchViewProps {
   pauseOnLookup: boolean;
   splashDocking?: boolean;
   splashLanded?: boolean;
+  readiness?: SystemReadinessStatus | null;
+  onReadinessChange?: (next: SystemReadinessStatus) => void;
   onSyncLanguage: (lang: LearningLanguage) => void;
   onToggleDark: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onBack: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
   onOpenCorpus: () => void;
 }
 
@@ -194,6 +199,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   pauseOnLookup,
   splashDocking = false,
   splashLanded = false,
+  readiness = null,
+  onReadinessChange,
   onSyncLanguage,
   onToggleDark,
   onBack,
@@ -517,12 +524,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       if (data.video.language_code) {
         onSyncLanguage(data.video.language_code);
       }
-      if (silent && data.video.duration_ms) setDurationMs(prev => prev || data.video.duration_ms);
+      const inferredDur = data.video.duration_ms || data.sentences.at(-1)?.end_ms || 0;
+      if (silent && inferredDur > 0) setDurationMs(prev => prev || inferredDur);
       if (!silent) {
         loadedId.current = data.video.id;
         const initOffset = data.video.subtitle_offset_ms || 0;
         const initRate = data.video.playback_rate || 1;
-        const initDur = data.video.duration_ms || 0;
+        const initDur = inferredDur;
         const initPos = initialSeekMs ?? data.video.last_position_ms ?? 0;
         subtitleOffsetMsRef.current = initOffset;
         playbackRateRef.current = initRate;
@@ -1889,7 +1897,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           : sentences.some((s) => !s.text_zh?.trim() || !s.text_en?.trim());
       const lastUpdate = Date.parse(video.caption_heartbeat_at || '');
       const cooledDown = !Number.isFinite(lastUpdate) || Date.now() - lastUpdate >= 60_000;
-      if (needsFill && cooledDown && video.caption_error_code !== 'TASK_INTERRUPTED') {
+      if (
+        needsFill &&
+        cooledDown &&
+        video.caption_error_code !== 'TASK_INTERRUPTED' &&
+        video.caption_error_code !== 'FREE_TRANSLATE_DISABLED' &&
+        video.caption_error_code !== 'FREE_TRANSLATE_UNAVAILABLE' &&
+        readiness?.translation.mode !== 'disabled'
+      ) {
         autoRepairedVideoRef.current = video.id;
         api
           .runPipelineAction(video.id, 'retranslate', false)
@@ -1921,6 +1936,28 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       window.removeEventListener('keydown', onKey);
     };
   }, [contextMenu]);
+
+  const handleEnableFreeTranslateAndRetranslate = async () => {
+    try {
+      const next = await api.setFreeTranslateEnabled(true);
+      onReadinessChange?.(next);
+      await runRepair('retranslate', false);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '启用免费翻译兜底失败');
+    }
+  };
+
+  const handleEnableFreeTranslateAndRetryLookup = async () => {
+    try {
+      const next = await api.setFreeTranslateEnabled(true);
+      onReadinessChange?.(next);
+      if (selectedLookup) {
+        void openLookup(selectedLookup.mode, selectedLookup.text, selectedLookup.sentence, false);
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '启用在线兜底释义失败');
+    }
+  };
 
   const openUpgradePreview = async () => {
     if (!video) return;
@@ -2541,7 +2578,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             className="study-theme-switch"
           />
           <button
-            aria-label="设置" data-tip="设置" onClick={onOpenSettings}
+            aria-label="设置" data-tip="设置" onClick={() => onOpenSettings('account')}
             className="px-2.5 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
@@ -2892,6 +2929,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onSaveToCorpus={handleSaveToCorpus}
                 onUpdateMastery={handleUpdateMastery}
                 onStressUpdated={handleStressUpdated}
+                readiness={readiness}
+                onOpenSettings={(tab) => onOpenSettings(tab)}
+                onEnableFreeTranslateAndRetry={() => void handleEnableFreeTranslateAndRetryLookup()}
+                onRetryLookup={() => {
+                  if (selectedLookup) {
+                    void openLookup(selectedLookup.mode, selectedLookup.text, selectedLookup.sentence, false);
+                  }
+                }}
                 savedNotice={savedNotice}
                 onClose={closeLookup}
               />
@@ -3137,6 +3182,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             )}
           </div>
 
+          {readiness && onReadinessChange && (
+            <ReadinessBanner
+              readiness={readiness}
+              activeLanguage={videoLang}
+              compact
+              onReadinessChange={onReadinessChange}
+              onOpenSettings={(tab) => onOpenSettings(tab)}
+            />
+          )}
           {video.channel === 'Слушай Built-in Fixture' && !localFile && (
             <div className="study-fixture sample-help flex items-center justify-between gap-2">
               <span>示例字幕与视频原声不同步。{sentences.length > 0 && (supportsStress
@@ -3201,11 +3255,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                         TASK_INTERRUPTED: '字幕获取已取消',
                       }[video.caption_error_code || ''] || '自动获取未完成 · 可点击重试'))
                     : hasMissingTranslation
-                      ? `${status === 'failed' || status === 'cancelled'
-                          ? '已保留原字幕'
-                          : (isEnglish ? translationStats.zh > 0 : translationStats.zh > 0 || translationStats.en > 0)
-                            ? '部分翻译未完成'
-                            : '原文已就绪 · 待补全翻译'} · ${progressPair}`
+                      ? (video.caption_error_code === 'FREE_TRANSLATE_DISABLED' || readiness?.translation.mode === 'disabled')
+                        ? `未启用免费翻译兜底 · ${progressPair}`
+                        : (video.caption_error_code === 'FREE_TRANSLATE_UNAVAILABLE' || (video.caption_message || '').includes('内置免费翻译暂不可用'))
+                          ? `内置免费翻译暂不可用，请配置翻译模型，或导入中英文字幕 · ${progressPair}`
+                          : `${status === 'failed' || status === 'cancelled'
+                              ? '已保留原字幕'
+                              : (isEnglish ? translationStats.zh > 0 : translationStats.zh > 0 || translationStats.en > 0)
+                                ? '部分翻译未完成'
+                                : readiness?.translation.has_ai_provider
+                                  ? '原文已就绪 · 待补全翻译'
+                                  : '原文已就绪 · 可用内置免费翻译补全'} · ${progressPair}`
                       : status === 'failed' || status === 'cancelled'
                         ? '已保留原字幕'
                         : sentences.length
@@ -3288,17 +3348,71 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                     ) : (
                       <>
                         {hasMissingTranslation && (
-                          <button
-                            type="button"
-                            disabled={starting || batchBusy || pollingActive}
-                            className="underline flex items-center gap-1 cursor-pointer font-medium disabled:opacity-50"
-                            style={{ color: 'var(--accent)' }}
-                            title={isEnglish ? '仅补全缺失的中文翻译，保留已有译文' : '仅补全缺失的中文或英文翻译，保留已有译文'}
-                            onClick={() => void runRepair('retranslate', false)}
-                          >
-                            <Languages size={12} />
-                            {starting ? '启动中…' : '补全缺失翻译'}
-                          </button>
+                          <>
+                            {(video.caption_error_code === 'FREE_TRANSLATE_DISABLED' || readiness?.translation.mode === 'disabled') ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={starting || batchBusy || pollingActive}
+                                  className="underline flex items-center gap-1 cursor-pointer font-medium disabled:opacity-50"
+                                  style={{ color: 'var(--accent)' }}
+                                  onClick={() => void handleEnableFreeTranslateAndRetranslate()}
+                                >
+                                  <Languages size={12} />
+                                  {starting ? '启动中…' : '一键启用免费翻译'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="underline cursor-pointer"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                  onClick={() => onOpenSettings('ai')}
+                                >
+                                  配置翻译模型
+                                </button>
+                              </>
+                            ) : (video.caption_error_code === 'FREE_TRANSLATE_UNAVAILABLE' || (video.caption_message || '').includes('内置免费翻译暂不可用')) ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={starting || batchBusy || pollingActive}
+                                  className="underline flex items-center gap-1 cursor-pointer font-medium disabled:opacity-50"
+                                  style={{ color: 'var(--accent)' }}
+                                  onClick={() => void runRepair('retranslate', false)}
+                                >
+                                  <RotateCw size={12} />
+                                  {starting ? '重试中…' : '重试免费翻译'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="underline cursor-pointer"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                  onClick={() => onOpenSettings('ai')}
+                                >
+                                  配置翻译模型
+                                </button>
+                                <button
+                                  type="button"
+                                  className="underline cursor-pointer"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                  onClick={() => openImportModal('file')}
+                                >
+                                  导入译文字幕
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={starting || batchBusy || pollingActive}
+                                className="underline flex items-center gap-1 cursor-pointer font-medium disabled:opacity-50"
+                                style={{ color: 'var(--accent)' }}
+                                title={isEnglish ? '仅补全缺失的中文翻译，保留已有译文' : '仅补全缺失的中文或英文翻译，保留已有译文'}
+                                onClick={() => void runRepair('retranslate', false)}
+                              >
+                                <Languages size={12} />
+                                {starting ? '启动中…' : readiness?.translation.has_ai_provider ? '补全缺失翻译' : '免费补全中文翻译'}
+                              </button>
+                            )}
+                          </>
                         )}
                         {video.caption_diagnostics?.events && video.caption_diagnostics.events.length > 0 && (
                           <button

@@ -2,6 +2,7 @@ import { preferences, resolveApiUrl, type Account } from '../api/session';
 import './library.css';
 import { Brand, Matryoshka, Moscow } from './Brand';
 import { CatalogPublishModal } from './CatalogPublishModal';
+import { ReadinessBanner } from './ReadinessBanner';
 import { StudioTabs, Toast } from './Studio';
 import { ThemeToggleButton } from './ThemeToggleButton';
 import { RailLiteraryCompanion } from './railCompanion/RailLiteraryCompanion';
@@ -32,7 +33,17 @@ import {
   Video,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { CatalogLesson, CatalogTopic, CefrLevel, LanguageConfig, LearningLanguage, VideoItem } from '../types';
+import type {
+  CatalogLesson,
+  CatalogTopic,
+  CefrLevel,
+  LanguageConfig,
+  LearningLanguage,
+  ResolvedVideoMeta,
+  SettingsTab,
+  SystemReadinessStatus,
+  VideoItem,
+} from '../types';
 import { parseMediaInput } from '../utils/mediaUrl';
 import { formatMs } from '../utils/time';
 
@@ -55,7 +66,9 @@ interface LibraryViewProps {
   onToggleDark: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onOpenVideo: (videoId: number) => void;
   onRefresh: () => Promise<void>;
-  onOpenSettings: () => void;
+  readiness?: SystemReadinessStatus | null;
+  onReadinessChange?: (next: SystemReadinessStatus) => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
   onOpenCorpus: () => void;
 }
 
@@ -112,6 +125,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onToggleDark,
   onOpenVideo,
   onRefresh,
+  readiness = null,
+  onReadinessChange,
   onOpenSettings,
   onOpenCorpus,
 }) => {
@@ -222,7 +237,40 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const [importOptions, setImportOptions] = useState(false);
   const parsedInput = url.trim() ? parseMediaInput(url) : null;
+  const [resolvedMeta, setResolvedMeta] = useState<ResolvedVideoMeta | null>(null);
+  const [resolvingMeta, setResolvingMeta] = useState(false);
   const handledShareIdRef = useRef<number>(0);
+
+  // Auto-resolve lightweight metadata (title, channel, cover) when pasting a YouTube link
+  useEffect(() => {
+    if (!parsedInput?.ok || parsedInput.platform !== 'youtube' || !parsedInput.canonicalInput) {
+      setResolvedMeta(null);
+      setResolvingMeta(false);
+      return;
+    }
+    const targetUrl = parsedInput.canonicalInput;
+    const ctrl = new AbortController();
+    setResolvingMeta(true);
+    const timer = window.setTimeout(() => {
+      api
+        .resolveVideoMeta(targetUrl, ctrl.signal)
+        .then((meta) => {
+          if (!ctrl.signal.aborted) {
+            setResolvedMeta(meta);
+          }
+        })
+        .catch(() => {
+          if (!ctrl.signal.aborted) setResolvedMeta(null);
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setResolvingMeta(false);
+        });
+    }, 260);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [parsedInput?.ok, parsedInput?.platform, parsedInput?.canonicalInput]);
 
   // Auto-handle Android ACTION_SEND shares (Bilibili / YouTube / Podcast)
   useEffect(() => {
@@ -269,13 +317,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setBusy(true);
     setError('');
     try {
+      const metaMatches = resolvedMeta && resolvedMeta.canonical_url === normalized.canonicalInput;
       const created = await api.createVideo({
         url: normalized.canonicalInput,
-        title: title.trim(),
+        title: title.trim() || (metaMatches ? resolvedMeta.title : ''),
+        channel: metaMatches ? resolvedMeta.channel : '',
+        duration_ms: metaMatches && resolvedMeta.duration_ms > 0 ? resolvedMeta.duration_ms : 0,
         language_code: newVideoLang,
       });
       setUrl('');
       setTitle('');
+      setResolvedMeta(null);
       await onRefresh();
       onOpenVideo(created.id);
     } catch (err) {
@@ -651,7 +703,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               size={18}
               className="theme-switch"
             />
-            <button className="settings-action" aria-label="设置" data-tip="设置" onClick={onOpenSettings}>
+            <button className="settings-action" aria-label="设置" data-tip="设置" onClick={() => onOpenSettings('account')}>
               <Settings size={17} />
               <span>设置</span>
             </button>
@@ -693,6 +745,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </p>
         )}
         {notice && <Toast message={notice} />}
+        {readiness && onReadinessChange && (
+          <ReadinessBanner
+            readiness={readiness}
+            activeLanguage={activeLanguage}
+            onReadinessChange={onReadinessChange}
+            onOpenSettings={(tab) => onOpenSettings(tab)}
+          />
+        )}
 
         {activeTab === 'discover' ? (
           <section className="discover-section" aria-label="精选发现">
@@ -860,7 +920,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <label>
                   标题
                   <input
-                    placeholder="使用原视频标题"
+                    placeholder={resolvedMeta?.title || '使用原视频标题'}
                     aria-label="自定义标题"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
@@ -883,6 +943,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </label>
               </div>
             </form>
+            {parsedInput?.ok && parsedInput.platform === 'youtube' && (resolvingMeta || resolvedMeta?.title) && (
+              <div className="meta-preview" aria-live="polite">
+                {resolvedMeta?.thumbnail_url && <img src={resolvedMeta.thumbnail_url} alt="" />}
+                <div className="meta-preview-info">
+                  <strong>
+                    {resolvedMeta?.title || '正在获取 YouTube 视频标题与封面…'}
+                  </strong>
+                  <span>
+                    {resolvedMeta?.title
+                      ? [resolvedMeta.channel || 'YouTube', resolvedMeta.duration_ms > 0 ? formatMs(resolvedMeta.duration_ms) : '导入字幕后自动补全时长'].join(' · ')
+                      : '将自动填充标题与封面'}
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div className="library-tools">
               <h2>

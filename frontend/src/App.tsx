@@ -27,7 +27,16 @@ import {
   SPLASH_ENABLED_KEY,
   SPLASH_SOUND_KEY,
 } from './splash/themeSelector';
-import type { AppUpdateStatus, CatalogLesson, CatalogTopic, LanguageConfig, LearningLanguage, VideoItem } from './types';
+import type {
+  AppUpdateStatus,
+  CatalogLesson,
+  CatalogTopic,
+  LanguageConfig,
+  LearningLanguage,
+  SettingsTab,
+  SystemReadinessStatus,
+  VideoItem,
+} from './types';
 import { offlineCache } from './offline/offlineCache';
 import { subscribeIncomingShares } from './native/androidBridge';
 import { applyTheme, readInitialDark, toggleThemeWithReveal } from './theme/toggleTheme';
@@ -64,7 +73,8 @@ export function App({ user }: { user: Account }) {
   const [networkError,setNetworkError] = useState(false);
   const [booting,setBooting] = useState(true);
   const pending = React.useRef(0);
-  const [settingsTab, setSettingsTab] = useState<'account' | 'sync' | null>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const [readiness, setReadiness] = useState<SystemReadinessStatus | null>(null);
   const [showCorpus, setShowCorpus] = useState(false);
   const [incomingShare, setIncomingShare] = useState<{ id: number; text: string } | null>(null);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
@@ -176,9 +186,19 @@ export function App({ user }: { user: Account }) {
     void refreshCatalog();
   }, [refreshCatalog]);
 
+  const refreshReadiness = useCallback(async () => {
+    try {
+      const st = await api.getSystemReadiness();
+      setReadiness(st);
+    } catch {
+      // ignore during offline/boot
+    }
+  }, []);
+
   useEffect(() => {
     refreshLanguages();
-  }, [refreshLanguages]);
+    refreshReadiness();
+  }, [refreshLanguages, refreshReadiness]);
 
   useEffect(() => {
     refreshVideos();
@@ -279,7 +299,9 @@ export function App({ user }: { user: Account }) {
           onToggleDark={handleToggleDark}
           onOpenVideo={(id) => handleOpenVideo(id)}
           onRefresh={refreshVideos}
-          onOpenSettings={() => setSettingsTab('account')}
+          readiness={readiness}
+          onReadinessChange={setReadiness}
+          onOpenSettings={(tab?: SettingsTab) => setSettingsTab(tab || 'account')}
           onOpenCorpus={() => setShowCorpus(true)}
         />
       ) : (
@@ -296,6 +318,8 @@ export function App({ user }: { user: Account }) {
             pauseOnLookup={pauseOnLookup}
             splashDocking={splashBrandHidden}
             splashLanded={splashBrandLanded}
+            readiness={readiness}
+            onReadinessChange={setReadiness}
             onSyncLanguage={setActiveLanguage}
             onToggleDark={handleToggleDark}
             onBack={() => {
@@ -307,7 +331,7 @@ export function App({ user }: { user: Account }) {
               setActiveVideoId(null);
               refreshVideos();
             }}
-            onOpenSettings={() => setSettingsTab('account')}
+            onOpenSettings={(tab?: SettingsTab) => setSettingsTab(tab || 'account')}
             onOpenCorpus={() => setShowCorpus(true)}
           />
         </Suspense>
@@ -348,7 +372,12 @@ export function App({ user }: { user: Account }) {
               setUpdateStatus(next);
               setUpdateBannerDismissed(false);
             }}
-            onClose={() => setSettingsTab(null)}
+            readiness={readiness}
+            onReadinessChange={setReadiness}
+            onClose={() => {
+              setSettingsTab(null);
+              void refreshReadiness();
+            }}
           />
         </Suspense>
       )}

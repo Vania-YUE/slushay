@@ -10,12 +10,14 @@ import type {
   DictionarySourceItem,
   LearningLanguage,
   LocalDictPackItem,
+  SettingsTab,
+  SystemReadinessStatus,
   YouTubeProxyTestResponse,
   YouTubeSettingsResponse,
 } from '../types';
 
 interface SettingsModalProps {
-  initialTab: 'account' | 'sync';
+  initialTab: SettingsTab;
   user: Account;
   activeLanguage: LearningLanguage;
   pauseOnLookup: boolean;
@@ -28,6 +30,8 @@ interface SettingsModalProps {
   onChangeSplashSound: (v: boolean) => void;
   updateStatus?: AppUpdateStatus | null;
   onUpdateStatusChange?: (next: AppUpdateStatus) => void;
+  readiness?: SystemReadinessStatus | null;
+  onReadinessChange?: (next: SystemReadinessStatus) => void;
   onClose: () => void;
 }
 
@@ -45,6 +49,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeSplashSound,
   updateStatus,
   onUpdateStatusChange,
+  readiness,
+  onReadinessChange,
   onClose,
 }) => {
   const admin = user.role === 'admin';
@@ -72,6 +78,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [ytNotice, setYtNotice] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateHint, setUpdateHint] = useState('');
+  const [freeTranslateBusy, setFreeTranslateBusy] = useState(false);
+
+  const handleToggleFreeTranslate = async (enabled: boolean) => {
+    setError('');
+    setFreeTranslateBusy(true);
+    try {
+      const next = await api.setFreeTranslateEnabled(enabled);
+      onReadinessChange?.(next);
+    } catch (err) {
+      report(err);
+    } finally {
+      setFreeTranslateBusy(false);
+    }
+  };
 
   // New provider form
   const [name, setName] = useState('OpenAI Compatible');
@@ -283,6 +303,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === 'account' && <AccountPanel user={user}/>}
           {tab === 'ai' && (
             <>
+              <div
+                className="rounded-md border px-3 py-2.5 flex items-center justify-between gap-3 flex-wrap text-sm"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">内置免费翻译兜底（免 API Key）</div>
+                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                    未配置付费 AI Key 时，整句翻译与点词释义自动走内置免费翻译引擎（builtin_gtx）；配置自己的模型后将优先使用 AI 翻译。
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={freeTranslateBusy}
+                  aria-pressed={readiness?.translation.builtin_free_enabled ?? true}
+                  onClick={() => void handleToggleFreeTranslate(!(readiness?.translation.builtin_free_enabled ?? true))}
+                  className="px-2.5 py-1 rounded border text-xs cursor-pointer shrink-0 disabled:opacity-50"
+                  style={{
+                    borderColor: (readiness?.translation.builtin_free_enabled ?? true) ? 'var(--accent)' : 'var(--border-subtle)',
+                    backgroundColor: (readiness?.translation.builtin_free_enabled ?? true) ? 'var(--accent-soft)' : 'transparent',
+                    color: (readiness?.translation.builtin_free_enabled ?? true) ? 'var(--accent)' : 'var(--text-muted)',
+                  }}
+                >
+                  {(readiness?.translation.builtin_free_enabled ?? true) ? '已启用' : '已关闭 · 点击启用'}
+                </button>
+              </div>
               {providers.length > 0 && <div className="space-y-2">
                 {providers.map((p) => (
                     <div

@@ -294,3 +294,7 @@ class CatalogShelfToggleRequest(BaseModel):
 
 class UpdateIgnoreRequest(BaseModel):
     version: str = Field(default="", max_length=40)
+
+
+class FreeTranslateSettingUpdate(BaseModel):
+    enabled: bool

@@ -802,17 +802,25 @@ def verify(source, cues, yt, lang, duration):
 
 
 def fetch_youtube_metadata(yt_id: str) -> dict[str, Any]:
-    meta: dict[str, Any] = {"title": "", "channel": "", "duration_ms": 0}
+    meta: dict[str, Any] = {
+        "title": "",
+        "channel": "",
+        "duration_ms": 0,
+        "thumbnail_url": f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg" if yt_id else "",
+    }
     try:
         r = _httpx_get_youtube(
             "https://www.youtube.com/oembed",
             params={"url": f"https://www.youtube.com/watch?v={yt_id}", "format": "json"},
-            timeout=6.0,
+            timeout=5.0,
         )
         if r.status_code == 200:
             data = r.json()
             meta["title"] = str(data.get("title") or "").strip()
             meta["channel"] = str(data.get("author_name") or "").strip()
+            thumb = str(data.get("thumbnail_url") or "").strip()
+            if thumb:
+                meta["thumbnail_url"] = thumb
     except Exception:
         pass
     return meta
@@ -3208,7 +3216,12 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                         code, _ = classify_caption_error(exc)
                         tracer.record("VALIDATING_CAPTIONS", provider="audio_verify", status="error", error_code=code, exception_type=type(exc).__name__, detail=str(exc))
 
+                tr_engine = ""
+                tr_partial_err = ""
+                tr_translated = 0
                 if action in ("retranslate", "auto_repair") and (force or missing_trans > 0):
+                    from app.services.translation import is_builtin_free_translate_enabled
+
                     tr_verb = "中文翻译" if lang == "en" else "中英文翻译"
                     tr_label = "正在补全中文译文" if lang == "en" else "正在补全中英译文"
                     mark("ready" if basic_saved else "checking", f"字幕已就绪 · 正在后台生成{tr_verb}…", stage="TRANSLATING", progress=78)
@@ -3218,16 +3231,20 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                         mark("ready" if basic_saved else "checking", f"字幕已就绪 · {tr_label} ({done}/{total})…", stage="TRANSLATING", progress=pct)
 
                     try:
-                        asyncio.run(
+                        res_tr = asyncio.run(
                             translate_video_sentences(
                                 video_id=vid,
                                 force=(action == "retranslate" and force),
-                                builtin_only=not (action == "retranslate" and force),
+                                builtin_only=(is_builtin_free_translate_enabled() and not (action == "retranslate" and force)),
                                 progress_cb=_tr_prog,
                             )
                         )
+                        tr_engine = str((res_tr or {}).get("engine") or "")
+                        tr_partial_err = str((res_tr or {}).get("partial_error") or "")
+                        tr_translated = int((res_tr or {}).get("translated") or 0)
                     except Exception as exc:
                         code, _ = classify_caption_error(exc)
+                        tr_partial_err = str(exc)
                         tracer.record("TRANSLATING", provider="translation", status="error", error_code=code, exception_type=type(exc).__name__, detail=str(exc))
 
                 with get_conn() as conn:
@@ -3235,7 +3252,14 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                     v_after = conn.execute("SELECT caption_message, word_timing_coverage, verification_level, word_timing_source FROM videos WHERE id = ?", (vid,)).fetchone()
                     cov_pct = int(round((v_after["word_timing_coverage"] or 0) * 100))
                     prev_msg = v_after["caption_message"] or ""
-                    if prev_msg.startswith("正在") or prev_msg.startswith("字幕已就绪"):
+                    tr_err_code = ""
+                    if still_missing and tr_engine == "disabled":
+                        tr_err_code = "FREE_TRANSLATE_DISABLED"
+                        summary = "字幕已就绪 · 未启用内置免费翻译兜底，请一键启用或配置翻译模型"
+                    elif still_missing and tr_translated == 0 and tr_partial_err:
+                        tr_err_code = "FREE_TRANSLATE_UNAVAILABLE"
+                        summary = "内置免费翻译暂不可用，请配置翻译模型，或导入中英文字幕"
+                    elif prev_msg.startswith("正在") or prev_msg.startswith("字幕已就绪"):
                         src_label = "词级时间轴" if cov_pct > 0 else "句级时间轴"
                         ver_label = "双轨一致性复验" if v_after["verification_level"] in ("stage3_dual_track", "stageB_dual_track") else "字幕已就绪"
                         ready_lang_label = "双语已就绪" if lang == "en" else "三语已就绪"
@@ -3250,11 +3274,12 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                             pipeline_stage = ?,
                             pipeline_progress = 100,
                             caption_message = ?,
+                            caption_error_code = ?,
                             caption_diagnostics_json = ?,
                             updated_at = ?
                         WHERE user_id=current_user_id() AND id = ? AND caption_job = ?
                         """,
-                        ("partial" if still_missing else "completed", summary, tracer.to_json(), utc_now(), vid, job),
+                        ("partial" if still_missing else "completed", summary, tr_err_code, tracer.to_json(), utc_now(), vid, job),
                     )
                 return
 
@@ -3383,6 +3408,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             need_tr = missing_count(conn, vid, lang)
 
         tr_note = ""
+        tr_err_code = ""
         if need_tr > 0:
             tr_label = "正在补全中文译文" if lang == "en" else "正在补全中英译文"
             tr_done_label = "中文翻译" if lang == "en" else "中英翻译"
@@ -3394,11 +3420,19 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             try:
                 mark("ready", "字幕已就绪 · 正在后台生成翻译…", stage="TRANSLATING", progress=90)
                 res_tr = asyncio.run(translate_video_sentences(video_id=vid, builtin_only=True, progress_cb=_tr_prog))
-                tr_note = f" · 已生成{tr_done_label} ({res_tr['translated']} 句)" if res_tr['translated'] else ""
+                if res_tr.get("engine") == "disabled":
+                    tr_err_code = "FREE_TRANSLATE_DISABLED"
+                    tr_note = " · 未启用免费翻译兜底，请一键启用或配置翻译模型"
+                elif res_tr.get("translated"):
+                    tr_note = f" · 已生成{tr_done_label} ({res_tr['translated']} 句)"
+                elif res_tr.get("partial_error"):
+                    tr_err_code = "FREE_TRANSLATE_UNAVAILABLE"
+                    tr_note = " · 翻译暂未就绪（内置免费翻译暂不可用，请配置翻译模型，或导入中英文字幕）"
             except Exception as exc:
                 code, _ = classify_caption_error(exc)
                 tracer.record("TRANSLATING", provider="translation", status="error", error_code=code, exception_type=type(exc).__name__, detail=str(exc))
-                tr_note = " · 翻译暂未就绪（基础字幕可正常学习，可稍后单独重试翻译）"
+                tr_err_code = "FREE_TRANSLATE_UNAVAILABLE"
+                tr_note = " · 翻译暂未就绪（内置免费翻译暂不可用，请配置翻译模型，或导入中英文字幕）"
 
         with get_conn() as conn:
             still_missing = missing_count(conn, vid, lang)

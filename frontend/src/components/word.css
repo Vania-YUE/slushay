@@ -108,6 +108,34 @@
 }
 .study-zh { font-size: 15px; font-weight: 500; }
 .study-word small { font-size: 11px; }
+.study-missing-zh {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.study-missing-zh-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.study-missing-zh-ops button {
+  cursor: pointer;
+  padding: 2px 9px;
+  min-height: 25px;
+  border-radius: var(--pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.study-missing-zh-ops button:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
 .study-tags span {
   padding: 2px 9px;
   font-family: var(--font-mono);

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.db import ROOT_DIR, init_db
 from app.routers import auth, backup, captions, catalog, corpus, nlp, translate, videos
-from app.schemas import UpdateIgnoreRequest, YouTubeProxyTestRequest, YouTubeSettingsUpdate
+from app.schemas import FreeTranslateSettingUpdate, UpdateIgnoreRequest, YouTubeProxyTestRequest, YouTubeSettingsUpdate
 from app.version import APP_VERSION
 
 
@@ -156,6 +156,69 @@ def asr_status():
     from app.services.asr import get_asr_capabilities
 
     return get_asr_capabilities()
+
+
+def _build_readiness_payload() -> dict:
+    from app.services.local_dicts import (
+        get_pack_status,
+        get_ru_stress_lexicon_status,
+        has_any_offline_dict,
+        has_offline_zh_dict,
+    )
+    from app.services.translation import get_translation_engine_status
+
+    ru_stress = get_ru_stress_lexicon_status()
+    openrussian = get_pack_status("openrussian")
+    dabruks = get_pack_status("dabruks")
+    tr = get_translation_engine_status()
+    any_zh_by_lang = {
+        "ru": has_offline_zh_dict("ru"),
+        "en": has_offline_zh_dict("en"),
+        "es": has_offline_zh_dict("es"),
+    }
+    any_dict_by_lang = {
+        "ru": has_any_offline_dict("ru"),
+        "en": has_any_offline_dict("en"),
+        "es": has_any_offline_dict("es"),
+    }
+    needs_attention = (
+        (not ru_stress["installed"])
+        or (not dabruks["installed"])
+        or (not openrussian["installed"])
+        or (not tr["has_ai_provider"])
+    )
+    return {
+        "ru_stress_lexicon": ru_stress,
+        "offline_dicts": {
+            "openrussian": openrussian,
+            "dabruks": dabruks,
+            "any_zh_by_lang": any_zh_by_lang,
+            "any_installed_by_lang": any_dict_by_lang,
+        },
+        "translation": tr,
+        "needs_attention": needs_attention,
+    }
+
+
+@app.get("/api/system/readiness", dependencies=protected)
+def system_readiness():
+    return _build_readiness_payload()
+
+
+@app.post("/api/system/readiness/build-ru-stress", dependencies=protected)
+async def build_ru_stress_lexicon_endpoint():
+    from app.services.local_dicts import start_ru_stress_lexicon_build
+
+    start_ru_stress_lexicon_build()
+    return _build_readiness_payload()
+
+
+@app.put("/api/system/readiness/free-translate", dependencies=protected)
+def update_free_translate_setting(payload: FreeTranslateSettingUpdate):
+    from app.services.translation import set_builtin_free_translate_enabled
+
+    set_builtin_free_translate_enabled(payload.enabled)
+    return _build_readiness_payload()
 
 
 @app.get("/api/system/youtube-settings", dependencies=[Depends(auth.admin)])

@@ -17,10 +17,12 @@ import type {
   MasteryStatus,
   MediaResolveResponse,
   MorphAnalysisResponse,
+  ResolvedVideoMeta,
   ReverifyStressResponse,
   SemanticResegmentResponse,
   SentenceItem,
   StressDetail,
+  SystemReadinessStatus,
   TranslationResponse,
   UpgradePreviewResponse,
   VideoDifficultyResponse,
@@ -127,8 +129,10 @@ export const api = {
       throw err;
     }
   },
-  createVideo: (payload: { url: string; title?: string; channel?: string; language_code?: LearningLanguage | 'auto' }) =>
+  createVideo: (payload: { url: string; title?: string; channel?: string; duration_ms?: number; language_code?: LearningLanguage | 'auto' }) =>
     request<VideoItem>('/api/videos', { method: 'POST', body: JSON.stringify(payload) }),
+  resolveVideoMeta: (url: string, signal?: AbortSignal) =>
+    request<ResolvedVideoMeta>(`/api/videos/resolve-meta?url=${encodeURIComponent(url)}`, { signal }),
   seedSampleVideo: (languageCode: LearningLanguage = 'ru') =>
     request<VideoItem>(`/api/videos/seed-sample?language_code=${encodeURIComponent(languageCode)}`, { method: 'POST' }),
   getVideo: async (id: number, study = true) => {
@@ -209,10 +213,19 @@ export const api = {
       imported_cues: number;
       sentences?: number;
       aligned_sentences?: number;
+      duration_ms?: number;
       has_timestamps?: boolean;
       inferred_end_times?: boolean;
     }>(`/api/videos/${videoId}/captions/import`, { method: 'POST', body: JSON.stringify(payload) }),
   getAsrStatus: () => request<AsrCapabilitiesResponse>('/api/system/asr-status'),
+  getSystemReadiness: () => request<SystemReadinessStatus>('/api/system/readiness', { cache: 'no-store' }),
+  buildRuStressLexicon: () =>
+    request<SystemReadinessStatus>('/api/system/readiness/build-ru-stress', { method: 'POST' }),
+  setFreeTranslateEnabled: (enabled: boolean) =>
+    request<SystemReadinessStatus>('/api/system/readiness/free-translate', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
   getYouTubeSettings: () => request<YouTubeSettingsResponse>('/api/system/youtube-settings', { cache: 'no-store' }),
   updateYouTubeSettings: (payload: { youtube_proxy?: string; auto_heal_enabled?: boolean }) =>
     request<YouTubeSettingsResponse>('/api/system/youtube-settings', {

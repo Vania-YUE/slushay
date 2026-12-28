@@ -18,7 +18,9 @@ import type {
   LearningLanguage, CompareTranslationItem,
   MasteryStatus,
   MorphAnalysisResponse,
+  SettingsTab,
   StressDetail,
+  SystemReadinessStatus,
   TranslationResponse,
 } from '../types';
 import { splitStressForScript } from '../utils/russianScript';
@@ -41,6 +43,10 @@ interface WordInspectorProps {
   onSaveToCorpus: () => void;
   onUpdateMastery: (status: MasteryStatus) => void;
   onStressUpdated?: (detail: StressDetail) => void;
+  readiness?: SystemReadinessStatus | null;
+  onOpenSettings?: (tab: SettingsTab) => void;
+  onEnableFreeTranslateAndRetry?: () => void;
+  onRetryLookup?: () => void;
   savedNotice?: string;
   onClose?: () => void;
 }
@@ -73,6 +79,10 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
   onSaveToCorpus,
   onUpdateMastery,
   onStressUpdated,
+  readiness,
+  onOpenSettings,
+  onEnableFreeTranslateAndRetry,
+  onRetryLookup,
   savedNotice,
   onClose,
 }) => {
@@ -404,11 +414,105 @@ export const WordInspector: React.FC<WordInspectorProps> = ({
               </div>
             )}
             {!loading && ((zh || en) ? (
-              <small title={valid?.cache_hit ? '已缓存' : undefined}>{sourceLabel}</small>
+              <>
+                {!zh && (
+                  <div className="study-missing-zh" role="status">
+                    {!(translation?.offline_zh_dict_installed ?? readiness?.offline_dicts.any_zh_by_lang?.[lang] ?? true) ? (
+                      <>
+                        <span>
+                          {translation?.fallback_status === 'free_disabled' || readiness?.translation.mode === 'disabled'
+                            ? '离线词库未安装，暂无中文释义。'
+                            : '离线词库未安装，在线中文兜底暂未返回结果。'}
+                        </span>
+                        <span className="study-missing-zh-ops">
+                          {onOpenSettings && (
+                            <button type="button" onClick={() => onOpenSettings('dict')}>
+                              下载离线词库
+                            </button>
+                          )}
+                          {(translation?.fallback_status === 'free_disabled' || readiness?.translation.mode === 'disabled') &&
+                            onEnableFreeTranslateAndRetry && (
+                              <button type="button" onClick={onEnableFreeTranslateAndRetry}>
+                                启用在线兜底释义
+                              </button>
+                            )}
+                          {translation?.fallback_status === 'web_failed' && onRetryLookup && (
+                            <button type="button" onClick={onRetryLookup}>
+                              重试
+                            </button>
+                          )}
+                        </span>
+                      </>
+                    ) : (
+                      (translation?.fallback_status === 'free_disabled' || readiness?.translation.mode === 'disabled') &&
+                      onEnableFreeTranslateAndRetry && (
+                        <>
+                          <span>当前仅命中英文词库，可启用在线兜底补全中文释义。</span>
+                          <span className="study-missing-zh-ops">
+                            <button type="button" onClick={onEnableFreeTranslateAndRetry}>
+                              启用在线兜底释义
+                            </button>
+                          </span>
+                        </>
+                      )
+                    )}
+                  </div>
+                )}
+                <small title={valid?.cache_hit ? '已缓存' : undefined}>{sourceLabel}</small>
+              </>
             ) : !translation && !analysis ? (
               <span role="alert">查词服务暂时不可用，请检查连接，再选一次。</span>
             ) : (
-              <span>本地未收录该{mode === 'phrase' ? '短语' : '词条'}。</span>
+              <div className="study-missing-zh" role="status">
+                {!(translation?.offline_zh_dict_installed ?? readiness?.offline_dicts.any_zh_by_lang?.[lang] ?? true) ? (
+                  <>
+                    <span>
+                      {translation?.fallback_status === 'free_disabled' || readiness?.translation.mode === 'disabled'
+                        ? '离线词库未安装，且未启用在线兜底释义。'
+                        : '离线词库未安装，且在线兜底暂不可用（请检查网络或配置翻译模型）。'}
+                    </span>
+                    <span className="study-missing-zh-ops">
+                      {onOpenSettings && (
+                        <button type="button" onClick={() => onOpenSettings('dict')}>
+                          下载离线词库
+                        </button>
+                      )}
+                      {(translation?.fallback_status === 'free_disabled' || readiness?.translation.mode === 'disabled') &&
+                        onEnableFreeTranslateAndRetry && (
+                          <button type="button" onClick={onEnableFreeTranslateAndRetry}>
+                            启用在线兜底释义
+                          </button>
+                        )}
+                      {onOpenSettings && (
+                        <button type="button" onClick={() => onOpenSettings('ai')}>
+                          配置翻译模型
+                        </button>
+                      )}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      {translation?.fallback_status === 'free_disabled' || readiness?.translation.mode === 'disabled'
+                        ? `本地未收录该${mode === 'phrase' ? '短语' : '词条'}，可启用在线兜底释义。`
+                        : `本地未收录该${mode === 'phrase' ? '短语' : '词条'}，在线兜底暂不可用，请配置翻译模型，或导入中英文字幕。`}
+                    </span>
+                    <span className="study-missing-zh-ops">
+                      {(translation?.fallback_status === 'free_disabled' || readiness?.translation.mode === 'disabled') &&
+                        onEnableFreeTranslateAndRetry && (
+                          <button type="button" onClick={onEnableFreeTranslateAndRetry}>
+                            启用在线兜底释义
+                          </button>
+                        )}
+                      {onOpenSettings && (
+                        <button type="button" onClick={() => onOpenSettings('ai')}>
+                          配置翻译模型
+                        </button>
+                      )}
+                    </span>
+                  </>
+                )}
+              </div>
             ))}
           </>
         )}

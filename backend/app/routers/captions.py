@@ -546,6 +546,14 @@ def ingest_sentences_for_video(
         if bundle is not None and video_lang == "auto" and bundle.course_lang in ("ru", "en", "es"):
             video_lang = bundle.course_lang
             conn.execute("UPDATE main.videos SET language_code = ? WHERE user_id=current_user_id() AND id = ?", (video_lang, video_id))
+        elif bundle is None and video_lang == "auto" and track_lang in ("ru", "en", "es"):
+            has_existing_primary = conn.execute(
+                "SELECT 1 FROM sentences WHERE video_id = ? LIMIT 1",
+                (video_id,),
+            ).fetchone()
+            if replace_existing or not has_existing_primary:
+                video_lang = track_lang
+                conn.execute("UPDATE main.videos SET language_code = ? WHERE user_id=current_user_id() AND id = ?", (video_lang, video_id))
         effective_track = video_lang if track_lang in ("source", "auto") else track_lang
         is_primary_track = _is_primary_track(track_lang, video_lang)
 
@@ -678,7 +686,12 @@ def ingest_sentences_for_video(
             if replace_existing:
                 _realign_secondary_tracks(conn, video_id)
                 _relink(conn, video_id, saved)
-            max_end = max((c.end_ms for c in cues), default=0)
+            max_cue_end = max((c.end_ms for c in cues), default=0)
+            sent_end_row = conn.execute(
+                "SELECT COALESCE(MAX(end_ms), 0) AS max_end FROM sentences WHERE video_id = ?",
+                (video_id,),
+            ).fetchone()
+            max_end = max(max_cue_end, int(sent_end_row["max_end"] if sent_end_row else 0))
             if bundle is not None:
                 placeholder_prefix = f"({vid['youtube_id']})"
                 new_title = bundle.title if (bundle.title and (not vid["title"] or placeholder_prefix in vid["title"])) else vid["title"]
@@ -688,7 +701,7 @@ def ingest_sentences_for_video(
                     UPDATE main.videos
                     SET title = ?,
                         channel = ?,
-                        duration_ms = CASE WHEN ? > 0 THEN MAX(duration_ms, ?) ELSE MAX(duration_ms, ?) END,
+                        duration_ms = CASE WHEN ? > 0 THEN MAX(COALESCE(duration_ms, 0), ?) ELSE MAX(COALESCE(duration_ms, 0), ?) END,
                         caption_state = 'ready',
                         caption_message = ?,
                         verification_level = ?,
@@ -715,15 +728,15 @@ def ingest_sentences_for_video(
                 )
             else:
                 conn.execute(
-                    "UPDATE main.videos SET duration_ms = MAX(duration_ms, ?), updated_at = ? WHERE user_id=current_user_id() AND id = ?",
+                    "UPDATE main.videos SET duration_ms = MAX(COALESCE(duration_ms, 0), ?), updated_at = ? WHERE user_id=current_user_id() AND id = ?",
                     (max_end, now, video_id),
                 )
                 if verified:
                     conn.execute(
                         """UPDATE main.videos SET caption_state='ready',caption_message=?,caption_job='',
                            pipeline_stage='completed', pipeline_progress=100,
-                           duration_ms=CASE WHEN ?>0 THEN ? ELSE duration_ms END WHERE user_id=current_user_id() AND id=?""",
-                        (reason, duration, duration, video_id),
+                           duration_ms=CASE WHEN ?>0 THEN ? ELSE MAX(COALESCE(duration_ms, 0), ?) END WHERE user_id=current_user_id() AND id=?""",
+                        (reason, duration, duration, max_end, video_id),
                     )
                 else:
                     if resolved_fmt == "youtube_transcript":
@@ -753,12 +766,15 @@ def ingest_sentences_for_video(
                         """,
                         (state_val, msg, timing_src, video_id),
                     )
+            dur_row = conn.execute("SELECT duration_ms FROM videos WHERE id = ?", (video_id,)).fetchone()
+            final_duration_ms = int(dur_row["duration_ms"] or 0) if dur_row else max_end
             return {
                 "format": resolved_fmt,
                 "track_lang": effective_track,
                 "is_primary": True,
                 "imported_cues": len(cues),
                 "sentences": created_sentences,
+                "duration_ms": final_duration_ms,
                 "has_timestamps": resolved_fmt != "plain",
                 "inferred_end_times": resolved_fmt in ("youtube_panel", "youtube_transcript", "timestamped", "plain"),
             }
@@ -774,8 +790,23 @@ def ingest_sentences_for_video(
         col = "text_zh" if effective_track == "zh" else "text_en"
         for sid, text in aligned.items():
             conn.execute(f"UPDATE main.sentences SET {col} = ? WHERE user_id=current_user_id() AND id = ?", (text, sid))
-        conn.execute("UPDATE main.videos SET updated_at = ? WHERE user_id=current_user_id() AND id = ?", (now, video_id))
-        return {"format": resolved_fmt, "track_lang": effective_track, "is_primary": False, "imported_cues": len(cues), "aligned_sentences": len(aligned)}
+        aux_max_end = max((c.end_ms for c in cues), default=0)
+        conn.execute(
+            """UPDATE main.videos
+               SET duration_ms = CASE WHEN COALESCE(duration_ms, 0) <= 0 AND ? > 0 THEN ? ELSE duration_ms END,
+                   updated_at = ?
+               WHERE user_id=current_user_id() AND id = ?""",
+            (aux_max_end, aux_max_end, now, video_id),
+        )
+        dur_row = conn.execute("SELECT duration_ms FROM videos WHERE id = ?", (video_id,)).fetchone()
+        return {
+            "format": resolved_fmt,
+            "track_lang": effective_track,
+            "is_primary": False,
+            "imported_cues": len(cues),
+            "aligned_sentences": len(aligned),
+            "duration_ms": int(dur_row["duration_ms"] or 0) if dur_row else 0,
+        }
 
 
 @router.post("/videos/{video_id}/captions/preview")
@@ -803,12 +834,23 @@ def import_captions(video_id: int, payload: CaptionImportRequest, tasks: Backgro
     )
     # Only primary imports start a fill. Auxiliary uploads must not overwrite the other language.
     if res.get("sentences") and res.get("is_primary"):
+        from app.services.translation import get_active_provider, is_builtin_free_translate_enabled, provider_ready
         from app.services.youtube import enqueue
 
         with get_conn() as conn:
             row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
             if row and row["channel"] != "Слушай Built-in Fixture" and missing_count(conn, video_id, row["language_code"]):
-                enqueue(conn, tasks, row, action="retranslate", force=False)
+                if is_builtin_free_translate_enabled() or provider_ready(get_active_provider()):
+                    enqueue(conn, tasks, row, action="retranslate", force=False)
+                else:
+                    conn.execute(
+                        """UPDATE main.videos
+                           SET caption_error_code = 'FREE_TRANSLATE_DISABLED',
+                               caption_message = '字幕已导入 · 未启用免费翻译兜底，请一键启用或配置翻译模型',
+                               updated_at = ?
+                           WHERE user_id=current_user_id() AND id = ?""",
+                        (utc_now(), video_id),
+                    )
     return res
 
 

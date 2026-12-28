@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -19,10 +20,11 @@ from app.languages.english import lookup_english_acronym
 from app.languages.registry import get_adapter
 from app.languages.spanish import lookup_spanish_acronym
 from app.services.russian_nlp import OFFLINE_GLOSSARY, RUSSIAN_ACRONYMS, lookup_openrussian_gloss
-from app.services.local_dicts import lookup_local_dictionaries
+from app.services.local_dicts import has_offline_zh_dict, lookup_local_dictionaries
 
 PROMPT_VERSION = "v4"
 OFFLINE_HINT = "本地词典未收录此内容。请在设置中配置翻译模型，或导入中英文字幕。"
+_FREE_TRANSLATE_SETTING_KEY = "builtin_free_translate_enabled"
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _CYR_RE = re.compile(r"[А-Яа-яЁё]")
@@ -219,6 +221,65 @@ def hash_context(before: str, after: str, sentence: str) -> str:
 
 def get_active_provider(provider_id: int | None = None) -> dict[str, Any] | None:
     return resolve_provider("translation", provider_id)
+
+
+def is_builtin_free_translate_enabled() -> bool:
+    """Whether zero-key built-in free translation fallback (builtin_gtx / Yandex / Youdao) is enabled.
+    Defaults to True for out-of-the-box Chinese readability without an API key."""
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = ?",
+                (_FREE_TRANSLATE_SETTING_KEY,),
+            ).fetchone()
+        if row and row["value_json"] not in (None, ""):
+            val = json.loads(row["value_json"])
+            if isinstance(val, bool):
+                return val
+    except Exception:
+        pass
+    return os.environ.get("SLUSHAY_DISABLE_FREE_TRANSLATE", "").strip() != "1"
+
+
+def set_builtin_free_translate_enabled(enabled: bool) -> bool:
+    flag = bool(enabled)
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO main.app_settings (key, value_json)
+               VALUES (?, ?)
+               ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json""",
+            (_FREE_TRANSLATE_SETTING_KEY, json.dumps(flag)),
+        )
+    return flag
+
+
+def get_translation_engine_status() -> dict[str, Any]:
+    provider = get_active_provider()
+    has_ai = bool(provider and provider_ready(provider))
+    free_enabled = is_builtin_free_translate_enabled()
+    if has_ai and provider:
+        mode = "ai_provider"
+        provider_name = str(provider.get("name") or "AI 模型")
+        model = str(provider.get("model") or "")
+        label = f"已配置 {provider_name}" + (f" ({model})" if model else "")
+    elif free_enabled:
+        mode = "builtin_free"
+        provider_name = "builtin_gtx"
+        model = "builtin_free"
+        label = "内置免费翻译兜底（免 Key）"
+    else:
+        mode = "disabled"
+        provider_name = ""
+        model = ""
+        label = "未配置 API Key 且已关闭免费兜底"
+    return {
+        "mode": mode,
+        "has_ai_provider": has_ai,
+        "provider_name": provider_name,
+        "model": model,
+        "builtin_free_enabled": free_enabled,
+        "label": label,
+    }
 
 
 def mask_api_key(key: str) -> str:
@@ -1796,6 +1857,16 @@ async def translate_video_sentences(
             }
 
     # Zero-key Tier 2: Check persistent cache first per sentence, then translate remaining in batches via Yandex Direct NMT / GTX
+    if not is_builtin_free_translate_enabled():
+        return {
+            "translated": len(items),
+            "cache_hits": cache_hits,
+            "total_tokens": total_tokens,
+            "items": items,
+            "engine": "disabled" if not items else f"ai:{provider['name']}" if (has_provider and provider) else "disabled",
+            "partial_error": "未启用内置免费翻译兜底，请一键启用免费兜底或配置翻译模型。",
+        }
+
     remaining_zh: list[dict[str, Any]] = []
     remaining_en: list[dict[str, Any]] = []
     cache_hit_pairs: dict[int, dict[str, str]] = {}
@@ -2082,6 +2153,9 @@ async def translate_video_sentences(
 
     items.sort(key=lambda x: order_map.get(int(x["sentence_id"]), 0))
 
+    if not items and ordered_pending and partial_error:
+        partial_error = "内置免费翻译暂不可用，请配置翻译模型，或导入中英文字幕。"
+
     return {
         "translated": len(items),
         "cache_hits": cache_hits,
@@ -2181,9 +2255,11 @@ async def translate_text(
 
     provider = None if builtin_only else get_active_provider(provider_id)
     has_real_provider = (not builtin_only) and provider_ready(provider)
+    free_enabled = is_builtin_free_translate_enabled()
+    effective_web_fallback = allow_web_fallback and free_enabled
     if not builtin_only and provider_id is not None and provider is None:
         raise TranslationError("所选翻译服务已不存在，请重新选择。")
-    if not builtin_only and not has_real_provider and not allow_mock and not allow_web_fallback:
+    if not builtin_only and not has_real_provider and not allow_mock and not effective_web_fallback:
         raise TranslationError("请先在设置中配置可用的翻译模型和密钥。")
 
     if has_real_provider and provider:
@@ -2193,7 +2269,7 @@ async def translate_text(
     elif builtin_only:
         prov_key, model_key = "builtin_gtx", "gtx-v2"
         version = PROMPT_VERSION + "-hover2"
-    elif allow_web_fallback and translation_type != "deep_explain":
+    elif effective_web_fallback and translation_type != "deep_explain":
         prov_key, model_key = "builtin_gtx", "gtx-v1"
         version = PROMPT_VERSION + "-gtx2"
     else:
@@ -2332,16 +2408,17 @@ async def translate_text(
                 sentence_text=sentence_text,
             )
             result.setdefault("senses", [])
+            result["offline_zh_dict_installed"] = has_offline_zh_dict(source_lang)
             missing_gloss = (not result.get("zh")) or (source_lang != "en" and not result.get("en"))
-            if (
-                (
-                    result.get("is_mock")
-                    or missing_gloss
-                    or (translation_type in ("word", "phrase") and not result.get("senses"))
-                )
-                and allow_web_fallback
-                and translation_type != "deep_explain"
-            ):
+            need_web_enrich = (
+                result.get("is_mock")
+                or missing_gloss
+                or (translation_type in ("word", "phrase") and not result.get("senses"))
+            )
+            if need_web_enrich and allow_web_fallback and not free_enabled and translation_type != "deep_explain":
+                result["fallback_status"] = "free_disabled"
+                return result
+            if need_web_enrich and effective_web_fallback and translation_type != "deep_explain":
                 web_dict = await _translate_dictionary_web(
                     clean_text,
                     source_lang,
@@ -2368,10 +2445,13 @@ async def translate_text(
                         "cache_hit": False,
                         "provider": "builtin_gtx",
                         "model": "gtx-v2",
+                        "fallback_status": "ok",
+                        "offline_zh_dict_installed": result["offline_zh_dict_installed"],
                         "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
                     }
-                elif result.get("is_mock"):
-                    # Do not cache transient network misses under builtin_gtx
+                elif result.get("is_mock") or missing_gloss:
+                    # Do not cache transient network misses or incomplete glosses under builtin_gtx
+                    result["fallback_status"] = "web_failed"
                     return result
 
         _write_cache(

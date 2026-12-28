@@ -1,4 +1,5 @@
 export type LearningLanguage = 'ru' | 'en' | 'es';
+export type SettingsTab = 'account' | 'ai' | 'dict' | 'sync' | 'prefs';
 export type SourcePlatform = 'catalog' | 'youtube' | 'bilibili' | 'podcast' | 'generic' | 'direct' | 'local';
 export type CefrLevel = '' | 'A1' | 'A2' | 'B1' | 'B2' | 'C1';
 export type MasteryStatus = 'New' | 'Learning' | 'Reviewing' | 'Known' | 'Ignored';
@@ -432,6 +433,8 @@ export interface TranslationResponse {
   cache_hit: boolean;
   provider: string;
   model: string;
+  fallback_status?: 'ok' | 'web_failed' | 'free_disabled' | 'offline_only';
+  offline_zh_dict_installed?: boolean;
   token_usage: {
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -640,4 +643,45 @@ export interface AppUpdateStatus {
   target_version: string;
   message: string;
   error: string;
+}
+
+export interface RuStressLexiconStatus {
+  installed: boolean;
+  path_hint: string;
+  entry_count: number;
+  disk_size_mb: number;
+  state: 'not_installed' | 'downloading' | 'indexing' | 'ready' | 'error';
+  progress: number;
+  message: string;
+}
+
+export interface TranslationEngineStatus {
+  mode: 'ai_provider' | 'builtin_free' | 'disabled';
+  has_ai_provider: boolean;
+  provider_name: string;
+  model: string;
+  builtin_free_enabled: boolean;
+  label: string;
+}
+
+export interface SystemReadinessStatus {
+  ru_stress_lexicon: RuStressLexiconStatus;
+  offline_dicts: {
+    openrussian: LocalDictPackItem;
+    dabruks: LocalDictPackItem;
+    any_zh_by_lang: Record<LearningLanguage, boolean>;
+    any_installed_by_lang: Record<LearningLanguage, boolean>;
+  };
+  translation: TranslationEngineStatus;
+  needs_attention: boolean;
+}
+
+export interface ResolvedVideoMeta {
+  platform: SourcePlatform;
+  source_id: string;
+  canonical_url: string;
+  title: string;
+  channel: string;
+  duration_ms: number;
+  thumbnail_url: string;
 }

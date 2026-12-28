@@ -1,0 +1,316 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Languages,
+  Settings,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { api } from '../api/client';
+import { preferences } from '../api/session';
+import type { LearningLanguage, SettingsTab, SystemReadinessStatus } from '../types';
+import './readiness-banner.css';
+
+const DISMISS_KEY = 'slushay_readiness_dismissed_v1';
+const COLLAPSE_KEY = 'slushay_readiness_collapsed_v1';
+
+interface ReadinessBannerProps {
+  readiness: SystemReadinessStatus | null;
+  activeLanguage: LearningLanguage;
+  compact?: boolean;
+  onReadinessChange: (next: SystemReadinessStatus) => void;
+  onOpenSettings: (tab: SettingsTab) => void;
+}
+
+export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
+  readiness,
+  activeLanguage,
+  compact = false,
+  onReadinessChange,
+  onOpenSettings,
+}) => {
+  const [dismissed, setDismissed] = useState<boolean>(() => preferences.getItem(DISMISS_KEY) === '1');
+  const [collapsed, setCollapsed] = useState<boolean>(
+    () => preferences.getItem(COLLAPSE_KEY) === '1' || compact,
+  );
+  const [busyKey, setBusyKey] = useState<string>('');
+  const [errMsg, setErrMsg] = useState('');
+
+  const stress = readiness?.ru_stress_lexicon;
+  const dabruks = readiness?.offline_dicts.dabruks;
+  const openrussian = readiness?.offline_dicts.openrussian;
+  const tr = readiness?.translation;
+
+  const stressBusy = stress?.state === 'downloading' || stress?.state === 'indexing';
+  const bkrsBusy = dabruks?.state === 'downloading' || dabruks?.state === 'indexing';
+  const orBusy = openrussian?.state === 'downloading' || openrussian?.state === 'indexing';
+  const anyBusy = Boolean(stressBusy || bkrsBusy || orBusy);
+
+  useEffect(() => {
+    if (!anyBusy) return;
+    const id = window.setInterval(() => {
+      api
+        .getSystemReadiness()
+        .then(onReadinessChange)
+        .catch(() => {});
+    }, 900);
+    return () => window.clearInterval(id);
+  }, [anyBusy, onReadinessChange]);
+
+  if (!readiness || dismissed) return null;
+
+  const showRuStress = !stress?.installed || stressBusy;
+  const langHasZhDict = Boolean(readiness.offline_dicts.any_zh_by_lang?.[activeLanguage]);
+  const showDictItem =
+    activeLanguage === 'ru'
+      ? !dabruks?.installed || !openrussian?.installed || bkrsBusy || orBusy
+      : !langHasZhDict;
+  const showTranslationItem = !tr?.has_ai_provider;
+
+  const missingCount =
+    (showRuStress ? 1 : 0) +
+    (showDictItem ? 1 : 0) +
+    (tr?.mode === 'disabled' ? 1 : 0);
+
+  if (!showRuStress && !showDictItem && !showTranslationItem && !anyBusy) {
+    return null;
+  }
+
+  const handleToggleCollapse = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    preferences.setItem(COLLAPSE_KEY, next ? '1' : '0');
+  };
+
+  const handleDismiss = () => {
+    setDismissed(true);
+    preferences.setItem(DISMISS_KEY, '1');
+  };
+
+  const handleBuildRuStress = async () => {
+    setErrMsg('');
+    setBusyKey('stress');
+    try {
+      const next = await api.buildRuStressLexicon();
+      onReadinessChange(next);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : '启动重音词典构建失败');
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const handleDownloadDict = async (packId: string) => {
+    setErrMsg('');
+    setBusyKey(packId);
+    try {
+      await api.downloadLocalDictPack(packId);
+      const next = await api.getSystemReadiness();
+      onReadinessChange(next);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : '启动离线词库下载失败');
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const handleEnableFreeTranslate = async () => {
+    setErrMsg('');
+    setBusyKey('free_tr');
+    try {
+      const next = await api.setFreeTranslateEnabled(true);
+      onReadinessChange(next);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : '启用免费翻译兜底失败');
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const summaryBits: string[] = [];
+  if (showRuStress) summaryBits.push(stressBusy ? `重音词典 ${stress?.progress ?? 0}%` : '缺重音词典');
+  if (showDictItem) {
+    if (bkrsBusy) summaryBits.push(`大BKRS ${dabruks?.progress ?? 0}%`);
+    else if (orBusy) summaryBits.push(`OpenRussian ${openrussian?.progress ?? 0}%`);
+    else summaryBits.push('缺离线词库');
+  }
+  if (tr?.mode === 'disabled') summaryBits.push('翻译未启用');
+  else if (tr?.mode === 'builtin_free') summaryBits.push('免费兜底翻译');
+
+  const recommendedPackId =
+    activeLanguage === 'ru'
+      ? !dabruks?.installed
+        ? 'dabruks'
+        : 'openrussian'
+      : activeLanguage === 'en'
+        ? 'ecdict'
+        : 'wiktionary_es_zh';
+
+  const recommendedPackLabel =
+    recommendedPackId === 'dabruks'
+      ? '下载大BKRS俄汉'
+      : recommendedPackId === 'openrussian'
+        ? '下载OpenRussian'
+        : recommendedPackId === 'ecdict'
+          ? '下载ECDICT英汉'
+          : '下载西汉词库';
+
+  return (
+    <section
+      className={`readiness-strip${compact ? ' is-compact' : ''}${collapsed ? ' is-collapsed' : ''}`}
+      aria-label="初始化就绪状态"
+    >
+      <div className="readiness-head">
+        <div className="readiness-head-info">
+          <span className="readiness-dot" data-warn={missingCount > 0 ? 'true' : 'false'} aria-hidden="true" />
+          <strong className="readiness-title">
+            {anyBusy ? '正在初始化本地词库' : missingCount > 0 ? '冷启动就绪引导' : '翻译与词库状态'}
+          </strong>
+          {collapsed && summaryBits.length > 0 && (
+            <span className="readiness-summary">{summaryBits.join(' · ')}</span>
+          )}
+        </div>
+        <div className="readiness-head-actions">
+          <button
+            type="button"
+            className="readiness-icon-btn"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? '展开就绪引导' : '折叠就绪引导'}
+            onClick={handleToggleCollapse}
+          >
+            {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+            <span>{collapsed ? '展开' : '折叠'}</span>
+          </button>
+          <button
+            type="button"
+            className="readiness-icon-btn"
+            aria-label="关闭就绪引导"
+            onClick={handleDismiss}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+
+      {!collapsed && (
+        <div className="readiness-body">
+          {showRuStress && (
+            <div className="readiness-item">
+              <div className="readiness-item-text">
+                <ShieldCheck size={14} className="readiness-item-icon" aria-hidden="true" />
+                <span>
+                  <strong>俄语重音词典</strong>：
+                  {stressBusy
+                    ? `${stress?.message || '构建中…'} (${stress?.progress ?? 0}%)`
+                    : stress?.state === 'error'
+                      ? stress.message || '构建失败，可重试'
+                      : '未构建（影响权威重音标注）'}
+                </span>
+              </div>
+              <div className="readiness-item-ops">
+                <button
+                  type="button"
+                  className="readiness-btn-primary"
+                  disabled={stressBusy || busyKey === 'stress'}
+                  onClick={() => void handleBuildRuStress()}
+                >
+                  <Download size={12} />
+                  {stressBusy ? `${stress?.progress ?? 0}%` : '一键构建'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showDictItem && (
+            <div className="readiness-item">
+              <div className="readiness-item-text">
+                <BookOpen size={14} className="readiness-item-icon" aria-hidden="true" />
+                <span>
+                  <strong>离线释义词库</strong>：
+                  {bkrsBusy
+                    ? `大BKRS 俄汉下载/索引中 (${dabruks?.progress ?? 0}%)`
+                    : orBusy
+                      ? `OpenRussian 下载/索引中 (${openrussian?.progress ?? 0}%)`
+                      : activeLanguage === 'ru'
+                        ? [
+                            !dabruks?.installed ? '未装大BKRS俄汉' : '',
+                            !openrussian?.installed ? '未装OpenRussian俄英' : '',
+                          ]
+                            .filter(Boolean)
+                            .join('、') + '（安装后点词秒出中文）'
+                        : '当前语言未装离线中文词库（安装后点词秒开）'}
+                </span>
+              </div>
+              <div className="readiness-item-ops">
+                <button
+                  type="button"
+                  className="readiness-btn-primary"
+                  disabled={bkrsBusy || orBusy || busyKey === recommendedPackId}
+                  onClick={() => void handleDownloadDict(recommendedPackId)}
+                >
+                  <Download size={12} />
+                  {bkrsBusy || orBusy ? '安装中…' : recommendedPackLabel}
+                </button>
+                <button
+                  type="button"
+                  className="readiness-btn-ghost"
+                  onClick={() => onOpenSettings('dict')}
+                >
+                  词库管理
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showTranslationItem && tr && (
+            <div className="readiness-item">
+              <div className="readiness-item-text">
+                {tr.mode === 'builtin_free' ? (
+                  <CheckCircle2 size={14} className="readiness-item-icon is-ok" aria-hidden="true" />
+                ) : (
+                  <Languages size={14} className="readiness-item-icon" aria-hidden="true" />
+                )}
+                <span>
+                  <strong>翻译引擎</strong>：
+                  {tr.mode === 'builtin_free'
+                    ? '未配置付费 API Key，当前使用内置免费翻译兜底（免 Key）'
+                    : '未配置 API Key 且已关闭免费兜底，整句与查词暂不自动翻译'}
+                </span>
+              </div>
+              <div className="readiness-item-ops">
+                {tr.mode === 'disabled' && (
+                  <button
+                    type="button"
+                    className="readiness-btn-primary"
+                    disabled={busyKey === 'free_tr'}
+                    onClick={() => void handleEnableFreeTranslate()}
+                  >
+                    一键启用免费兜底
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="readiness-btn-ghost"
+                  onClick={() => onOpenSettings('ai')}
+                >
+                  <Settings size={12} />
+                  配置 API Key
+                </button>
+              </div>
+            </div>
+          )}
+
+          {errMsg && (
+            <div className="readiness-err" role="alert">
+              {errMsg}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};
