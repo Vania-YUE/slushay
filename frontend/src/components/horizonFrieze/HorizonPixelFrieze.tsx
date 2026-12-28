@@ -28,7 +28,8 @@ import {
 import './horizonFrieze.css';
 
 export const HORIZON_W = 280;
-export const HORIZON_H = 40;
+export const HORIZON_H = 50;
+const HORIZON_Y_PAD = 10;
 const BASELINE_Y = 38;
 export const HORIZON_SCENE_STORAGE_KEY = 'slushay_horizon_scene';
 
@@ -183,30 +184,31 @@ function drawLightBackdropPlate(
 ): void {
   if (dark) return;
   const pal = getLightStagePalette(sceneId, stage);
-  const grad = ctx.createLinearGradient(0, 2, 0, BASELINE_Y + 1);
-  grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-  grad.addColorStop(0.16, pal.topRgba);
+  const fullBottom = BASELINE_Y + HORIZON_Y_PAD + 1;
+  const grad = ctx.createLinearGradient(0, 2, 0, fullBottom);
+  grad.addColorStop(0, 'rgba(242, 236, 225, 0)');
+  grad.addColorStop(0.18, pal.topRgba);
   grad.addColorStop(1, pal.bottomRgba);
 
   ctx.save();
   ctx.fillStyle = grad;
-  // Center main plate
-  ctx.fillRect(14, 2, HORIZON_W - 28, BASELINE_Y - 1);
+  // Center main plate spanning the extended vertical sky headroom down to baseline
+  ctx.fillRect(14, 2, HORIZON_W - 28, fullBottom - 2);
   // Crisp pixel-stepped horizontal feathering along left & right edges
   ctx.globalAlpha = 0.72;
-  ctx.fillRect(9, 3, 5, BASELINE_Y - 2);
-  ctx.fillRect(HORIZON_W - 14, 3, 5, BASELINE_Y - 2);
+  ctx.fillRect(9, 3, 5, fullBottom - 3);
+  ctx.fillRect(HORIZON_W - 14, 3, 5, fullBottom - 3);
   ctx.globalAlpha = 0.42;
-  ctx.fillRect(5, 4, 4, BASELINE_Y - 3);
-  ctx.fillRect(HORIZON_W - 9, 4, 4, BASELINE_Y - 3);
+  ctx.fillRect(5, 4, 4, fullBottom - 4);
+  ctx.fillRect(HORIZON_W - 9, 4, 4, fullBottom - 4);
   ctx.globalAlpha = 0.18;
-  ctx.fillRect(2, 5, 3, BASELINE_Y - 4);
-  ctx.fillRect(HORIZON_W - 5, 5, 3, BASELINE_Y - 4);
+  ctx.fillRect(2, 5, 3, fullBottom - 5);
+  ctx.fillRect(HORIZON_W - 5, 5, 3, fullBottom - 5);
   ctx.restore();
 
   // Subtle anchored horizon hairline resting on .home-tabs
   ctx.fillStyle = pal.horizonRgba;
-  ctx.fillRect(8, BASELINE_Y + 1, HORIZON_W - 16, 1);
+  ctx.fillRect(8, fullBottom, HORIZON_W - 16, 1);
 }
 
 function drawSeagullGlyph(
@@ -238,9 +240,10 @@ function drawSnowLayer(
   density = 18,
 ): void {
   const count = Math.min(density, SNOW_SEEDS.length);
+  const spanY = BASELINE_Y + HORIZON_Y_PAD - 1;
   for (let i = 0; i < count; i += 1) {
     const s = SNOW_SEEDS[i];
-    const py = Math.floor((s.y + tSec * s.speed) % (BASELINE_Y - 1));
+    const py = Math.floor((s.y + tSec * s.speed) % spanY) - HORIZON_Y_PAD;
     const px = slanted
       ? Math.floor(((s.x - tSec * s.speed * 0.65) % HORIZON_W + HORIZON_W) % HORIZON_W)
       : Math.floor((s.x + Math.sin(tSec * 1.4 + s.phase) * s.drift + HORIZON_W) % HORIZON_W);
@@ -286,12 +289,12 @@ function renderCatherineScene(
   ctx.fillStyle = dark ? 'rgba(216, 176, 86, 0.12)' : 'rgba(164, 118, 32, 0.34)';
   ctx.fillRect(46, 3, 228, 1);
 
-  // Two lively sparkling Winter Palace crystal-and-gold chandeliers (x=76, x=212)
+  // Two lively sparkling Winter Palace crystal-and-gold chandeliers hanging cleanly from the extended ceiling
   const twinkle = Math.floor(elapsedMs / 140) % 2;
   const glowPulse = 0.5 + 0.5 * Math.sin(tSec * (saluting ? 11 : 4.2));
   for (const chX of [76, 212]) {
     ctx.fillStyle = dark ? '#b98b34' : '#966918';
-    ctx.fillRect(chX, 0, 1, 5);
+    ctx.fillRect(chX, -HORIZON_Y_PAD, 1, 5 + HORIZON_Y_PAD);
     ctx.fillRect(chX - 5, 5, 11, 1);
     ctx.fillRect(chX - 3, 6, 7, 1);
     // Sparkling crystal droplets & jumping candle flames
@@ -487,8 +490,8 @@ function renderCatherineScene(
     for (let i = 0; i < 30; i += 1) {
       const spread = (i % 10) * 11 + Math.sin(p * 8 + i * 1.3) * 5;
       const cx = Math.floor(156 + spread);
-      const cy = Math.floor(24 - Math.sin(Math.min(1, p * 1.4) * Math.PI) * (14 + (i % 5) * 3) + p * p * 14);
-      if (cx >= 140 && cx < HORIZON_W - 2 && cy >= 1 && cy < BASELINE_Y - 1) {
+      const cy = Math.floor(20 - Math.sin(Math.min(1, p * 1.4) * Math.PI) * (18 + (i % 5) * 4) + p * p * 14);
+      if (cx >= 140 && cx < HORIZON_W - 2 && cy >= -HORIZON_Y_PAD + 1 && cy < BASELINE_Y - 1) {
         const alpha = Math.max(0, 1 - p * 0.92);
         const palette = i % 3 === 0
           ? (dark ? `rgba(255, 222, 118, ${alpha})` : `rgba(202, 128, 12, ${alpha})`)
@@ -711,17 +714,21 @@ function renderTsoiIglaScene(
 ): void {
   const tSec = elapsedMs / 1000;
 
-  // Distant 1988 Alma-Ata Soviet apartment block silhouettes (панелька) with warm lit windows
+  // Distant 1988 Alma-Ata Soviet apartment block silhouettes (панелька) spanning full panoramic width
   const bldgColor = dark ? 'rgba(30, 38, 46, 0.58)' : 'rgba(62, 76, 92, 0.42)';
   ctx.fillStyle = bldgColor;
-  ctx.fillRect(36, 12, 34, BASELINE_Y - 12);
-  ctx.fillRect(156, 14, 42, BASELINE_Y - 14);
-  ctx.fillRect(204, 18, 28, BASELINE_Y - 18);
-  // Tiny warm yellow apartment windows glowing in the snow
+  ctx.fillRect(4, 15, 26, BASELINE_Y - 15);
+  ctx.fillRect(36, 10, 36, BASELINE_Y - 10);
+  ctx.fillRect(156, 12, 42, BASELINE_Y - 12);
+  ctx.fillRect(204, 16, 28, BASELINE_Y - 16);
+  ctx.fillRect(238, 13, 36, BASELINE_Y - 13);
+  // Warm yellow apartment windows glowing in the snow across the entire avenue
   const litWindows = [
-    [42, 16], [52, 16], [60, 21], [44, 25],
-    [162, 18], [174, 18], [186, 22], [166, 26],
-    [212, 22], [222, 26],
+    [9, 19], [19, 23],
+    [42, 15], [52, 15], [60, 21], [44, 25],
+    [162, 17], [174, 17], [186, 22], [166, 26],
+    [212, 21], [222, 26],
+    [245, 18], [257, 18], [264, 24],
   ];
   for (let i = 0; i < litWindows.length; i += 1) {
     const [wx, wy] = litWindows[i];
@@ -2084,6 +2091,8 @@ export const HorizonPixelFrieze: React.FC = () => {
       ctx.clearRect(0, 0, HORIZON_W, HORIZON_H);
       drawLightBackdropPlate(ctx, scene.id, curStage, dark);
 
+      ctx.save();
+      ctx.translate(0, HORIZON_Y_PAD);
       if (scene.id === 'catherine_salute') {
         renderCatherineScene(ctx, elapsedMs, curStage, stageElapsedMs, dark);
       } else if (scene.id === 'onegin_duel') {
@@ -2114,6 +2123,7 @@ export const HorizonPixelFrieze: React.FC = () => {
           stepped.boostFactor,
         );
       }
+      ctx.restore();
     };
 
     renderOnceRef.current = () => {
