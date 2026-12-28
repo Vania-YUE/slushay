@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeRestartingFeedback, isUpdateVisible } from '../UpdateBanner';
+import { computeRestartingFeedback, getUpdatePillLabel, isUpdateVisible } from '../UpdateBanner';
 import type { AppUpdateStatus } from '../../types';
 
 function makeStatus(overrides: Partial<AppUpdateStatus> = {}): AppUpdateStatus {
@@ -57,6 +57,16 @@ describe('UpdateBanner & UpdateHeaderPill visibility', () => {
     expect(s3.progress).toBeGreaterThanOrEqual(96);
     expect(s4.progress).toBeLessThanOrEqual(98);
     expect(s1.message).toContain('后台静默安装');
+    expect(s3.message).toContain('正在安装');
     expect(s3.message).toContain('替换程序文件');
+  });
+
+  it('shows 正在安装 instead of 正在重启 in header pill during installation states', () => {
+    expect(getUpdatePillLabel(makeStatus({ state: 'installing', progress: 90 }), false, false)).toBe('正在安装 90%');
+    expect(getUpdatePillLabel(makeStatus({ state: 'restarting', progress: 95 }), false, false)).toBe('正在安装 95%');
+    expect(getUpdatePillLabel(makeStatus({ state: 'restarting', progress: 100 }), false, false)).toBe('正在刷新…');
+    expect(getUpdatePillLabel(makeStatus({ state: 'error', progress: 0, error: 'timeout' }), false, false)).toBe(
+      '更新至 v1.0.7',
+    );
   });
 });

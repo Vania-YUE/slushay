@@ -216,7 +216,18 @@ export function App({ user }: { user: Account }) {
   }, []);
 
   const handleUpdateStatusChange = useCallback((next: AppUpdateStatus) => {
-    setUpdateStatus(next);
+    setUpdateStatus((prev) => {
+      if (
+        prev &&
+        prev.state === 'restarting' &&
+        next.state === 'restarting' &&
+        prev.current_version === next.current_version &&
+        next.progress < prev.progress
+      ) {
+        return { ...next, progress: prev.progress, message: prev.message || next.message };
+      }
+      return next;
+    });
     if (
       next.update_available &&
       !next.ignored &&

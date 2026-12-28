@@ -125,9 +125,14 @@ app.include_router(catalog.router, dependencies=protected)
 
 @app.get("/api/health")
 def health():
-    from app.services.updater import get_current_version
+    from app.services.updater import get_current_version, get_instance_id
 
-    return {"status": "ok", "service": "slushay", "version": get_current_version()}
+    return {
+        "status": "ok",
+        "service": "slushay",
+        "version": get_current_version(),
+        "instance_id": get_instance_id(),
+    }
 
 
 @app.get("/api/system/update", dependencies=[Depends(auth.admin)])

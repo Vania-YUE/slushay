@@ -82,27 +82,30 @@ Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desk
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"" --stop"; WorkingDir: "{app}"; Flags: runhidden; RunOnceId: "StopSlushayBeforeUninstall"
 
 [Code]
-procedure StopExistingSlushay();
+function StopExistingSlushay(): Boolean;
 var
   PyPath: string;
   LauncherPath: string;
   ResultCode: Integer;
 begin
+  Result := True;
   PyPath := ExpandConstant('{app}\python\pythonw.exe');
   LauncherPath := ExpandConstant('{app}\launcher\slushay_desktop.py');
   if FileExists(PyPath) and FileExists(LauncherPath) then
   begin
     ExtractTemporaryFile('stop_upgrade.py');
-    if not Exec(PyPath, '-I "' + ExpandConstant('{tmp}\stop_upgrade.py') + '" --stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-      RaiseException('Please close Slushay and retry setup.');
+    if not Exec(PyPath, '-I "' + ExpandConstant('{tmp}\stop_upgrade.py') + '" --stop --preserve-port', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    begin
+      Result := False;
+      Exit;
+    end;
     Sleep(500);
   end;
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  if CurStep = ssInstall then
-  begin
-    StopExistingSlushay();
-  end;
+  Result := '';
+  if not StopExistingSlushay() then
+    Result := 'Please close Slushay and retry setup.';
 end;

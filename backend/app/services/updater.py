@@ -159,6 +159,12 @@ def get_runtime_install_info() -> dict[str, Any]:
     }
 
 
+def get_instance_id() -> str:
+    """Return a non-sensitive stable ID for this installation's active DB."""
+    db_real = os.path.normcase(os.path.realpath(str(get_db_path())))
+    return hashlib.sha256(db_real.encode("utf-8")).hexdigest()[:16]
+
+
 def get_current_version() -> str:
     return str(get_runtime_install_info()["current_version"])
 
@@ -515,6 +521,10 @@ def _backup_sqlite_before_update(target_version: str) -> Path | None:
     return dest
 
 
+def _windows_installer_log_path(installer_path: Path) -> Path:
+    return installer_path.with_suffix(".install.log")
+
+
 def _windows_installer_cmd(installer_path: Path) -> list[str]:
     """Use /VERYSILENT so Inno Setup never pops up its legacy progress window; progress is shown in Slushay UI."""
     return [
@@ -523,10 +533,11 @@ def _windows_installer_cmd(installer_path: Path) -> list[str]:
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
         "/SP-",
+        f"/LOG={_windows_installer_log_path(installer_path)}",
     ]
 
 
-def _launch_windows_installer(installer_path: Path) -> None:
+def _launch_windows_installer(installer_path: Path) -> subprocess.Popen | None:
     cmd = _windows_installer_cmd(installer_path)
     kwargs: dict[str, Any] = {
         "cwd": str(installer_path.parent),
@@ -538,7 +549,7 @@ def _launch_windows_installer(installer_path: Path) -> None:
             getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
-    subprocess.Popen(cmd, **kwargs)
+    return subprocess.Popen(cmd, **kwargs)
 
 
 def _run_windows_installer_update(status: dict[str, Any]) -> None:
@@ -606,7 +617,21 @@ def _run_windows_installer_update(status: dict[str, Any]) -> None:
         _backup_sqlite_before_update(target_ver)
 
         _set_job_state("restarting", 92, message=f"校验通过，正在后台静默安装 v{target_ver}…")
-        _launch_windows_installer(final_path)
+        install_log = _windows_installer_log_path(final_path)
+        proc = _launch_windows_installer(final_path)
+        if proc is not None and hasattr(proc, "wait"):
+            rc = proc.wait()
+            # A successful in-place upgrade stops this old backend process before setup exits.
+            # If wait() returns here, setup exited without replacing us — surface the error immediately.
+            _set_job_state(
+                "error",
+                0,
+                message="",
+                error=(
+                    f"安装程序已提前退出（退出码 {rc}），未能完成自动安装。"
+                    f"请重试或前往发布页手动下载安装（日志：{install_log.name}）。"
+                ),
+            )
     except Exception as exc:
         part_path.unlink(missing_ok=True)
         _set_job_state("error", 0, message="", error=str(exc) or "自动更新失败，请前往发布页手动下载。")

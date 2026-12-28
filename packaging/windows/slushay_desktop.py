@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from ctypes import wintypes
+import hashlib
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -27,6 +28,7 @@ import webbrowser
 DEFAULT_PORT = 8765
 PORT_SCAN_LIMIT = 20
 STARTUP_TIMEOUT_SEC = 60.0
+RELAUNCH_PORT_TTL_SEC = 600.0
 APP_TITLE = "Слушай (Slushay)"
 STARTUP_MUTEX_NAME = "Local\\SlushayDesktopStartupLock"
 
@@ -146,16 +148,46 @@ def release_startup_mutex(handle: int | None) -> None:
         kernel32.CloseHandle(handle)
 
 
-def is_slushay_healthy(port: int, timeout: float = 1.2) -> bool:
+def compute_instance_id(user_root: Path) -> str:
+    """Stable non-sensitive ID matching backend/app/services/updater.get_instance_id()."""
+    raw_db = os.environ.get("SLUSHAY_DB_PATH", "").strip()
+    db_path = Path(raw_db) if raw_db else (user_root / "data" / "slushay.db")
+    db_real = os.path.normcase(os.path.realpath(str(db_path)))
+    return hashlib.sha256(db_real.encode("utf-8")).hexdigest()[:16]
+
+
+def get_slushay_health(port: int, timeout: float = 1.2) -> dict | None:
     url = f"http://127.0.0.1:{port}/api/health"
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=timeout) as resp:
             if resp.status != 200:
-                return False
+                return None
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            return data.get("service") == "slushay"
+            if isinstance(data, dict) and data.get("service") == "slushay":
+                return data
+            return None
     except Exception:
+        return None
+
+
+def is_slushay_healthy(port: int, timeout: float = 1.2) -> bool:
+    return get_slushay_health(port, timeout=timeout) is not None
+
+
+def is_same_slushay_instance(
+    port: int,
+    expected_instance_id: str,
+    *,
+    allow_legacy_unidentified: bool = False,
+    timeout: float = 1.2,
+) -> bool:
+    health = get_slushay_health(port, timeout=timeout)
+    if not health:
         return False
+    remote_id = str(health.get("instance_id") or "").strip()
+    if remote_id:
+        return remote_id == expected_instance_id
+    return allow_legacy_unidentified
 
 
 def is_port_free(port: int) -> bool:
@@ -202,15 +234,129 @@ def read_runtime_state(user_root: Path) -> dict | None:
         return None
 
 
-def write_runtime_state(user_root: Path, port: int) -> Path:
+def write_runtime_state(user_root: Path, port: int, instance_id: str = "") -> Path:
     state_file = user_root / "runtime.json"
     payload = {
         "pid": os.getpid(),
         "port": port,
         "url": f"http://127.0.0.1:{port}/",
+        "instance_id": instance_id,
     }
     state_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return state_file
+
+
+def _relaunch_port_file(user_root: Path) -> Path:
+    return user_root / "relaunch_port.json"
+
+
+def write_relaunch_port(user_root: Path, port: int) -> None:
+    if not (1024 <= port <= 65535):
+        return
+    try:
+        _relaunch_port_file(user_root).write_text(
+            json.dumps({"port": port, "saved_at": time.time()}),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def clear_relaunch_port(user_root: Path) -> None:
+    try:
+        _relaunch_port_file(user_root).unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def consume_relaunch_port(user_root: Path) -> int | None:
+    path = _relaunch_port_file(user_root)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        port = data.get("port")
+        saved_at = float(data.get("saved_at") or 0.0)
+    except Exception:
+        port = None
+        saved_at = 0.0
+    finally:
+        clear_relaunch_port(user_root)
+    if (
+        isinstance(port, int)
+        and 1024 <= port <= 65535
+        and (time.time() - saved_at) <= RELAUNCH_PORT_TTL_SEC
+    ):
+        return port
+    return None
+
+
+def _win32_kernel32():
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    return kernel
+
+
+def _get_process_image_path(pid: int) -> Path | None:
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    kernel = _win32_kernel32()
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buf))
+        if not kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return None
+        return Path(buf.value)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _is_process_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    kernel = _win32_kernel32()
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    try:
+        code = wintypes.DWORD(0)
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _is_same_install_python(exe_path: Path | None) -> bool:
+    if exe_path is None:
+        return False
+    try:
+        target_dir = os.path.normcase(os.path.realpath(str(exe_path.parent)))
+        my_dir = os.path.normcase(os.path.realpath(str(Path(sys.executable).parent)))
+        return target_dir == my_dir and exe_path.name.lower() in ("pythonw.exe", "python.exe")
+    except Exception:
+        return False
 
 
 def remove_runtime_state(user_root: Path) -> None:
@@ -224,41 +370,44 @@ def remove_runtime_state(user_root: Path) -> None:
         pass
 
 
-def stop_running_instance(user_root: Path) -> int:
+def stop_running_instance(user_root: Path, *, preserve_port: bool = False) -> int:
     state = read_runtime_state(user_root)
     if not state:
+        if not preserve_port:
+            clear_relaunch_port(user_root)
         return 0
     pid = state.get("pid")
     port = state.get("port")
+    if preserve_port and isinstance(port, int) and 1024 <= port <= 65535:
+        write_relaunch_port(user_root, port)
+    elif not preserve_port:
+        clear_relaunch_port(user_root)
+
     if isinstance(pid, int) and pid > 0 and pid != os.getpid():
         if sys.platform == "win32":
-            # Only stop this installation's launcher. The updater is its child.
-            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel.OpenProcess.restype = wintypes.HANDLE
-            handle = kernel.OpenProcess(0x1000, False, pid)
-            if not handle:
-                return 0
-            try:
-                buf = ctypes.create_unicode_buffer(32768)
-                size = wintypes.DWORD(len(buf))
-                if not kernel.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)):
-                    return 1
-                if Path(buf.value) != Path(sys.executable):
-                    return 0
-            finally:
-                kernel.CloseHandle(wintypes.HANDLE(handle))
-            result = subprocess.run(
-                ["taskkill", "/PID", str(pid), "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            if result.returncode:
-                return 1
-    # Wait briefly until the port actually stops responding so upgrades never hit locked DLLs
+            # Only stop this installation's launcher. The updater is its child, so never use /T.
+            if not _is_process_alive(pid):
+                pass
+            else:
+                image_path = _get_process_image_path(pid)
+                if image_path is not None and _is_same_install_python(image_path):
+                    result = subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/F"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
+                    if result.returncode and _is_process_alive(pid):
+                        return 1
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline and _is_process_alive(pid):
+                        time.sleep(0.15)
+                    if _is_process_alive(pid):
+                        return 1
+    # Wait until the port actually stops responding and is released so upgrades never hit locked files or ports
     if isinstance(port, int) and port > 0:
-        for _ in range(20):
-            if not is_slushay_healthy(port, timeout=0.3):
+        for _ in range(30):
+            if not is_slushay_healthy(port, timeout=0.3) and is_port_free(port):
                 break
             time.sleep(0.2)
     try:
@@ -534,22 +683,26 @@ def run_tray_loop(
     return True
 
 
-def _default_launch_port() -> int:
+def _resolve_launch_port(user_root: Path) -> int:
     raw = (os.environ.get("SLUSHAY_RELAUNCH_PORT") or "").strip()
+    saved_port = consume_relaunch_port(user_root)
     if raw.isdigit():
         val = int(raw)
         if 1024 <= val <= 65535:
             return val
+    if saved_port is not None:
+        return saved_port
     return DEFAULT_PORT
 
 
 def main() -> int:
     ensure_stdio_streams()
     parser = argparse.ArgumentParser(description="Slushay Windows Desktop Launcher")
-    parser.add_argument("--port", type=int, default=_default_launch_port())
+    parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--no-tray", action="store_true")
     parser.add_argument("--stop", action="store_true")
+    parser.add_argument("--preserve-port", action="store_true")
     args = parser.parse_args()
 
     install_dir = get_install_dir()
@@ -558,7 +711,7 @@ def main() -> int:
     data_dir.mkdir(parents=True, exist_ok=True)
 
     if args.stop:
-        return stop_running_instance(user_root)
+        return stop_running_instance(user_root, preserve_port=args.preserve_port)
 
     log_path = setup_logging(user_root / "logs")
     logger = logging.getLogger("slushay.desktop")
@@ -573,25 +726,45 @@ def main() -> int:
     if (install_dir / "lite.marker").exists():
         os.environ.setdefault("SLUSHAY_DISABLE_ASR", "1")
 
+    preferred_port = args.port if args.port is not None else _resolve_launch_port(user_root)
+    instance_id = compute_instance_id(user_root)
+
     mutex_handle = acquire_startup_mutex()
     try:
-        # If already running, simply open the existing browser URL and exit cleanly
+        # If this installation is already running, open its browser URL and exit cleanly.
+        # Never exit early for a different Slushay instance (e.g. a dev server on 8765).
         existing = read_runtime_state(user_root)
         if existing and isinstance(existing.get("port"), int):
-            if is_slushay_healthy(existing["port"]):
+            existing_pid = existing.get("pid")
+            allow_legacy = (
+                sys.platform != "win32"
+                or (
+                    isinstance(existing_pid, int)
+                    and _is_same_install_python(_get_process_image_path(existing_pid))
+                )
+            )
+            if is_same_slushay_instance(
+                existing["port"],
+                instance_id,
+                allow_legacy_unidentified=allow_legacy,
+            ):
                 live_url = f"http://127.0.0.1:{existing['port']}/"
                 logger.info("Slushay already running at %s; opening browser.", live_url)
                 if not args.no_browser:
                     webbrowser.open(live_url)
                 return 0
-        if is_slushay_healthy(args.port):
-            live_url = f"http://127.0.0.1:{args.port}/"
-            logger.info("Slushay already running on default port %s; opening browser.", live_url)
+        if is_same_slushay_instance(
+            preferred_port,
+            instance_id,
+            allow_legacy_unidentified=False,
+        ):
+            live_url = f"http://127.0.0.1:{preferred_port}/"
+            logger.info("Slushay already running on preferred port %s; opening browser.", live_url)
             if not args.no_browser:
                 webbrowser.open(live_url)
             return 0
 
-        port = pick_port(args.port)
+        port = pick_port(preferred_port)
         os.environ["SLUSHAY_RELAUNCH_PORT"] = str(port)
         ensure_port_allowed_in_cors(port)
         url = f"http://127.0.0.1:{port}/"
@@ -624,7 +797,7 @@ def main() -> int:
                 server_error.append(exc)
                 logger.exception("Uvicorn server crashed")
 
-        write_runtime_state(user_root, port)
+        write_runtime_state(user_root, port, instance_id=instance_id)
         thread = threading.Thread(target=_serve, name="slushay-uvicorn", daemon=True)
         thread.start()
 

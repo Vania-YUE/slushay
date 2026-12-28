@@ -47,8 +47,30 @@ export function computeRestartingFeedback(
   const progress = Math.min(98, Math.max(safeBase, 96 + bump));
   return {
     progress,
-    message: `正在替换程序文件并启动 ${verLabel}…`,
+    message: `正在安装 ${verLabel} 并替换程序文件…`,
   };
+}
+
+function normalizeVer(raw?: string | null): string {
+  return (raw || '').trim().replace(/^v/i, '');
+}
+
+export function getUpdatePillLabel(
+  status: AppUpdateStatus,
+  busy: boolean,
+  compact: boolean,
+): string {
+  const isActive = ACTIVE_STATES.has(status.state);
+  if (status.state === 'done') return '重启以更新';
+  if (status.state === 'restarting') {
+    return status.progress >= 100 ? '正在刷新…' : `正在安装 ${status.progress}%`;
+  }
+  if (status.state === 'installing') return `正在安装 ${status.progress}%`;
+  if (status.state === 'verifying') return `校验中 ${status.progress}%`;
+  if (isActive) return `更新中 ${status.progress}%`;
+  if (busy) return '启动更新…';
+  if (!compact && status.can_auto_update) return `更新至 v${status.latest_version}`;
+  return `更新 v${status.latest_version}`;
 }
 
 function extractReleaseHighlight(notes: string): string {
@@ -138,6 +160,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
     let cancelled = false;
     const startedAt = Date.now();
     let offlineSince: number | null = null;
+    let lastBackendCheckAt = 0;
 
     const pushProgress = (nextProgress: number, nextMessage: string) => {
       const curr = statusRef.current;
@@ -150,19 +173,37 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
       });
     };
 
+    const failWithMessage = (msg: string) => {
+      const curr = statusRef.current;
+      if (curr && curr.state === 'restarting') {
+        onStatusChange({
+          ...curr,
+          state: 'error',
+          progress: 0,
+          message: '',
+          error: msg,
+        });
+      } else {
+        setLocalError(msg);
+      }
+    };
+
     const timer = window.setInterval(async () => {
       if (cancelled) return;
-      const elapsed = Date.now() - startedAt;
+      const now = Date.now();
+      const elapsed = now - startedAt;
       if (elapsed > 300000) {
         window.clearInterval(timer);
-        setLocalError('暂未确认新版启动，请从桌面打开 Слушай 并检查版本。');
+        failWithMessage('暂未确认新版启动，请从桌面打开 Слушай 并检查版本。');
         return;
       }
       try {
         const res = await fetch(resolveApiUrl('/api/health'), { cache: 'no-store' });
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as { status?: string; version?: string };
-        const upgraded = Boolean(targetVersion && data.version === targetVersion);
+        const upgraded = Boolean(
+          targetVersion && normalizeVer(data.version) === normalizeVer(targetVersion),
+        );
         if (!cancelled && data.status === 'ok' && upgraded) {
           setReloading(true);
           pushProgress(100, `已升级至 v${targetVersion}，正在原地刷新…`);
@@ -178,6 +219,21 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
           }
           window.setTimeout(() => window.location.reload(), 450);
           return;
+        }
+        // Old server is still responding: periodically check if the installer exited early with an error
+        if (elapsed >= 2500 && now - lastBackendCheckAt >= 3500) {
+          lastBackendCheckAt = now;
+          try {
+            const backendState = await api.getAppUpdate(false);
+            if (cancelled) return;
+            if (backendState.state === 'error') {
+              window.clearInterval(timer);
+              onStatusChange(backendState);
+              return;
+            }
+          } catch {
+            // ignore transient errors while installer stops the old server
+          }
         }
         // Old server still shutting down while Inno Setup unpacks in background
         const fb = computeRestartingFeedback(
@@ -444,22 +500,7 @@ export const UpdateHeaderPill: React.FC<UpdateHeaderPillProps> = ({
     );
   }
 
-  let label = `更新 v${status.latest_version}`;
-  if (status.state === 'done') {
-    label = '重启以更新';
-  } else if (status.state === 'restarting') {
-    label = status.progress >= 100 ? '正在刷新…' : `安装中 ${status.progress}%`;
-  } else if (status.state === 'verifying') {
-    label = `校验中 ${status.progress}%`;
-  } else if (status.state === 'installing') {
-    label = `准备安装 ${status.progress}%`;
-  } else if (isActive) {
-    label = `更新中 ${status.progress}%`;
-  } else if (busy) {
-    label = '启动更新…';
-  } else if (!compact && status.can_auto_update) {
-    label = `更新至 v${status.latest_version}`;
-  }
+  const label = getUpdatePillLabel(status, busy, compact);
 
   const isDone = status.state === 'done';
   const pillClass = [
