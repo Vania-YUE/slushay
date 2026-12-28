@@ -15,7 +15,7 @@
 - [2026-12-29] (a0ee030) 电影主题移除工具和字幕方框，加入跳动胶片颗粒并更换精选发现背景；构成主义横幅支持悬停联动、点击换构图和键盘操作（Appearance、editions.css、grain.svg）。
 
 ## Fixes / 缺陷修复
-- _（暂无）_
+- [2026-12-29] (f32437d) 修复 YouTube 嵌入报错 `101/150/153` 与 B 站视频无法播放：为 YouTube iframe 补齐 `referrerPolicy` 并在嵌入受限时自动切换为本地直连流播放（支持代理与视频→音频自动降级），同时为 B 站实现免登录、免 ffmpeg 的 WBI 直链 MP4 视频播放（bilibili_provider、youtube_provider、catalog、playerAdapter、streamMediaAdapter、WorkbenchView）。
 
 ## Packaging & Notes / 打包与注意事项
 - 发版整理时请合并同类项并删除 `_（暂无）_` 占位行，整理入 `CHANGELOG.md` 后重置本文件。
