@@ -78,8 +78,154 @@ function drawGroundShadow(
   width: number,
   dark: boolean,
 ): void {
-  ctx.fillStyle = dark ? 'rgba(0, 0, 0, 0.42)' : 'rgba(20, 32, 28, 0.14)';
+  ctx.fillStyle = dark ? 'rgba(0, 0, 0, 0.42)' : 'rgba(22, 30, 38, 0.24)';
   ctx.fillRect(Math.round(x), BASELINE_Y, Math.round(width), 2);
+}
+
+export interface LightStagePalette {
+  /** Upper tint of the panoramic light-mode bookplate backdrop */
+  topRgba: string;
+  /** Lower tint near the ground hairline */
+  bottomRgba: string;
+  /** Crisp 1px horizon rule along the baseline */
+  horizonRgba: string;
+}
+
+/**
+ * Returns a tailored atmospheric bookplate tint for Light Mode so glowing lamps,
+ * moons, white seagulls, snow, steam, sparks, and silhouettes remain vivid on #fafafa.
+ */
+export function getLightStagePalette(sceneId: HorizonSceneId, stage: number): LightStagePalette {
+  switch (sceneId) {
+    case 'catherine_salute':
+      return {
+        topRgba: 'rgba(236, 226, 200, 0.56)',
+        bottomRgba: 'rgba(224, 208, 174, 0.76)',
+        horizonRgba: 'rgba(166, 128, 56, 0.34)',
+      };
+    case 'onegin_duel':
+      return {
+        topRgba: 'rgba(174, 198, 224, 0.72)',
+        bottomRgba: 'rgba(234, 202, 180, 0.66)',
+        horizonRgba: 'rgba(98, 122, 146, 0.32)',
+      };
+    case 'tsoi_igla':
+      return {
+        topRgba: 'rgba(148, 166, 188, 0.76)',
+        bottomRgba: 'rgba(182, 196, 212, 0.70)',
+        horizonRgba: 'rgba(66, 82, 98, 0.36)',
+      };
+    case 'gogol_troika':
+      return {
+        topRgba: 'rgba(176, 200, 224, 0.68)',
+        bottomRgba: 'rgba(216, 228, 240, 0.58)',
+        horizonRgba: 'rgba(92, 114, 136, 0.32)',
+      };
+    case 'crime_punishment':
+      return stage >= 3
+        ? {
+            topRgba: 'rgba(164, 178, 198, 0.76)',
+            bottomRgba: 'rgba(188, 200, 214, 0.72)',
+            horizonRgba: 'rgba(74, 88, 106, 0.36)',
+          }
+        : {
+            topRgba: 'rgba(228, 208, 158, 0.68)',
+            bottomRgba: 'rgba(214, 188, 130, 0.76)',
+            horizonRgba: 'rgba(136, 104, 48, 0.36)',
+          };
+    case 'dostoevsky_study':
+      return {
+        topRgba: 'rgba(206, 190, 164, 0.74)',
+        bottomRgba: 'rgba(190, 170, 142, 0.78)',
+        horizonRgba: 'rgba(104, 78, 52, 0.38)',
+      };
+    case 'chekhov_seagull':
+      if (stage >= 4) {
+        return {
+          topRgba: 'rgba(150, 164, 182, 0.78)',
+          bottomRgba: 'rgba(174, 186, 200, 0.74)',
+          horizonRgba: 'rgba(68, 82, 98, 0.38)',
+        };
+      }
+      if (stage === 3) {
+        return {
+          topRgba: 'rgba(186, 174, 154, 0.72)',
+          bottomRgba: 'rgba(206, 194, 174, 0.68)',
+          horizonRgba: 'rgba(116, 98, 72, 0.34)',
+        };
+      }
+      if (stage === 2) {
+        return {
+          topRgba: 'rgba(150, 166, 184, 0.76)',
+          bottomRgba: 'rgba(182, 194, 208, 0.70)',
+          horizonRgba: 'rgba(76, 94, 114, 0.34)',
+        };
+      }
+      return {
+        topRgba: 'rgba(148, 178, 208, 0.76)',
+        bottomRgba: 'rgba(184, 206, 226, 0.66)',
+        horizonRgba: 'rgba(74, 106, 138, 0.34)',
+      };
+  }
+}
+
+/**
+ * Draws a soft-tapered panoramic print plate in Light Mode so every scene
+ * carries rich atmosphere without a hard rectangular sticker edge.
+ */
+function drawLightBackdropPlate(
+  ctx: CanvasRenderingContext2D,
+  sceneId: HorizonSceneId,
+  stage: number,
+  dark: boolean,
+): void {
+  if (dark) return;
+  const pal = getLightStagePalette(sceneId, stage);
+  const grad = ctx.createLinearGradient(0, 2, 0, BASELINE_Y + 1);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+  grad.addColorStop(0.16, pal.topRgba);
+  grad.addColorStop(1, pal.bottomRgba);
+
+  ctx.save();
+  ctx.fillStyle = grad;
+  // Center main plate
+  ctx.fillRect(14, 2, HORIZON_W - 28, BASELINE_Y - 1);
+  // Crisp pixel-stepped horizontal feathering along left & right edges
+  ctx.globalAlpha = 0.72;
+  ctx.fillRect(9, 3, 5, BASELINE_Y - 2);
+  ctx.fillRect(HORIZON_W - 14, 3, 5, BASELINE_Y - 2);
+  ctx.globalAlpha = 0.42;
+  ctx.fillRect(5, 4, 4, BASELINE_Y - 3);
+  ctx.fillRect(HORIZON_W - 9, 4, 4, BASELINE_Y - 3);
+  ctx.globalAlpha = 0.18;
+  ctx.fillRect(2, 5, 3, BASELINE_Y - 4);
+  ctx.fillRect(HORIZON_W - 5, 5, 3, BASELINE_Y - 4);
+  ctx.restore();
+
+  // Subtle anchored horizon hairline resting on .home-tabs
+  ctx.fillStyle = pal.horizonRgba;
+  ctx.fillRect(8, BASELINE_Y + 1, HORIZON_W - 16, 1);
+}
+
+function drawSeagullGlyph(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  wingUp: boolean,
+  dark: boolean,
+  onDarkPane = false,
+): void {
+  if (!dark && !onDarkPane) {
+    // Crisp 1px slate underside shadow keeps the white seagull unmistakably legible in Light Mode
+    ctx.fillStyle = 'rgba(54, 72, 92, 0.65)';
+    ctx.fillRect(x, y + 1, 3, 1);
+    ctx.fillRect(x - 2, y + (wingUp ? 0 : 2), 2, 1);
+    ctx.fillRect(x + 3, y + (wingUp ? 0 : 2), 2, 1);
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x, y, 3, 1);
+  ctx.fillRect(x - 2, y + (wingUp ? -1 : 1), 2, 1);
+  ctx.fillRect(x + 3, y + (wingUp ? -1 : 1), 2, 1);
 }
 
 function drawSnowLayer(
@@ -96,7 +242,11 @@ function drawSnowLayer(
     const px = slanted
       ? Math.floor(((s.x - tSec * s.speed * 0.65) % HORIZON_W + HORIZON_W) % HORIZON_W)
       : Math.floor((s.x + Math.sin(tSec * 1.4 + s.phase) * s.drift + HORIZON_W) % HORIZON_W);
-    ctx.fillStyle = dark ? 'rgba(225, 238, 250, 0.72)' : 'rgba(95, 118, 140, 0.46)';
+    if (dark) {
+      ctx.fillStyle = 'rgba(225, 238, 250, 0.72)';
+    } else {
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 255, 255, 0.92)' : 'rgba(66, 90, 114, 0.56)';
+    }
     ctx.fillRect(px, py, s.size, 1);
   }
 }
@@ -122,8 +272,8 @@ function renderCatherineScene(
   const stepRatio = saluting ? easeOutCubic(stageElapsedMs / 320) : 0;
 
   // Winter Palace St. George Hall fluted Baroque colonnade arches in subtle background
-  const archFill = dark ? 'rgba(218, 206, 178, 0.08)' : 'rgba(92, 78, 56, 0.1)';
-  const capFill = dark ? 'rgba(228, 186, 92, 0.22)' : 'rgba(176, 132, 46, 0.26)';
+  const archFill = dark ? 'rgba(218, 206, 178, 0.08)' : 'rgba(110, 92, 62, 0.24)';
+  const capFill = dark ? 'rgba(228, 186, 92, 0.22)' : 'rgba(176, 122, 24, 0.56)';
   for (const cx of [54, 96, 152, 266]) {
     ctx.fillStyle = archFill;
     ctx.fillRect(cx, 6, 5, BASELINE_Y - 6);
@@ -132,44 +282,46 @@ function renderCatherineScene(
     ctx.fillRect(cx - 1, BASELINE_Y - 2, 7, 2);
   }
   // Subtle ceiling frieze molding
-  ctx.fillStyle = dark ? 'rgba(216, 176, 86, 0.12)' : 'rgba(154, 118, 48, 0.16)';
+  ctx.fillStyle = dark ? 'rgba(216, 176, 86, 0.12)' : 'rgba(164, 118, 32, 0.34)';
   ctx.fillRect(46, 3, 228, 1);
 
   // Two sparkling Winter Palace crystal-and-gold chandeliers (x=76, x=212)
   const twinkle = Math.floor(elapsedMs / 180) % 2;
   for (const chX of [76, 212]) {
-    ctx.fillStyle = '#b98b34';
+    ctx.fillStyle = dark ? '#b98b34' : '#966918';
     ctx.fillRect(chX, 0, 1, 5);
     ctx.fillRect(chX - 4, 5, 9, 1);
     ctx.fillRect(chX - 2, 6, 5, 1);
     // Tiny crystal droplets & flickering candle sparks
-    ctx.fillStyle = dark ? 'rgba(235, 244, 255, 0.55)' : 'rgba(140, 156, 174, 0.55)';
+    ctx.fillStyle = dark ? 'rgba(235, 244, 255, 0.55)' : 'rgba(72, 92, 114, 0.72)';
     ctx.fillRect(chX - 3, 7, 1, 2);
     ctx.fillRect(chX, 7, 1, 2);
     ctx.fillRect(chX + 3, 7, 1, 2);
-    ctx.fillStyle = twinkle === 0 ? '#fff3b0' : '#ffd166';
+    ctx.fillStyle = dark
+      ? (twinkle === 0 ? '#fff3b0' : '#ffd166')
+      : (twinkle === 0 ? '#d97706' : '#f59e0b');
     ctx.fillRect(chX - 4, 4, 1, 1);
     ctx.fillRect(chX + 4, 4, 1, 1);
-    ctx.fillStyle = dark ? 'rgba(255, 232, 158, 0.08)' : 'rgba(214, 168, 66, 0.11)';
+    ctx.fillStyle = dark ? 'rgba(255, 232, 158, 0.08)' : 'rgba(224, 162, 36, 0.2)';
     ctx.fillRect(chX - 8, 3, 17, 8);
   }
 
   // Imperial crimson-and-gold baldachin drapery behind the throne (x=4..42)
-  ctx.fillStyle = dark ? 'rgba(116, 22, 32, 0.38)' : 'rgba(136, 28, 38, 0.2)';
+  ctx.fillStyle = dark ? 'rgba(116, 22, 32, 0.38)' : 'rgba(148, 28, 40, 0.32)';
   ctx.fillRect(6, 2, 30, BASELINE_Y - 2);
-  ctx.fillStyle = dark ? 'rgba(224, 178, 76, 0.34)' : 'rgba(182, 134, 42, 0.36)';
+  ctx.fillStyle = dark ? 'rgba(224, 178, 76, 0.34)' : 'rgba(178, 124, 24, 0.62)';
   ctx.fillRect(6, 2, 30, 1);
   ctx.fillRect(6, 2, 1, BASELINE_Y - 2);
   ctx.fillRect(35, 2, 1, BASELINE_Y - 2);
 
   // Crimson imperial carpet leading from throne to guard formation
-  ctx.fillStyle = dark ? 'rgba(140, 34, 42, 0.56)' : 'rgba(154, 42, 50, 0.36)';
+  ctx.fillStyle = dark ? 'rgba(140, 34, 42, 0.56)' : 'rgba(150, 34, 44, 0.62)';
   ctx.fillRect(10, BASELINE_Y, 256, 2);
-  ctx.fillStyle = dark ? 'rgba(222, 174, 72, 0.5)' : 'rgba(190, 140, 42, 0.48)';
+  ctx.fillStyle = dark ? 'rgba(222, 174, 72, 0.5)' : 'rgba(186, 130, 26, 0.72)';
   ctx.fillRect(10, BASELINE_Y - 1, 256, 1);
 
   // Golden velvet stanchion rope beside throne dais
-  ctx.fillStyle = '#c9932e';
+  ctx.fillStyle = dark ? '#c9932e' : '#a16e18';
   ctx.fillRect(42, BASELINE_Y - 8, 1, 8);
   ctx.fillRect(50, BASELINE_Y - 8, 1, 8);
   ctx.fillStyle = '#a82a34';
@@ -181,8 +333,8 @@ function renderCatherineScene(
     const s = SNOW_SEEDS[i];
     const mx = Math.floor((s.x + Math.sin(tSec * 0.7 + s.phase) * 3 + HORIZON_W) % HORIZON_W);
     const my = Math.floor((s.y + tSec * 1.5) % (BASELINE_Y - 6)) + 2;
-    const alpha = saluting ? 0.55 : 0.22 + 0.14 * Math.sin(tSec * 2 + s.phase);
-    ctx.fillStyle = `rgba(244, 208, 112, ${alpha})`;
+    const alpha = saluting ? (dark ? 0.55 : 0.72) : (dark ? 0.22 : 0.36) + 0.14 * Math.sin(tSec * 2 + s.phase);
+    ctx.fillStyle = dark ? `rgba(244, 208, 112, ${alpha})` : `rgba(182, 118, 16, ${alpha})`;
     ctx.fillRect(mx, my, 1, 1);
   }
 
@@ -271,7 +423,9 @@ function renderCatherineScene(
       const sx = Math.floor(154 + i * 8 + Math.sin(p * 6 + i) * 3);
       const sy = Math.floor(20 - p * 16 + (i % 3) * 3);
       if (sy >= 1 && sy < BASELINE_Y - 2) {
-        ctx.fillStyle = `rgba(248, 214, 116, ${Math.max(0, 1 - p)})`;
+        ctx.fillStyle = dark
+          ? `rgba(248, 214, 116, ${Math.max(0, 1 - p)})`
+          : `rgba(186, 114, 12, ${Math.max(0, 1 - p)})`;
         ctx.fillRect(sx, sy, i % 3 === 0 ? 2 : 1, 1);
       }
     }
@@ -300,7 +454,7 @@ function renderOneginDuelScene(
   ctx.fillRect(216, BASELINE_Y, 44, 2);
 
   // Distant snowy spruce pines (ёлки) + detailed white birch grove with black bark dashes
-  const pineColor = dark ? 'rgba(66, 94, 88, 0.34)' : 'rgba(72, 98, 92, 0.28)';
+  const pineColor = dark ? 'rgba(66, 94, 88, 0.34)' : 'rgba(42, 76, 68, 0.56)';
   for (const px of [26, 94, 158, 224]) {
     ctx.fillStyle = pineColor;
     ctx.fillRect(px, BASELINE_Y - 14, 2, 14);
@@ -308,20 +462,20 @@ function renderOneginDuelScene(
     ctx.fillRect(px - 3, BASELINE_Y - 8, 8, 2);
     ctx.fillRect(px - 4, BASELINE_Y - 5, 10, 2);
     // Snow dusted on pine tips
-    ctx.fillStyle = dark ? 'rgba(225, 238, 250, 0.26)' : 'rgba(255, 255, 255, 0.55)';
+    ctx.fillStyle = dark ? 'rgba(225, 238, 250, 0.26)' : 'rgba(255, 255, 255, 0.9)';
     ctx.fillRect(px - 1, BASELINE_Y - 12, 4, 1);
     ctx.fillRect(px - 2, BASELINE_Y - 9, 6, 1);
   }
 
   // White-barked Russian birches (берёзы) with horizontal black bark flecks
   for (const bx of [14, 110, 198]) {
-    ctx.fillStyle = dark ? 'rgba(212, 222, 230, 0.32)' : 'rgba(130, 140, 148, 0.32)';
+    ctx.fillStyle = dark ? 'rgba(212, 222, 230, 0.32)' : 'rgba(244, 248, 252, 0.85)';
     ctx.fillRect(bx, 5, 3, BASELINE_Y - 5);
-    ctx.fillStyle = dark ? 'rgba(24, 30, 34, 0.55)' : 'rgba(42, 48, 54, 0.45)';
+    ctx.fillStyle = dark ? 'rgba(24, 30, 34, 0.55)' : 'rgba(40, 48, 56, 0.72)';
     ctx.fillRect(bx, 11, 2, 1);
     ctx.fillRect(bx + 1, 17, 2, 1);
     ctx.fillRect(bx, 24, 2, 1);
-    ctx.fillStyle = dark ? 'rgba(200, 214, 226, 0.24)' : 'rgba(110, 124, 136, 0.25)';
+    ctx.fillStyle = dark ? 'rgba(200, 214, 226, 0.24)' : 'rgba(72, 92, 110, 0.45)';
     ctx.fillRect(bx - 3, 10, 3, 1);
     ctx.fillRect(bx + 3, 9, 4, 1);
     ctx.fillRect(bx - 2, 16, 2, 1);
@@ -448,9 +602,9 @@ function renderOneginDuelScene(
   // Muzzle flash & drifting pixel gunpowder smoke on Stage 2
   if (stage === 2) {
     if (stageElapsedMs < 180) {
-      ctx.fillStyle = '#fff5b8';
+      ctx.fillStyle = dark ? '#fff5b8' : '#ffd24c';
       ctx.fillRect(oneginX + 15, BASELINE_Y - 13, 5, 3);
-      ctx.fillStyle = '#ff9a3c';
+      ctx.fillStyle = dark ? '#ff9a3c' : '#e85914';
       ctx.fillRect(oneginX + 16, BASELINE_Y - 14, 3, 5);
     }
     if (stageElapsedMs < 2600) {
@@ -458,10 +612,10 @@ function renderOneginDuelScene(
       for (let i = 0; i < 10; i += 1) {
         const sx = Math.floor(oneginX + 16 + sp * (24 + i * 7));
         const sy = Math.floor(BASELINE_Y - 13 - sp * (6 + (i % 3) * 3) + Math.sin(i * 1.4) * 2);
-        const alpha = Math.max(0, (1 - sp) * 0.68);
+        const alpha = Math.max(0, (1 - sp) * (dark ? 0.68 : 0.78));
         ctx.fillStyle = dark
           ? `rgba(225, 232, 238, ${alpha})`
-          : `rgba(116, 126, 134, ${alpha})`;
+          : `rgba(74, 86, 98, ${alpha})`;
         ctx.fillRect(sx, sy, 3 + (i % 2), 2);
       }
     }
@@ -480,7 +634,7 @@ function renderTsoiIglaScene(
   const tSec = elapsedMs / 1000;
 
   // Distant 1988 Alma-Ata Soviet apartment block silhouettes (панелька) with warm lit windows
-  const bldgColor = dark ? 'rgba(30, 38, 46, 0.58)' : 'rgba(116, 126, 138, 0.16)';
+  const bldgColor = dark ? 'rgba(30, 38, 46, 0.58)' : 'rgba(62, 76, 92, 0.42)';
   ctx.fillStyle = bldgColor;
   ctx.fillRect(36, 12, 34, BASELINE_Y - 12);
   ctx.fillRect(156, 14, 42, BASELINE_Y - 14);
@@ -494,53 +648,53 @@ function renderTsoiIglaScene(
   for (let i = 0; i < litWindows.length; i += 1) {
     const [wx, wy] = litWindows[i];
     ctx.fillStyle = i % 3 === 0
-      ? (dark ? 'rgba(255, 216, 132, 0.34)' : 'rgba(202, 152, 62, 0.26)')
-      : (dark ? 'rgba(220, 234, 246, 0.2)' : 'rgba(118, 136, 154, 0.2)');
+      ? (dark ? 'rgba(255, 216, 132, 0.34)' : 'rgba(248, 192, 56, 0.88)')
+      : (dark ? 'rgba(220, 234, 246, 0.2)' : 'rgba(244, 248, 255, 0.65)');
     ctx.fillRect(wx, wy, 3, 2);
   }
 
   // Snow-dusted bare park trees & low cast-iron alley fence
-  ctx.fillStyle = dark ? 'rgba(66, 78, 88, 0.38)' : 'rgba(92, 102, 114, 0.28)';
+  ctx.fillStyle = dark ? 'rgba(66, 78, 88, 0.38)' : 'rgba(62, 74, 86, 0.5)';
   ctx.fillRect(0, BASELINE_Y - 5, HORIZON_W, 1);
   for (let fx = 6; fx < HORIZON_W; fx += 14) {
     ctx.fillRect(fx, BASELINE_Y - 5, 1, 5);
   }
   for (const tx of [12, 92, 200]) {
-    ctx.fillStyle = dark ? 'rgba(54, 62, 70, 0.5)' : 'rgba(84, 92, 102, 0.34)';
+    ctx.fillStyle = dark ? 'rgba(54, 62, 70, 0.5)' : 'rgba(54, 64, 76, 0.58)';
     ctx.fillRect(tx, 10, 2, BASELINE_Y - 10);
     ctx.fillRect(tx - 4, 14, 4, 1);
     ctx.fillRect(tx + 2, 12, 5, 1);
     ctx.fillRect(tx - 3, 19, 3, 1);
     // Snow resting on bare branches
-    ctx.fillStyle = dark ? 'rgba(220, 234, 246, 0.35)' : 'rgba(248, 252, 255, 0.65)';
+    ctx.fillStyle = dark ? 'rgba(220, 234, 246, 0.35)' : 'rgba(255, 255, 255, 0.9)';
     ctx.fillRect(tx - 4, 13, 4, 1);
     ctx.fillRect(tx + 2, 11, 5, 1);
   }
 
   // Snow-capped Soviet wooden park bench under middle streetlamp (x=108..126)
-  ctx.fillStyle = dark ? '#3e3530' : '#73655b';
+  ctx.fillStyle = dark ? '#3e3530' : '#5e4c40';
   ctx.fillRect(108, BASELINE_Y - 7, 18, 2);
   ctx.fillRect(108, BASELINE_Y - 4, 18, 1);
-  ctx.fillStyle = dark ? '#252a30' : '#4e565e';
+  ctx.fillStyle = dark ? '#252a30' : '#3a424a';
   ctx.fillRect(110, BASELINE_Y - 6, 1, 6);
   ctx.fillRect(123, BASELINE_Y - 6, 1, 6);
   // Crisp snow cap on bench backrest & seat
-  ctx.fillStyle = dark ? 'rgba(226, 238, 248, 0.55)' : 'rgba(248, 252, 255, 0.85)';
+  ctx.fillStyle = dark ? 'rgba(226, 238, 248, 0.55)' : 'rgba(255, 255, 255, 0.94)';
   ctx.fillRect(108, BASELINE_Y - 8, 18, 1);
   ctx.fillRect(109, BASELINE_Y - 5, 16, 1);
 
   // 3 vintage gooseneck Alma-Ata snowy night alley streetlamps with layered light cones
   for (const lx of [26, 140, 250]) {
-    ctx.fillStyle = dark ? '#3c454f' : '#727d87';
+    ctx.fillStyle = dark ? '#3c454f' : '#4a5562';
     ctx.fillRect(lx, 7, 2, BASELINE_Y - 7);
     ctx.fillRect(lx - 1, 5, 5, 2);
     ctx.fillRect(lx + 2, 6, 2, 1);
-    ctx.fillStyle = '#fff2be';
+    ctx.fillStyle = dark ? '#fff2be' : '#ffcf48';
     ctx.fillRect(lx + 1, 7, 4, 2);
     // Soft widening streetlamp light cone
-    ctx.fillStyle = dark ? 'rgba(255, 234, 174, 0.08)' : 'rgba(220, 178, 84, 0.14)';
+    ctx.fillStyle = dark ? 'rgba(255, 234, 174, 0.08)' : 'rgba(244, 188, 62, 0.28)';
     ctx.fillRect(lx - 6, 9, 18, BASELINE_Y - 9);
-    ctx.fillStyle = dark ? 'rgba(255, 242, 196, 0.12)' : 'rgba(220, 178, 84, 0.12)';
+    ctx.fillStyle = dark ? 'rgba(255, 242, 196, 0.12)' : 'rgba(255, 224, 118, 0.26)';
     ctx.fillRect(lx - 2, 9, 10, 11);
   }
 
@@ -615,9 +769,13 @@ function renderTsoiIglaScene(
   // Warm lighter glow illuminating both coats & nearby snowflakes on Stage 2
   if (stage === 2 && tsoiFrame === 1) {
     const flick = Math.floor(elapsedMs / 95) % 2;
-    ctx.fillStyle = `rgba(255, 178, 72, ${flick === 0 ? 0.28 : 0.18})`;
+    ctx.fillStyle = dark
+      ? `rgba(255, 178, 72, ${flick === 0 ? 0.28 : 0.18})`
+      : `rgba(236, 134, 28, ${flick === 0 ? 0.42 : 0.3})`;
     ctx.fillRect(tsoiX + 7, BASELINE_Y - 22, 14, 11);
-    ctx.fillStyle = `rgba(255, 224, 132, ${flick === 0 ? 0.24 : 0.14})`;
+    ctx.fillStyle = dark
+      ? `rgba(255, 224, 132, ${flick === 0 ? 0.24 : 0.14})`
+      : `rgba(255, 212, 84, ${flick === 0 ? 0.46 : 0.32})`;
     ctx.fillRect(tsoiX + 10, BASELINE_Y - 20, 7, 7);
   }
 
@@ -627,8 +785,8 @@ function renderTsoiIglaScene(
       const cy = (tSec * 8 + i * 3.2) % 15;
       const sx = Math.floor(tsoiX + 12 + Math.sin(tSec * 2.5 + i) * 1.8);
       const sy = Math.floor(BASELINE_Y - 18 - cy);
-      const alpha = Math.max(0.1, 0.65 * (1 - cy / 15));
-      ctx.fillStyle = dark ? `rgba(226, 234, 240, ${alpha})` : `rgba(104, 114, 122, ${alpha})`;
+      const alpha = Math.max(0.12, (dark ? 0.65 : 0.75) * (1 - cy / 15));
+      ctx.fillStyle = dark ? `rgba(226, 234, 240, ${alpha})` : `rgba(52, 64, 76, ${alpha})`;
       ctx.fillRect(sx, sy, 1, 2);
     }
     const dustPhase = Math.floor(elapsedMs / 240) % 2;
@@ -719,7 +877,7 @@ function renderTroikaScene(
 
   // 1) Far parallax layer: distant snowy pine ridge + Russian village onion-dome church silhouette
   const farShift = Math.floor(motion.farDist);
-  const farColor = dark ? 'rgba(134, 152, 166, 0.16)' : 'rgba(96, 112, 126, 0.16)';
+  const farColor = dark ? 'rgba(134, 152, 166, 0.16)' : 'rgba(64, 84, 104, 0.42)';
   ctx.fillStyle = farColor;
   const churchX = ((210 - farShift) % TROIKA_FAR_SPAN + TROIKA_FAR_SPAN) % TROIKA_FAR_SPAN - 16;
   ctx.fillRect(churchX, BASELINE_Y - 12, 12, 12);
@@ -727,7 +885,7 @@ function renderTroikaScene(
   // Onion dome & tiny cross
   ctx.fillRect(churchX + 4, BASELINE_Y - 20, 4, 3);
   ctx.fillRect(churchX + 5, BASELINE_Y - 23, 2, 3);
-  ctx.fillStyle = dark ? 'rgba(232, 198, 108, 0.28)' : 'rgba(182, 142, 48, 0.34)';
+  ctx.fillStyle = dark ? 'rgba(232, 198, 108, 0.28)' : 'rgba(196, 134, 20, 0.78)';
   ctx.fillRect(churchX + 5, BASELINE_Y - 22, 1, 2);
 
   // Distant rolling pine ridge
@@ -740,7 +898,7 @@ function renderTroikaScene(
 
   // 2) Midground parallax layer: rushing snowy birches & wooden roadside fence rails
   const midShift = Math.floor(motion.midDist);
-  ctx.fillStyle = dark ? 'rgba(168, 184, 198, 0.2)' : 'rgba(98, 114, 128, 0.22)';
+  ctx.fillStyle = dark ? 'rgba(168, 184, 198, 0.2)' : 'rgba(68, 86, 104, 0.48)';
   for (let mx = HORIZON_W - midShift; mx > -24; mx -= TROIKA_MID_SPAN) {
     // Birch tree
     ctx.fillRect(mx, BASELINE_Y - 18, 2, 18);
@@ -755,15 +913,15 @@ function renderTroikaScene(
   }
 
   // Twin parallel sleigh-runner tracks carved along the snowy road
-  ctx.fillStyle = dark ? 'rgba(186, 206, 224, 0.16)' : 'rgba(116, 134, 152, 0.2)';
+  ctx.fillStyle = dark ? 'rgba(186, 206, 224, 0.16)' : 'rgba(78, 98, 118, 0.34)';
   ctx.fillRect(0, BASELINE_Y, HORIZON_W, 1);
 
   // 3) Foreground parallax: rushing Russian striped verst milestone posts (верстовой столб)
   const postOffset = Math.floor(motion.postDist);
   for (let px = HORIZON_W - postOffset; px > -12; px -= TROIKA_POST_SPAN) {
-    ctx.fillStyle = dark ? 'rgba(210, 218, 224, 0.36)' : 'rgba(74, 84, 92, 0.38)';
+    ctx.fillStyle = dark ? 'rgba(210, 218, 224, 0.36)' : 'rgba(56, 66, 76, 0.68)';
     ctx.fillRect(px, BASELINE_Y - 11, 3, 11);
-    ctx.fillStyle = dark ? '#161a19' : '#ebe6da';
+    ctx.fillStyle = dark ? '#161a19' : '#f7f5ef';
     ctx.fillRect(px, BASELINE_Y - 9, 3, 2);
     ctx.fillRect(px, BASELINE_Y - 5, 3, 2);
   }
@@ -808,14 +966,14 @@ function renderTroikaScene(
   drawSprite(ctx, TROIKA_SLEIGH, boosting ? f0 : 0, sleighX, BASELINE_Y + 1, 0);
 
   // Warm glowing brass sleigh lantern casting amber light onto the snow
-  ctx.fillStyle = '#fff2a8';
+  ctx.fillStyle = dark ? '#fff2a8' : '#ffb82e';
   ctx.fillRect(sleighX + 24, BASELINE_Y - 8, 2, 2);
-  ctx.fillStyle = dark ? 'rgba(255, 210, 110, 0.16)' : 'rgba(220, 168, 58, 0.18)';
+  ctx.fillStyle = dark ? 'rgba(255, 210, 110, 0.16)' : 'rgba(232, 152, 24, 0.34)';
   ctx.fillRect(sleighX + 25, BASELINE_Y - 10, 8, 6);
 
   // Steaming white frost breath from all 3 galloping horses' nostrils!
   const breath = Math.floor(elapsedMs / 170) % 2;
-  ctx.fillStyle = dark ? 'rgba(232, 242, 250, 0.55)' : 'rgba(130, 146, 162, 0.45)';
+  ctx.fillStyle = dark ? 'rgba(232, 242, 250, 0.55)' : 'rgba(255, 255, 255, 0.92)';
   ctx.fillRect(horseWhiteX + 21 + breath, BASELINE_Y - 14, 2, 1);
   ctx.fillRect(horseChestnutX + 21 + (1 - breath), BASELINE_Y - 12, 2, 1);
   ctx.fillRect(horseBayX + 21 + breath, BASELINE_Y - 11, 2, 1);
@@ -825,7 +983,9 @@ function renderTroikaScene(
     const sprayX = Math.floor(sleighX - 2 - (i * 4 + (elapsedMs / 35) % 10));
     const sprayY = Math.floor(BASELINE_Y - 2 - (i % 4) - (boosting ? 2 : 0));
     if (sprayX >= 0 && sprayX < HORIZON_W) {
-      ctx.fillStyle = dark ? 'rgba(232, 240, 248, 0.7)' : 'rgba(116, 130, 144, 0.52)';
+      ctx.fillStyle = dark
+        ? 'rgba(232, 240, 248, 0.7)'
+        : (i % 2 === 0 ? 'rgba(255, 255, 255, 0.94)' : 'rgba(72, 92, 112, 0.62)');
       ctx.fillRect(sprayX, sprayY, i % 3 === 0 ? 2 : 1, 1);
     }
   }
@@ -833,14 +993,16 @@ function renderTroikaScene(
   // Golden speed wind-streaks & Valdai bell chime notes above the duga arch when boosting
   if (boosting) {
     const p = stageElapsedMs / 2200;
-    ctx.fillStyle = `rgba(246, 210, 114, ${0.42 * boostFactor})`;
+    ctx.fillStyle = dark
+      ? `rgba(246, 210, 114, ${0.42 * boostFactor})`
+      : `rgba(198, 126, 16, ${0.65 * boostFactor})`;
     ctx.fillRect(Math.max(0, sleighX - 18), BASELINE_Y - 14, 12, 1);
     ctx.fillRect(Math.max(0, sleighX - 24), BASELINE_Y - 9, 16, 1);
     for (let i = 0; i < 4; i += 1) {
       const bx = Math.floor(dugaX + 2 - i * 4);
       const by = Math.floor(dugaTopY - 2 - ((p * 18 + i * 4) % 9));
       if (bx >= 2 && bx < HORIZON_W - 2 && by >= 1) {
-        ctx.fillStyle = '#f2c85b';
+        ctx.fillStyle = dark ? '#f2c85b' : '#b8720a';
         ctx.fillRect(bx, by, 2, 1);
       }
     }
@@ -860,14 +1022,14 @@ function renderCrimePunishmentScene(
   const aftermath = stage === 3 && stageElapsedMs >= 220;
   const cutFlash = stage === 3 && stageElapsedMs < 220;
 
-  // Subtle vertical yellow wallpaper accents & floorboard wainscoting (no boxy full-canvas backdrop)
+  // Subtle vertical yellow wallpaper accents & floorboard wainscoting
   ctx.fillStyle = aftermath
-    ? (dark ? 'rgba(92, 114, 142, 0.07)' : 'rgba(92, 106, 122, 0.08)')
-    : (dark ? 'rgba(210, 178, 104, 0.06)' : 'rgba(156, 124, 58, 0.09)');
+    ? (dark ? 'rgba(92, 114, 142, 0.07)' : 'rgba(66, 82, 102, 0.14)')
+    : (dark ? 'rgba(210, 178, 104, 0.06)' : 'rgba(136, 98, 36, 0.16)');
   for (let wx = 36; wx < 240; wx += 18) {
     ctx.fillRect(wx, 6, 2, BASELINE_Y - 11);
   }
-  ctx.fillStyle = dark ? 'rgba(136, 110, 70, 0.18)' : 'rgba(128, 102, 62, 0.22)';
+  ctx.fillStyle = dark ? 'rgba(136, 110, 70, 0.18)' : 'rgba(116, 86, 44, 0.36)';
   ctx.fillRect(10, BASELINE_Y - 5, 260, 1);
 
   // Left: tenement entrance door (x=10..30) with hanging brass tin doorbell (колокольчик)
@@ -916,10 +1078,10 @@ function renderCrimePunishmentScene(
   ctx.fillRect(259, 16, 9, 8);
 
   // Diagonal evening sunbeam slanting down across the pawnbroker's floor
-  const beamAlpha = aftermath ? 0.04 : stage === 2 ? 0.14 : 0.09;
+  const beamAlpha = aftermath ? (dark ? 0.04 : 0.12) : stage === 2 ? (dark ? 0.14 : 0.34) : (dark ? 0.09 : 0.28);
   ctx.fillStyle = aftermath
-    ? `rgba(148, 178, 214, ${beamAlpha})`
-    : `rgba(252, 222, 142, ${beamAlpha})`;
+    ? (dark ? `rgba(148, 178, 214, ${beamAlpha})` : `rgba(220, 234, 248, ${beamAlpha})`)
+    : (dark ? `rgba(252, 222, 142, ${beamAlpha})` : `rgba(255, 244, 194, ${beamAlpha})`);
   for (let row = 0; row < 28; row += 2) {
     const bx = 244 - Math.round(row * 1.45);
     ctx.fillRect(bx, 10 + row, 24, 2);
@@ -930,7 +1092,9 @@ function renderCrimePunishmentScene(
     const s = SNOW_SEEDS[i];
     const mx = 204 + ((s.x + Math.floor(tSec * 2)) % 46);
     const my = 12 + ((s.y + Math.floor(tSec * 1.6)) % 24);
-    ctx.fillStyle = aftermath ? 'rgba(168, 192, 220, 0.24)' : 'rgba(255, 232, 166, 0.34)';
+    ctx.fillStyle = aftermath
+      ? (dark ? 'rgba(168, 192, 220, 0.24)' : 'rgba(72, 92, 114, 0.44)')
+      : (dark ? 'rgba(255, 232, 166, 0.34)' : 'rgba(168, 110, 20, 0.56)');
     ctx.fillRect(mx, my, 1, 1);
   }
 
@@ -983,10 +1147,15 @@ function renderCrimePunishmentScene(
 
   // Restrained aftermath props on floor (fallen brass key ring + unwrapped paper pledge — zero blood!)
   if (aftermath) {
-    ctx.fillStyle = '#e6c258';
+    if (!dark) {
+      ctx.fillStyle = 'rgba(54, 62, 72, 0.45)';
+      ctx.fillRect(pawnX + 4, BASELINE_Y, 5, 1);
+      ctx.fillRect(pawnX + 11, BASELINE_Y, 5, 1);
+    }
+    ctx.fillStyle = dark ? '#e6c258' : '#c68a14';
     ctx.fillRect(pawnX + 4, BASELINE_Y - 2, 3, 2);
     ctx.fillRect(pawnX + 7, BASELINE_Y - 1, 2, 1);
-    ctx.fillStyle = '#e5dfd1';
+    ctx.fillStyle = dark ? '#e5dfd1' : '#ffffff';
     ctx.fillRect(pawnX + 11, BASELINE_Y - 2, 5, 2);
     ctx.fillStyle = '#7b5330';
     ctx.fillRect(pawnX + 12, BASELINE_Y - 1, 3, 1);
@@ -1042,15 +1211,15 @@ function renderDostoevskyStudyScene(
   ctx.fillRect(10, BASELINE_Y - 1, 260, 2);
 
   // Left: frosted St. Petersburg winter window (x=14..42) with gently falling snow outside
-  ctx.fillStyle = dark ? '#2a221c' : '#6c5a4a';
+  ctx.fillStyle = dark ? '#2a221c' : '#5b4636';
   ctx.fillRect(14, 4, 28, 22);
-  ctx.fillStyle = dark ? '#111a26' : '#8aa2ba';
+  ctx.fillStyle = dark ? '#111a26' : '#2d435a';
   ctx.fillRect(16, 6, 11, 8);
   ctx.fillRect(29, 6, 11, 8);
   ctx.fillRect(16, 16, 11, 8);
   ctx.fillRect(29, 16, 11, 8);
   // Tiny snowflakes drifting behind the window glass
-  ctx.fillStyle = 'rgba(236, 245, 255, 0.82)';
+  ctx.fillStyle = 'rgba(244, 250, 255, 0.92)';
   for (let i = 0; i < 6; i += 1) {
     const sx = 17 + ((i * 5 + Math.floor(tSec * 2)) % 22);
     const sy = 7 + ((i * 4 + Math.floor(tSec * 5)) % 16);
@@ -1102,21 +1271,25 @@ function renderDostoevskyStudyScene(
   ctx.fillRect(88, BASELINE_Y - 17 - steamRise, 1, 1);
 
   // Classic Russian green-shaded kerosene desk lamp (x=94..101)
-  ctx.fillStyle = '#cfa042';
+  ctx.fillStyle = dark ? '#cfa042' : '#b27c1a';
   ctx.fillRect(96, BASELINE_Y - 16, 2, 5);
   ctx.fillRect(95, BASELINE_Y - 12, 4, 1);
-  ctx.fillStyle = '#2a8559';
+  ctx.fillStyle = dark ? '#2a8559' : '#1b7348';
   ctx.fillRect(93, BASELINE_Y - 19, 8, 3);
-  ctx.fillStyle = '#52b884';
+  ctx.fillStyle = dark ? '#52b884' : '#3ea371';
   ctx.fillRect(94, BASELINE_Y - 19, 6, 1);
-  ctx.fillStyle = '#fff3b8';
+  ctx.fillStyle = dark ? '#fff3b8' : '#ffd54a';
   ctx.fillRect(96, BASELINE_Y - 16, 2, 1);
   // Warm golden kerosene lamplight cone over the desk
   const lampFlick = Math.floor(elapsedMs / 170) % 2;
-  const lampBoost = stage === 4 ? 0.06 : 0;
-  ctx.fillStyle = `rgba(255, 224, 136, ${(dark ? 0.14 : 0.16) + lampBoost + (lampFlick === 0 ? 0.02 : 0)})`;
+  const lampBoost = stage === 4 ? 0.07 : 0;
+  ctx.fillStyle = dark
+    ? `rgba(255, 224, 136, ${0.14 + lampBoost + (lampFlick === 0 ? 0.02 : 0)})`
+    : `rgba(246, 188, 52, ${0.3 + lampBoost + (lampFlick === 0 ? 0.04 : 0)})`;
   ctx.fillRect(66, BASELINE_Y - 16, 38, 16);
-  ctx.fillStyle = `rgba(255, 240, 178, ${(dark ? 0.11 : 0.12) + lampBoost})`;
+  ctx.fillStyle = dark
+    ? `rgba(255, 240, 178, ${0.11 + lampBoost})`
+    : `rgba(255, 236, 148, ${0.34 + lampBoost})`;
   ctx.fillRect(72, BASELINE_Y - 15, 28, 8);
 
   // Compute Dostoevsky, Wardrobe & Fallen Pen state across stages 0..4
@@ -1217,7 +1390,9 @@ function renderDostoevskyStudyScene(
 
     // Throbbing crimson forehead vein cross (青筋暴起 ╬) right beside giant dome + shoulder steam puffs!
     const veinPulse = Math.floor(elapsedMs / 120) % 2;
-    ctx.fillStyle = veinPulse === 0 ? '#ff3b5c' : '#ff94a6';
+    ctx.fillStyle = dark
+      ? (veinPulse === 0 ? '#ff3b5c' : '#ff94a6')
+      : (veinPulse === 0 ? '#cc1838' : '#f43f5e');
     ctx.fillRect(gx + 4, BASELINE_Y - 31, 1, 3);
     ctx.fillRect(gx + 3, BASELINE_Y - 30, 3, 1);
     // Shoulder power-steam puffs
@@ -1226,7 +1401,12 @@ function renderDostoevskyStudyScene(
       const sx = Math.floor(gx + (i % 2 === 0 ? 1 : 23) - (i % 2 === 0 ? sp * 0.4 : -sp * 0.4));
       const sy = Math.floor(BASELINE_Y - 20 - sp);
       if (sy >= 1) {
-        ctx.fillStyle = `rgba(255, 240, 224, ${Math.max(0, 0.7 - sp / 12)})`;
+        const a = Math.max(0, (dark ? 0.7 : 0.85) - sp / 12);
+        if (!dark) {
+          ctx.fillStyle = `rgba(92, 76, 62, ${a * 0.5})`;
+          ctx.fillRect(sx, sy + 1, 2, 1);
+        }
+        ctx.fillStyle = dark ? `rgba(255, 240, 224, ${a})` : `rgba(255, 255, 255, ${a})`;
         ctx.fillRect(sx, sy, 2, 1);
       }
     }
@@ -1236,7 +1416,9 @@ function renderDostoevskyStudyScene(
       for (let i = 0; i < 6; i += 1) {
         const dx = Math.floor(wardrobeX + 2 + i * 3 + (i < 3 ? -dp * 8 : dp * 8));
         const dy = Math.floor(BASELINE_Y - 1 - (i % 2) * 2 - dp * 3);
-        ctx.fillStyle = `rgba(222, 206, 178, ${Math.max(0, 0.7 * (1 - dp))})`;
+        ctx.fillStyle = dark
+          ? `rgba(222, 206, 178, ${Math.max(0, 0.7 * (1 - dp))})`
+          : `rgba(104, 78, 52, ${Math.max(0, 0.72 * (1 - dp))})`;
         ctx.fillRect(dx, dy, 2, 1);
       }
     }
@@ -1246,7 +1428,9 @@ function renderDostoevskyStudyScene(
 
     // Pre-growth pulsing crimson vein cross while straining against the cabinet (Stage 2, 0..420ms)
     if (stage === 2 && stageElapsedMs < 420) {
-      ctx.fillStyle = Math.floor(elapsedMs / 80) % 2 === 0 ? '#ff3b5c' : '#ff94a6';
+      ctx.fillStyle = dark
+        ? (Math.floor(elapsedMs / 80) % 2 === 0 ? '#ff3b5c' : '#ff94a6')
+        : (Math.floor(elapsedMs / 80) % 2 === 0 ? '#cc1838' : '#f43f5e');
       ctx.fillRect(normalX + 12, BASELINE_Y - 19, 3, 1);
       ctx.fillRect(normalX + 13, BASELINE_Y - 20, 1, 3);
     }
@@ -1254,7 +1438,9 @@ function renderDostoevskyStudyScene(
     // Celebratory golden glints around the recovered pen in Stage 3
     if (stage === 3) {
       const tw = Math.floor(elapsedMs / 170) % 2;
-      ctx.fillStyle = tw === 0 ? '#ffe680' : '#8ef0bc';
+      ctx.fillStyle = dark
+        ? (tw === 0 ? '#ffe680' : '#8ef0bc')
+        : (tw === 0 ? '#c97b0a' : '#1b7a4c');
       ctx.fillRect(normalX + 14, BASELINE_Y - 22, 1, 1);
       ctx.fillRect(normalX + 16, BASELINE_Y - 19, 1, 1);
       ctx.fillRect(normalX + 11, BASELINE_Y - 21, 1, 1);
@@ -1267,7 +1453,10 @@ function renderDostoevskyStudyScene(
         const sx = Math.floor(72 + i * 5 + Math.sin(tSec * 2 + i) * 2);
         const sy = Math.floor(BASELINE_Y - 13 - rise);
         if (sy >= 2) {
-          ctx.fillStyle = `rgba(255, 224, 126, ${Math.max(0.1, 0.78 * (1 - rise / 18))})`;
+          const a = Math.max(0.14, 0.82 * (1 - rise / 18));
+          ctx.fillStyle = dark
+            ? `rgba(255, 224, 126, ${a})`
+            : `rgba(186, 114, 14, ${a})`;
           ctx.fillRect(sx, sy, i % 2 === 0 ? 2 : 1, 1);
         }
       }
@@ -1296,54 +1485,62 @@ function renderChekhovSeagullScene(
         : (dark ? 'rgba(116, 152, 192, 0.06)' : 'rgba(116, 146, 182, 0.09)');
     ctx.fillRect(20, BASELINE_Y - 12, 240, 8);
 
-    // Silver moon above the lake (partially veiled by clouds in Stages 2..3)
-    const moonAlpha = stage <= 1 ? 0.92 : 0.48;
-    ctx.fillStyle = `rgba(238, 244, 252, ${moonAlpha})`;
+    // Silver moon above the lake (with crisp soft rim in Light Mode so it gleams vividly)
+    const moonAlpha = stage <= 1 ? 0.96 : 0.62;
+    if (!dark) {
+      ctx.fillStyle = `rgba(68, 98, 130, ${stage <= 1 ? 0.28 : 0.2})`;
+      ctx.fillRect(228, 4, 9, 7);
+    }
+    ctx.fillStyle = dark ? `rgba(238, 244, 252, ${moonAlpha})` : `rgba(255, 255, 255, ${moonAlpha})`;
     ctx.fillRect(230, 5, 5, 5);
     ctx.fillRect(231, 4, 3, 7);
     ctx.fillRect(229, 6, 7, 3);
     if (stage >= 2) {
       // Drifting somber cloud band partially crossing the moon
-      ctx.fillStyle = dark ? 'rgba(34, 44, 56, 0.65)' : 'rgba(130, 144, 158, 0.52)';
+      ctx.fillStyle = dark ? 'rgba(34, 44, 56, 0.65)' : 'rgba(84, 102, 122, 0.58)';
       ctx.fillRect(222, 8, 18, 2);
       ctx.fillRect(226, 7, 11, 2);
     }
 
     // Shimmering lake water on right half (x=140..280) with animated moonlight ripples
-    ctx.fillStyle = dark ? 'rgba(66, 98, 128, 0.34)' : 'rgba(98, 134, 166, 0.28)';
+    ctx.fillStyle = dark ? 'rgba(66, 98, 128, 0.34)' : 'rgba(62, 102, 140, 0.52)';
     ctx.fillRect(140, BASELINE_Y - 3, 140, 4);
     for (let r = 0; r < 5; r += 1) {
       const shift = Math.floor(Math.sin(tSec * 2.4 + r * 1.3) * 2);
-      ctx.fillStyle = `rgba(226, 238, 250, ${stage <= 1 ? 0.45 : 0.22})`;
+      ctx.fillStyle = dark
+        ? `rgba(226, 238, 250, ${stage <= 1 ? 0.45 : 0.22})`
+        : `rgba(255, 255, 255, ${stage <= 1 ? 0.85 : 0.48})`;
       ctx.fillRect(226 + shift + (r % 2) * 3, BASELINE_Y - 3 + (r % 3), 8 - r, 1);
     }
 
     // Shoreline white birches & lakeside wooden bench
     for (const bx of [16, 82, 132]) {
-      ctx.fillStyle = dark ? 'rgba(198, 210, 222, 0.34)' : 'rgba(116, 128, 140, 0.34)';
+      ctx.fillStyle = dark ? 'rgba(198, 210, 222, 0.34)' : 'rgba(244, 248, 252, 0.88)';
       ctx.fillRect(bx, 6, 3, BASELINE_Y - 6);
-      ctx.fillStyle = dark ? 'rgba(26, 32, 38, 0.5)' : 'rgba(42, 48, 54, 0.42)';
+      ctx.fillStyle = dark ? 'rgba(26, 32, 38, 0.5)' : 'rgba(42, 52, 62, 0.72)';
       ctx.fillRect(bx, 12, 2, 1);
       ctx.fillRect(bx + 1, 19, 2, 1);
       ctx.fillRect(bx, 26, 2, 1);
     }
 
     // Makeshift lakeside open-air stage frame (эстрада, x=170..216)
-    ctx.fillStyle = dark ? '#4a3d34' : '#7b685a';
+    ctx.fillStyle = dark ? '#4a3d34' : '#5e4b3c';
     ctx.fillRect(170, 9, 2, BASELINE_Y - 9);
     ctx.fillRect(214, 9, 2, BASELINE_Y - 9);
     ctx.fillRect(168, 8, 50, 2);
     ctx.fillRect(168, BASELINE_Y - 4, 50, 2);
     // Stage curtains: bright & open in Act I, tattered/drooping in Acts II–III
     ctx.fillStyle = stage <= 1
-      ? (dark ? 'rgba(218, 224, 232, 0.42)' : 'rgba(128, 142, 158, 0.38)')
-      : (dark ? 'rgba(122, 132, 144, 0.25)' : 'rgba(112, 120, 128, 0.26)');
+      ? (dark ? 'rgba(218, 224, 232, 0.42)' : 'rgba(255, 255, 255, 0.72)')
+      : (dark ? 'rgba(122, 132, 144, 0.25)' : 'rgba(84, 96, 110, 0.48)');
     ctx.fillRect(172, 10, 5, stage <= 1 ? 22 : 15);
     ctx.fillRect(209, 10, 5, stage <= 1 ? 22 : 12);
     if (stage === 1) {
       // Glowing little lakeside footlights during Konstantin's Act I premiere
       const footFlick = Math.floor(elapsedMs / 180) % 2;
-      ctx.fillStyle = footFlick === 0 ? '#ffe594' : '#ffd166';
+      ctx.fillStyle = dark
+        ? (footFlick === 0 ? '#ffe594' : '#ffd166')
+        : (footFlick === 0 ? '#e58e0e' : '#ffb82e');
       for (const fx of [178, 188, 198, 206]) {
         ctx.fillRect(fx, BASELINE_Y - 5, 2, 1);
       }
@@ -1354,30 +1551,37 @@ function renderChekhovSeagullScene(
       const gx = Math.floor(148 + ((tSec * 22) % 116));
       const gy = Math.floor(11 + Math.sin(tSec * 2.8) * 2);
       const wing = Math.floor(elapsedMs / 190) % 2;
-      ctx.fillStyle = '#f4f7fa';
-      ctx.fillRect(gx, gy, 3, 1);
-      ctx.fillRect(gx - 2, gy + (wing === 0 ? -1 : 1), 2, 1);
-      ctx.fillRect(gx + 3, gy + (wing === 0 ? -1 : 1), 2, 1);
+      drawSeagullGlyph(ctx, gx, gy, wing === 0, dark);
     }
 
     // Stage 2: Fallen white seagull at lakeside + Nina turning away toward Trigorin in distance
     if (stage === 2) {
-      // Fallen white seagull on grass
-      ctx.fillStyle = '#eef2f6';
+      // Fallen white seagull on grass (with crisp slate edge in Light Mode)
+      if (!dark) {
+        ctx.fillStyle = 'rgba(54, 70, 88, 0.58)';
+        ctx.fillRect(142, BASELINE_Y, 8, 1);
+      }
+      ctx.fillStyle = '#ffffff';
       ctx.fillRect(144, BASELINE_Y - 2, 5, 2);
       ctx.fillRect(142, BASELINE_Y - 1, 2, 1);
-      ctx.fillStyle = '#c89b44';
+      ctx.fillStyle = '#c88b24';
       ctx.fillRect(149, BASELINE_Y - 1, 1, 1);
       // Drifting white feather
       const fRise = (tSec * 3) % 7;
-      ctx.fillStyle = 'rgba(244, 248, 252, 0.72)';
-      ctx.fillRect(Math.floor(146 + Math.sin(tSec * 3) * 2), Math.floor(BASELINE_Y - 4 - fRise), 2, 1);
+      const fx = Math.floor(146 + Math.sin(tSec * 3) * 2);
+      const fy = Math.floor(BASELINE_Y - 4 - fRise);
+      if (!dark) {
+        ctx.fillStyle = 'rgba(54, 70, 88, 0.5)';
+        ctx.fillRect(fx, fy + 1, 2, 1);
+      }
+      ctx.fillStyle = dark ? 'rgba(244, 248, 252, 0.72)' : 'rgba(255, 255, 255, 0.95)';
+      ctx.fillRect(fx, fy, 2, 1);
 
       // Distant silhouettes of Nina (pale dress) & Trigorin walking away along the shore
-      ctx.fillStyle = dark ? 'rgba(222, 228, 236, 0.42)' : 'rgba(104, 118, 134, 0.45)';
+      ctx.fillStyle = dark ? 'rgba(222, 228, 236, 0.42)' : 'rgba(72, 88, 108, 0.62)';
       ctx.fillRect(232, BASELINE_Y - 12, 4, 12);
       ctx.fillRect(233, BASELINE_Y - 15, 2, 3);
-      ctx.fillStyle = dark ? 'rgba(84, 96, 110, 0.5)' : 'rgba(72, 82, 92, 0.48)';
+      ctx.fillStyle = dark ? 'rgba(84, 96, 110, 0.5)' : 'rgba(46, 56, 68, 0.68)';
       ctx.fillRect(241, BASELINE_Y - 14, 5, 14);
       ctx.fillRect(242, BASELINE_Y - 17, 3, 3);
     }
@@ -1388,13 +1592,15 @@ function renderChekhovSeagullScene(
         const s = SNOW_SEEDS[i];
         const lx = Math.floor(((s.x - tSec * 12) % HORIZON_W + HORIZON_W) % HORIZON_W);
         const ly = Math.floor((s.y + tSec * 6) % (BASELINE_Y - 2));
-        ctx.fillStyle = i % 2 === 0 ? 'rgba(218, 168, 72, 0.7)' : 'rgba(186, 116, 56, 0.62)';
+        ctx.fillStyle = dark
+          ? (i % 2 === 0 ? 'rgba(218, 168, 72, 0.7)' : 'rgba(186, 116, 56, 0.62)')
+          : (i % 2 === 0 ? 'rgba(184, 104, 18, 0.85)' : 'rgba(156, 63, 24, 0.82)');
         ctx.fillRect(lx, ly, 2, 1);
       }
       // Arkadina silhouette standing distant & indifferent (x=218)
-      ctx.fillStyle = dark ? 'rgba(138, 54, 66, 0.48)' : 'rgba(138, 54, 66, 0.44)';
+      ctx.fillStyle = dark ? 'rgba(138, 54, 66, 0.48)' : 'rgba(134, 38, 52, 0.72)';
       ctx.fillRect(218, BASELINE_Y - 14, 6, 14);
-      ctx.fillStyle = dark ? 'rgba(232, 212, 198, 0.5)' : 'rgba(186, 152, 132, 0.52)';
+      ctx.fillStyle = dark ? 'rgba(232, 212, 198, 0.5)' : 'rgba(196, 156, 134, 0.85)';
       ctx.fillRect(220, BASELINE_Y - 17, 3, 3);
     }
 
@@ -1426,15 +1632,15 @@ function renderChekhovSeagullScene(
     ctx.fillRect(14, BASELINE_Y - 6, 252, 1);
 
     // Tall rain-lashed mullioned window (x=182..236) showing stormy night sky
-    ctx.fillStyle = dark ? '#2a323c' : '#657280';
+    ctx.fillStyle = dark ? '#2a323c' : '#4a5868';
     ctx.fillRect(182, 4, 52, 22);
-    ctx.fillStyle = dark ? '#0d1520' : '#6c8299';
+    ctx.fillStyle = dark ? '#0d1520' : '#26384c';
     ctx.fillRect(184, 6, 23, 8);
     ctx.fillRect(209, 6, 23, 8);
     ctx.fillRect(184, 16, 23, 8);
     ctx.fillRect(209, 16, 23, 8);
     // Slanted storm rain streaks outside the window
-    ctx.fillStyle = 'rgba(186, 212, 236, 0.48)';
+    ctx.fillStyle = dark ? 'rgba(186, 212, 236, 0.48)' : 'rgba(214, 232, 250, 0.68)';
     for (let i = 0; i < 10; i += 1) {
       const rx = 186 + ((i * 7 + Math.floor(tSec * 20)) % 44);
       const ry = 7 + ((i * 5 + Math.floor(tSec * 28)) % 15);
@@ -1444,38 +1650,42 @@ function renderChekhovSeagullScene(
     }
 
     // Dim shadowed side-room doorway alcove on far right (x=248..272)
-    ctx.fillStyle = dark ? '#090c10' : '#2e3640';
+    ctx.fillStyle = dark ? '#090c10' : '#232c36';
     ctx.fillRect(248, 6, 20, BASELINE_Y - 6);
-    ctx.fillStyle = dark ? '#343c46' : '#5e6a76';
+    ctx.fillStyle = dark ? '#343c46' : '#4c5a68';
     ctx.fillRect(247, 5, 22, 1);
     ctx.fillRect(247, 5, 1, BASELINE_Y - 5);
     ctx.fillRect(268, 5, 1, BASELINE_Y - 5);
 
     // Study writing desk (x=114..152) with green shaded lamp
-    ctx.fillStyle = dark ? '#3d2c20' : '#6e523e';
+    ctx.fillStyle = dark ? '#3d2c20' : '#5e4330';
     ctx.fillRect(114, BASELINE_Y - 10, 38, 2);
     ctx.fillRect(116, BASELINE_Y - 8, 3, 8);
     ctx.fillRect(147, BASELINE_Y - 8, 3, 8);
     // Green desk lamp
-    ctx.fillStyle = '#c89b44';
+    ctx.fillStyle = dark ? '#c89b44' : '#b27d1c';
     ctx.fillRect(140, BASELINE_Y - 16, 2, 6);
-    ctx.fillStyle = '#2d7d57';
+    ctx.fillStyle = dark ? '#2d7d57' : '#1b7348';
     ctx.fillRect(137, BASELINE_Y - 19, 8, 3);
-    ctx.fillStyle = '#fff1b5';
+    ctx.fillStyle = dark ? '#fff1b5' : '#ffd54a';
     ctx.fillRect(140, BASELINE_Y - 16, 2, 1);
     // Lonely amber lamp glow (flickers briefly at gunshot!)
-    const lampDip = stage === 5 && stageElapsedMs >= 940 && stageElapsedMs < 1180 ? 0.05 : 0.13;
-    ctx.fillStyle = `rgba(255, 222, 140, ${lampDip})`;
+    const lampDip = stage === 5 && stageElapsedMs >= 940 && stageElapsedMs < 1180 ? 0.06 : (dark ? 0.13 : 0.28);
+    ctx.fillStyle = dark ? `rgba(255, 222, 140, ${lampDip})` : `rgba(246, 190, 56, ${lampDip})`;
     ctx.fillRect(110, BASELINE_Y - 16, 44, 16);
 
-    // Scattered torn white manuscript scraps lying around desk floor
+    // Scattered torn white manuscript scraps lying around desk floor (crisp shadow edge in Light Mode)
     const scraps = [
       [104, BASELINE_Y - 1], [110, BASELINE_Y - 2], [118, BASELINE_Y - 1],
       [126, BASELINE_Y - 2], [134, BASELINE_Y - 1], [142, BASELINE_Y - 2],
       [152, BASELINE_Y - 1], [122, BASELINE_Y - 11],
     ];
-    ctx.fillStyle = '#e8e4da';
     for (const [sx, sy] of scraps) {
+      if (!dark) {
+        ctx.fillStyle = 'rgba(54, 68, 84, 0.55)';
+        ctx.fillRect(sx, sy + 1, 3, 1);
+      }
+      ctx.fillStyle = dark ? '#e8e4da' : '#ffffff';
       ctx.fillRect(sx, sy, 3, 1);
     }
 
@@ -1489,7 +1699,12 @@ function renderChekhovSeagullScene(
         const fall = (tSec * 9 + i * 2.5) % 13;
         const px = Math.floor(109 + (i % 3) * 4 + Math.sin(tSec * 3.2 + i) * 2.2);
         const py = Math.floor(BASELINE_Y - 14 + fall);
-        ctx.fillStyle = `rgba(238, 234, 224, ${Math.max(0.2, 1 - fall / 14)})`;
+        const a = Math.max(0.25, 1 - fall / 14);
+        if (!dark) {
+          ctx.fillStyle = `rgba(54, 68, 84, ${a * 0.5})`;
+          ctx.fillRect(px, py + 1, 2, 1);
+        }
+        ctx.fillStyle = dark ? `rgba(238, 234, 224, ${a})` : `rgba(255, 255, 255, ${a})`;
         ctx.fillRect(px, py, 2, 1);
       }
     } else {
@@ -1510,9 +1725,9 @@ function renderChekhovSeagullScene(
 
       // Brief sharp theatrical flash (180ms, zero gore!)
       if (shotFlash) {
-        ctx.fillStyle = 'rgba(255, 246, 206, 0.85)';
+        ctx.fillStyle = dark ? 'rgba(255, 246, 206, 0.85)' : 'rgba(255, 184, 48, 0.92)';
         ctx.fillRect(243, BASELINE_Y - 18, 6, 4);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.fillStyle = dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 240, 186, 0.34)';
         ctx.fillRect(0, 0, HORIZON_W, HORIZON_H);
       }
 
@@ -1523,20 +1738,19 @@ function renderChekhovSeagullScene(
           for (let i = 0; i < 5; i += 1) {
             const sx = Math.floor(245 + Math.sin(tSec * 2 + i) * 2 + i);
             const sy = Math.floor(BASELINE_Y - 16 - sp * (8 + i * 2));
-            ctx.fillStyle = `rgba(216, 224, 234, ${Math.max(0, 0.55 * (1 - sp))})`;
+            ctx.fillStyle = dark
+              ? `rgba(216, 224, 234, ${Math.max(0, 0.55 * (1 - sp))})`
+              : `rgba(54, 68, 84, ${Math.max(0, 0.65 * (1 - sp))})`;
             ctx.fillRect(sx, sy, 2, 2);
           }
         }
-        // Luminous white seagull gliding upward across the stormy window night
+        // Luminous white seagull gliding upward across the dark stormy window night
         const gSec = (stageElapsedMs - 1120) / 1000;
         const gx = Math.floor(188 + ((gSec * 12) % 40));
         const gy = Math.floor(18 - Math.min(10, gSec * 3.2) + Math.sin(gSec * 4) * 1.2);
         const wing = Math.floor(elapsedMs / 180) % 2;
         if (gx >= 185 && gx <= 230 && gy >= 7 && gy <= 23) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(gx, gy, 3, 1);
-          ctx.fillRect(gx - 2, gy + (wing === 0 ? -1 : 1), 2, 1);
-          ctx.fillRect(gx + 3, gy + (wing === 0 ? -1 : 1), 2, 1);
+          drawSeagullGlyph(ctx, gx, gy, wing === 0, dark, true);
         }
       }
     }
@@ -1547,14 +1761,20 @@ function renderChekhovSeagullScene(
 // Component
 // ---------------------------------------------------------------------------
 
+function readDocumentDark(): boolean {
+  if (typeof document === 'undefined') return false;
+  const root = document.documentElement;
+  if (root.dataset.theme === 'light') return false;
+  if (root.dataset.theme === 'dark') return true;
+  return root.classList.contains('dark');
+}
+
 export const HorizonPixelFrieze: React.FC = () => {
   const [sceneId, setSceneId] = useState<HorizonSceneId>(() =>
     getHorizonScene(preferences.getItem(HORIZON_SCENE_STORAGE_KEY)).id,
   );
   const [stage, setStage] = useState(0);
-  const [isDark, setIsDark] = useState(() =>
-    typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false,
-  );
+  const [isDark, setIsDark] = useState(readDocumentDark);
 
   const scene = getHorizonScene(sceneId);
   const activeDialogue = scene.dialogues[stage] ?? null;
@@ -1577,10 +1797,10 @@ export const HorizonPixelFrieze: React.FC = () => {
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
     const root = document.documentElement;
-    const sync = () => setIsDark(root.classList.contains('dark'));
+    const sync = () => setIsDark(readDocumentDark());
     sync();
     const obs = new MutationObserver(sync);
-    obs.observe(root, { attributes: true, attributeFilter: ['class'] });
+    obs.observe(root, { attributes: true, attributeFilter: ['class', 'data-theme'] });
     return () => obs.disconnect();
   }, []);
 
@@ -1614,6 +1834,7 @@ export const HorizonPixelFrieze: React.FC = () => {
 
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, HORIZON_W, HORIZON_H);
+      drawLightBackdropPlate(ctx, scene.id, curStage, dark);
 
       if (scene.id === 'catherine_salute') {
         renderCatherineScene(ctx, elapsedMs, curStage, stageElapsedMs, dark);

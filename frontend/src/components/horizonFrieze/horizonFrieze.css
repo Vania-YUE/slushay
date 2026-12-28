@@ -60,13 +60,17 @@
     max-width: 240px;
     padding: 5px 10px 6px;
     border-radius: var(--radius);
-    border: 1px solid color-mix(in srgb, var(--frieze-accent, var(--accent)) 45%, var(--border-subtle));
-    background: color-mix(in srgb, var(--bg-panel) 95%, transparent);
+    border: 1px solid color-mix(in srgb, var(--frieze-accent, var(--accent)) 62%, var(--border-subtle));
+    background: color-mix(in srgb, var(--bg-panel) 96%, transparent);
     backdrop-filter: blur(8px);
-    box-shadow: var(--surface-sheen), var(--lift);
+    box-shadow: var(--surface-sheen), 0 4px 16px rgba(17, 24, 39, 0.1);
     text-align: center;
     white-space: nowrap;
     animation: horizon-pop 220ms var(--ease-spring) both;
+  }
+  .dark .horizon-bubble {
+    border-color: color-mix(in srgb, var(--frieze-accent, var(--accent)) 45%, var(--border-subtle));
+    box-shadow: var(--surface-sheen), var(--lift);
   }
   .horizon-bubble::after {
     content: '';
@@ -77,8 +81,12 @@
     height: 7px;
     transform: translate(-50%, -4px) rotate(45deg);
     background: var(--bg-panel);
-    border-right: 1px solid color-mix(in srgb, var(--frieze-accent, var(--accent)) 45%, var(--border-subtle));
-    border-bottom: 1px solid color-mix(in srgb, var(--frieze-accent, var(--accent)) 45%, var(--border-subtle));
+    border-right: 1px solid color-mix(in srgb, var(--frieze-accent, var(--accent)) 62%, var(--border-subtle));
+    border-bottom: 1px solid color-mix(in srgb, var(--frieze-accent, var(--accent)) 62%, var(--border-subtle));
+  }
+  .dark .horizon-bubble::after {
+    border-right-color: color-mix(in srgb, var(--frieze-accent, var(--accent)) 45%, var(--border-subtle));
+    border-bottom-color: color-mix(in srgb, var(--frieze-accent, var(--accent)) 45%, var(--border-subtle));
   }
   .horizon-bubble-ru {
     font-family: var(--font-script), var(--font-editorial);

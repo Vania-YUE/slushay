@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TROIKA_CYCLE_SPAN, stepTroikaMotion } from '../HorizonPixelFrieze';
+import { TROIKA_CYCLE_SPAN, getLightStagePalette, stepTroikaMotion } from '../HorizonPixelFrieze';
 import {
   CATHERINE_THRONE,
   DOSTOEVSKY_GIANT,
@@ -109,6 +109,28 @@ describe('horizonScenes panoramic Russian cultural sprites & dialogues', () => {
     expect(getHorizonScene('crime_punishment').maxStage).toBe(3);
     expect(getHorizonScene('dostoevsky_study').maxStage).toBe(4);
     expect(getHorizonScene('chekhov_seagull').maxStage).toBe(5);
+  });
+
+  it('provides tailored Light Mode atmospheric palettes for all 7 scenes including dramatic stage shifts', () => {
+    for (const scene of HORIZON_SCENES) {
+      for (let st = 0; st <= scene.maxStage; st += 1) {
+        const pal = getLightStagePalette(scene.id, st);
+        expect(pal.topRgba).toMatch(/^rgba\(/);
+        expect(pal.bottomRgba).toMatch(/^rgba\(/);
+        expect(pal.horizonRgba).toMatch(/^rgba\(/);
+      }
+    }
+    // Crime & Punishment shifts from feverish yellow to cold twilight slate in Stage 3
+    expect(getLightStagePalette('crime_punishment', 2).topRgba).not.toBe(
+      getLightStagePalette('crime_punishment', 3).topRgba,
+    );
+    // Chekhov Seagull shifts palette across Acts I -> III -> IV
+    expect(getLightStagePalette('chekhov_seagull', 1).topRgba).not.toBe(
+      getLightStagePalette('chekhov_seagull', 3).topRgba,
+    );
+    expect(getLightStagePalette('chekhov_seagull', 3).topRgba).not.toBe(
+      getLightStagePalette('chekhov_seagull', 4).topRgba,
+    );
   });
 
   it('integrates troika motion continuously across click-boost transitions without teleportation', () => {
