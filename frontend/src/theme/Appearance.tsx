@@ -70,12 +70,36 @@ const ArchiveStrip = memo(function ArchiveStrip() {
   </div>;
 });
 
+const SoundPoster = memo(function SoundPoster() {
+  const [alternate, setAlternate] = useState(false);
+  return <button type="button" className="sound-poster" aria-label="切换构成主义海报构图"
+    aria-pressed={alternate}
+    onClick={() => setAlternate(value => !value)}
+    onPointerMove={event => {
+      if (event.pointerType !== 'mouse' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const poster = event.currentTarget;
+      const bounds = poster.getBoundingClientRect();
+      poster.style.setProperty('--pan', String((event.clientX - bounds.left) / bounds.width - .5));
+      poster.style.setProperty('--rise', String((event.clientY - bounds.top) / bounds.height - .5));
+    }}
+    onPointerLeave={event => {
+      event.currentTarget.style.removeProperty('--pan');
+      event.currentTarget.style.removeProperty('--rise');
+    }}>
+    <span className="record-disc" aria-hidden="true" />
+    <b lang="ru">СЛУШАЙ</b>
+    <span className="signal-bars" aria-hidden="true">
+      {Array.from({ length: 11 }, (_, i) => <i key={i} style={{ animationDelay: -i * 135 + 'ms' }} />)}
+    </span>
+    <span className="red-wedge" aria-hidden="true" />
+  </button>;
+});
+
 export function EditionBand({ time }: { time?: string }) {
   const { edition } = useContext(Appearance);
   if (edition === 'classic') return null;
+  if (edition === 'print') return <div className="edition-band"><SoundPoster /></div>;
   return <div className="edition-band" aria-hidden="true">
-    {edition === 'print' ?
-      <div className="broadcast"><b>СЛУШАЙ</b><i /></div> :
-      <><ArchiveStrip /><code>{time ? time + ' / 35MM' : '35MM'}</code></>}
+    <ArchiveStrip /><code>{time ? time + ' / 35MM' : '35MM'}</code>
   </div>;
 }

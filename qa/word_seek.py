@@ -66,7 +66,17 @@ def check():
                 logo = page.locator(".edition-logo")
                 animations = "el => el.getAnimations({subtree:true}).length"
                 assert logo.evaluate(animations) >= 1
+                if edition == "print":
+                    poster = page.get_by_role("button", name="切换构成主义海报构图")
+                    poster.click()
+                    assert poster.get_attribute("aria-pressed") == "true"
+                    poster.press("Enter")
+                    assert poster.get_attribute("aria-pressed") == "false"
+                else:
+                    assert page.locator(".study-cue").first.evaluate("el => getComputedStyle(el).borderTopWidth === '0px'")
+                    assert page.evaluate("getComputedStyle(document.body, '::after').animationName === 'exposure'")
                 page.emulate_media(reduced_motion="reduce")
+                assert page.evaluate("getComputedStyle(document.body, '::after').display === 'none'")
                 page.wait_for_function("!document.querySelector('.edition-logo').getAnimations({subtree:true}).length")
                 assert not page.locator(".edition-band").evaluate(animations)
                 media = page.get_by_role("region", name="精听播放器").bounding_box()
