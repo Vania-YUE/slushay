@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import time
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
@@ -10,7 +11,14 @@ import requests
 from app.db import get_conn
 from app.services.captions import ParsedCue
 from app.tenancy import ADMIN_ID
-from .base import MediaMetadata, MediaSourceRef, media_session, validate_public_url
+from .base import (
+    MediaMetadata,
+    MediaSourceRef,
+    MediaUnavailableError,
+    media_session,
+    output_stem,
+    validate_public_url,
+)
 from .generic_provider import GenericProvider
 
 _BILIBILI_SESSDATA_SETTING_KEY = "bilibili_sessdata"
@@ -292,11 +300,20 @@ def parse_bilibili(url: str) -> MediaSourceRef:
     if urlsplit(url).hostname in {"b23.tv", "www.b23.tv"}:
         url = resolve_short_url(url)
     parts = urlsplit(url)
+    qs = parse_qs(parts.query)
     match = re.fullmatch(r"(?:/video/)?" + VIDEO_ID + r"/?", parts.path, re.I)
-    page = parse_qs(parts.query).get("p", ["1"])[0]
-    if not match or not re.fullmatch(r"[1-9]\d{0,5}", page):
+    raw = match[1] if match else ""
+    if not raw:
+        q_bvid = (qs.get("bvid") or [""])[0].strip()
+        if re.fullmatch(VIDEO_ID, q_bvid, re.I):
+            raw = q_bvid
+        else:
+            path_hit = re.search(r"/" + VIDEO_ID + r"(?:/|$)", parts.path, re.I)
+            if path_hit:
+                raw = path_hit[1]
+    page = qs.get("p", ["1"])[0]
+    if not raw or not re.fullmatch(r"[1-9]\d{0,5}", page):
         raise ValueError("请提供有效的 B 站视频编号和分 P")
-    raw = match[1]
     ident = ("BV" if raw[:2].lower() == "bv" else "av") + raw[2:]
     canonical = f"https://www.bilibili.com/video/{ident}"
     if page != "1":
@@ -541,3 +558,111 @@ class BilibiliProvider(GenericProvider):
             if cues:
                 return cues, [], code
         return None
+
+    def _download_stream_with_range(
+        self,
+        urls: list[str],
+        dest: Path,
+        referer: str,
+        proxy: str,
+    ) -> Path | None:
+        headers = {
+            "Referer": referer,
+            "User-Agent": _BROWSER_UA,
+            "Accept": "*/*",
+            "Range": "bytes=0-",
+        }
+        for raw_url in urls:
+            if not raw_url:
+                continue
+            try:
+                safe_url = validate_public_url(raw_url)
+            except ValueError:
+                continue
+            try:
+                with media_session(proxy) as session:
+                    with session.get(safe_url, headers=headers, stream=True, timeout=(10, 45)) as resp:
+                        if resp.status_code not in (200, 206):
+                            continue
+                        written = 0
+                        with dest.open("wb") as fh:
+                            for chunk in resp.iter_content(chunk_size=65536):
+                                if chunk:
+                                    fh.write(chunk)
+                                    written += len(chunk)
+                        if written > 1024:
+                            return dest
+            except (requests.RequestException, OSError):
+                continue
+            finally:
+                if dest.exists() and dest.stat().st_size <= 1024:
+                    dest.unlink(missing_ok=True)
+        return None
+
+    def download_audio(self, ref, dest_dir, job_id, *, proxy=""):
+        """Prefer Bilibili's WBI playurl lightweight speech audio (no login required), falling back to yt-dlp."""
+        stem = output_stem(dest_dir, job_id)
+        try:
+            video, page = self._view(ref, proxy)
+            owner = video.get("owner") or {}
+            duration = page.get("duration") or video.get("duration") or 0
+            meta = MediaMetadata(
+                str(video.get("title") or ""),
+                str(owner.get("name") or ""),
+                round(float(duration) * 1000),
+                str(video.get("pic") or ""),
+                meta={"description": str(video.get("desc") or "")},
+            )
+            ident, _, _ = ref.source_id.partition(":p")
+            base_params = {"bvid": ident} if ident.startswith("BV") else {"aid": ident[2:]}
+            base_params.update({"cid": page["cid"], "qn": 16, "try_look": 1})
+            referer = f"https://www.bilibili.com/video/{ident}"
+
+            # 1. Lightweight DASH audio stream (e.g. 30216 ~35-65kbps) — fast, small, ideal for 16kHz ASR
+            play_dash = self._json(
+                "https://api.bilibili.com/x/player/wbi/playurl",
+                {**base_params, "fnval": 16, "fourk": 0},
+                proxy,
+            )
+            dash_audios = sorted(
+                ((play_dash.get("data") or {}).get("dash") or {}).get("audio") or [],
+                key=lambda item: int(item.get("bandwidth") or 0),
+            )
+            for stream in dash_audios:
+                urls: list[str] = []
+                for k in ("baseUrl", "base_url"):
+                    u = str(stream.get(k) or "").strip()
+                    if u and u not in urls:
+                        urls.append(u)
+                for k in ("backupUrl", "backup_url"):
+                    for u in (stream.get(k) or []):
+                        s = str(u or "").strip()
+                        if s and s not in urls:
+                            urls.append(s)
+                got = self._download_stream_with_range(urls, stem.with_suffix(".m4a"), referer, proxy)
+                if got is not None:
+                    return got, meta
+
+            # 2. Progressive durl fallback (fnval=0) when DASH audio isn't exposed
+            play_durl = self._json(
+                "https://api.bilibili.com/x/player/wbi/playurl",
+                {**base_params, "fnval": 0},
+                proxy,
+            )
+            durls = (play_durl.get("data") or {}).get("durl") or []
+            if durls:
+                first = durls[0]
+                urls = [str(first.get("url") or "").strip()] + [
+                    str(u or "").strip() for u in (first.get("backup_url") or [])
+                ]
+                got = self._download_stream_with_range(urls, stem.with_suffix(".mp4"), referer, proxy)
+                if got is not None:
+                    return got, meta
+        except (BilibiliRequestBlockedError, BilibiliLoginRequiredError):
+            raise
+        except Exception:
+            pass
+
+        # 3. Last-resort fallback to yt-dlp with buvid cookies warmed
+        self._get_buvid_cookies(proxy)
+        return super().download_audio(ref, dest_dir, job_id, proxy=proxy)

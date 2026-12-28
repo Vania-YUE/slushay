@@ -47,10 +47,15 @@ export function resolveCaptionEmptyActions(input: CaptionEmptyActionsInput): Cap
     fb.startsWith('REQUEST_BLOCKED') ||
     fb.startsWith('LOGIN_REQUIRED');
 
+  const biliNoCcOrNoAsr =
+    isBili &&
+    !biliNeedsAuth &&
+    (fb.startsWith('NO_CC_CAPTIONS') || errorCode === 'TRANSCRIPTION_UNAVAILABLE');
+
   let primaryAction: CaptionEmptyPrimaryAction = 'retry_captions';
   if (input.detectedMismatchLang) {
     primaryAction = 'switch_language';
-  } else if (isBili && !input.bilibiliConfigured) {
+  } else if (isBili && !input.bilibiliConfigured && !biliNoCcOrNoAsr) {
     primaryAction = 'configure_bilibili';
   } else if (isYouTube && isBlockedOrRestricted) {
     primaryAction = 'paste_youtube_transcript';
@@ -63,7 +68,7 @@ export function resolveCaptionEmptyActions(input: CaptionEmptyActionsInput): Cap
     biliNeedsAuth,
     primaryAction,
     biliSettingsLabel: input.bilibiliConfigured ? '更新 B 站凭据' : '配置 B 站 SESSDATA',
-    showBiliSettingsInStatusBar: isBili && (biliNeedsAuth || !input.bilibiliConfigured),
+    showBiliSettingsInStatusBar: isBili && (biliNeedsAuth || (!input.bilibiliConfigured && !biliNoCcOrNoAsr)),
   };
 }
 

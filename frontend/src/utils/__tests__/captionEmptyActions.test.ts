@@ -36,6 +36,21 @@ describe('resolveCaptionEmptyActions', () => {
     expect(plan.showBiliSettingsInStatusBar).toBe(false);
   });
 
+  it('does not push SESSDATA setup when Bilibili confirmed NO_CC_CAPTIONS or Lite ASR is unavailable', () => {
+    const plan = resolveCaptionEmptyActions({
+      sourcePlatform: 'bilibili',
+      errorCode: 'TRANSCRIPTION_UNAVAILABLE',
+      fallbackReason: 'NO_CC_CAPTIONS: 平台未提供匹配语言的原生 CC 字幕',
+      captionMessage: '该视频未提供匹配语言的原生 CC 字幕，且当前未启用离线语音识别',
+      detectedMismatchLang: null,
+      bilibiliConfigured: false,
+    });
+
+    expect(plan.primaryAction).toBe('retry_captions');
+    expect(plan.biliNeedsAuth).toBe(false);
+    expect(plan.showBiliSettingsInStatusBar).toBe(false);
+  });
+
   it('still promotes retry_captions after configuring SESSDATA on cancelled or auth-failed Bilibili lessons', () => {
     const plan = resolveCaptionEmptyActions({
       sourcePlatform: 'bilibili',

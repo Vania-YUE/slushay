@@ -144,7 +144,7 @@ def transcribe(video, stream, provider_id):
     if not provider:
         raise HTTPException(503, "尚未配置云端转写服务")
     cues, words, duration_ms, lang = _recognize(stream, video["language_code"], provider)
-    sentences = SemanticSentenceSegmenter(lang).segment(cues, words, strict_words=bool(words))
+    sentences = SemanticSentenceSegmenter(lang).segment(cues, words, strict_words=False)
     bundle = TrackBundle(video_id=video["youtube_id"], course_lang=lang, language_code=lang,
                          is_generated=True, extractor_level="cloud_asr", duration_ms=duration_ms,
                          raw_cues=cues, sentences=sentences, verification_summary="云端转写",

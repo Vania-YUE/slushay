@@ -103,6 +103,7 @@ _RU_CHANNEL_RE = re.compile(r"\brussian\b|русск", re.I)
 _ES_CHANNEL_RE = re.compile(r"\bspanish\b|español|espanol", re.I)
 _RU_ZH_TAG_RE = re.compile(r"俄语|俄文|俄罗斯语|俄国")
 _ES_ZH_TAG_RE = re.compile(r"西语|西班牙语|西文")
+_EN_ZH_TAG_RE = re.compile(r"英语|英文|美语|英音|美音")
 _SPOKEN_LEARNING_CTX_RE = re.compile(
     r"\b(?:conversation|conversations|dialogue|dialogues|dialog|podcast|radio|listening|"
     r"story|stories|vlog|interview|speech|learn|learning|comprehensible|easy|slow|real|"
@@ -171,6 +172,9 @@ def _infer_spoken_lang_from_meta(
         return "ru"
     if es_cue and not ru_cue:
         return "es"
+    if "en" in avail and not ru_cue and not es_cue:
+        if _EN_ZH_TAG_RE.search(title_s) or _EN_ZH_TAG_RE.search(channel_s):
+            return "en"
     return ""
 
 

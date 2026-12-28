@@ -568,6 +568,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           return isBili ? 'B 站需登录凭据 · 点入配置 SESSDATA 或上传字幕' : '需要登录凭据 · 点入 3 步粘贴转录稿或配置代理';
         case 'AUDIO_UNAVAILABLE':
           return '媒体不可读取 · 请检查链接或上传字幕';
+        case 'TRANSCRIPTION_UNAVAILABLE':
+          return '无 CC 字幕 · 需 Full 版离线转写或导入字幕';
         case 'NO_CAPTIONS':
         case 'LANGUAGE_NOT_FOUND':
           return '暂无匹配字幕 · 可手动导入字幕';

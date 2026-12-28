@@ -239,7 +239,7 @@ def classify_caption_error(exc: Exception) -> tuple[str, str]:
         return "VALIDATION_FAILED", f"字幕复验失败 · {raw[:100]}"
     if isinstance(exc, asr.TranscriptionUnavailableError):
         return "TRANSCRIPTION_UNAVAILABLE", raw[:140] or "本地语音转写模块或模型暂不可用。"
-    from app.services.media_sources.base import MediaUnavailableError
+    from app.services.media_sources.base import MediaMetadata, MediaUnavailableError
 
     if isinstance(exc, (asr.AudioDownloadError, MediaUnavailableError)):
         return "AUDIO_UNAVAILABLE", raw[:140] or "无法获取该视频的音频流，无法执行本地转写。"
@@ -3106,7 +3106,7 @@ def _retrieve_media(video, lang, job, tracer, progress):
     from pathlib import Path
     from requests import RequestException
 
-    from app.services.media_sources.base import MediaUnavailableError
+    from app.services.media_sources.base import MediaMetadata, MediaUnavailableError
     from app.services.media_sources.bilibili_provider import (
         BilibiliLoginRequiredError,
         BilibiliRequestBlockedError,
@@ -3152,7 +3152,25 @@ def _retrieve_media(video, lang, job, tracer, progress):
         timing = "caption"
         if base(code) != lang:
             raise InvalidTrack("字幕轨道与课程语言不一致")
+        if not video.get("title") or f"({ref.source_id})" in str(video.get("title") or ""):
+            try:
+                m = provider.fetch_metadata(ref)
+                if isinstance(m, MediaMetadata):
+                    title, channel = m.title, m.channel
+                    duration = m.duration_ms or duration
+            except Exception:
+                pass
     else:
+        asr_caps = asr.get_asr_capabilities()
+        if (
+            not asr_caps.get("installed")
+            and not asr._cloud_provider()
+            and getattr(asr.transcribe_audio_auto, "__module__", "") == "app.services.asr"
+        ):
+            raise asr.TranscriptionUnavailableError(
+                "该视频未提供匹配语言的原生 CC 字幕，且当前未启用离线语音识别"
+                "（如使用 Lite 轻量版，请改用内置离线转写的 Full 完整版，或在「设置」中配置云端转写 / 手动导入字幕）。"
+            )
         progress(
             "TRANSCRIBING",
             25,
@@ -3168,18 +3186,44 @@ def _retrieve_media(video, lang, job, tracer, progress):
                     tracer.fallback_reason = f"DOWNLOAD_FAILED ({err_code}/{type(exc).__name__}): {detail}"
                 raise
             title, channel = meta.title, meta.channel
+            desc = str((meta.meta or {}).get("description") or "")
+            pref_lang = str((ref.meta or {}).get("preferred_language") or "")
+            asr_lang = lang
+            if lang == "auto":
+                from app.services import youtube_panel
+
+                inferred = youtube_panel._infer_spoken_lang_from_meta(
+                    title or str(video.get("title") or ""),
+                    channel=channel or str(video.get("channel") or ""),
+                    description=desc,
+                    available_langs=SUPPORTED_LANGS,
+                )
+                if inferred in SUPPORTED_LANGS:
+                    asr_lang = inferred
             cues, words, duration, _, engine = asr.transcribe_audio_auto(
-                path, lang, video=video, duration_ms=meta.duration_ms or duration,
+                path, asr_lang, video=video, duration_ms=meta.duration_ms or duration,
                 progress_cb=lambda pct, msg: progress("TRANSCRIBING", 35 + int(pct * .38), msg),
                 cancel_check=lambda: is_cancelled(job),
             )
-        if lang == "auto":
-            lang = video.get("detected_language")
+            if lang == "auto":
+                detected = asr_lang if asr_lang in SUPPORTED_LANGS else str(video.get("detected_language") or "")
+                if detected in SUPPORTED_LANGS:
+                    lang = detected
+                elif pref_lang in SUPPORTED_LANGS:
+                    progress("TRANSCRIBING", 36, f"检测到片头非目标语言，改用{_lang_label(pref_lang)}重新识别…")
+                    cues, words, duration, _, engine = asr.transcribe_audio_auto(
+                        path, pref_lang, video=video, duration_ms=meta.duration_ms or duration,
+                        progress_cb=lambda pct, msg: progress("TRANSCRIBING", 36 + int(pct * .37), msg),
+                        cancel_check=lambda: is_cancelled(job),
+                    )
+                    lang = pref_lang
+                else:
+                    lang = detected
         source = f"{ref.platform}_{engine}_asr"
         timing = "asr"
     if lang not in SUPPORTED_LANGS:
         raise InvalidTrack("无法确定课程语言，请指定俄语、西语或英语")
-    sentences = SemanticSentenceSegmenter(lang).segment(cues, words, strict_words=bool(words))
+    sentences = SemanticSentenceSegmenter(lang).segment(cues, words, strict_words=False)
     aligned = sum(w.timing_source != "estimated" for s in sentences for w in s.words)
     coverage = min(1.0, aligned / max(1, sum(len(c.text.split()) for c in cues)))
     bundle = TrackBundle(

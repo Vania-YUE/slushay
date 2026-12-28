@@ -369,7 +369,8 @@ def test_media_import_ssl_or_blocked_fallback_and_audio_unavailable_error(
     monkeypatch.setattr(provider, "fetch_captions", Mock(side_effect=err))
     # Simulate a locally cached Whisper model so blocked Bilibili captions still test the ASR audio-download fallback path
     monkeypatch.setattr(asr, "_is_model_cached", lambda _size: True)
-    # Force GenericProvider._extract -> download_audio failure via yt_dlp error
+    # Force both WBI playurl and GenericProvider._extract -> download_audio failure without live network calls
+    monkeypatch.setattr(provider, "_view", Mock(side_effect=requests.exceptions.ConnectionError("playurl offline")))
     monkeypatch.setattr(_Downloader, "extract_info", Mock(side_effect=RuntimeError("yt-dlp boom")))
     monkeypatch.setattr(registry, "get_provider", lambda platform: provider)
 
@@ -568,3 +569,183 @@ def test_guest_navigation_metadata_is_not_player_permission(monkeypatch):
     response._content = b'{"code":-101}'
     with pytest.raises(bili.BilibiliLoginRequiredError):
         provider._request_json("https://api.bilibili.com/x/web-interface/nav", {}, "")
+
+
+def test_parse_bilibili_supports_query_bvid_and_list_urls():
+    from app.services.media_sources.bilibili_provider import parse_bilibili
+
+    ref1 = parse_bilibili("https://www.bilibili.com/list/watchlater?bvid=BV1xx411c7mD&p=3")
+    assert ref1.source_id == "BV1xx411c7mD:p3"
+    assert ref1.canonical_url == "https://www.bilibili.com/video/BV1xx411c7mD?p=3"
+
+    ref2 = parse_bilibili("https://m.bilibili.com/video/BV1xx411c7mD/?spm_id_from=333.1007")
+    assert ref2.source_id == "BV1xx411c7mD"
+
+
+def test_bilibili_download_audio_prefers_wbi_playurl_with_range_and_backup_url(tmp_path, monkeypatch):
+    from app.services.media_sources import bilibili_provider as bili
+
+    provider = BilibiliProvider()
+    ref = registry.detect_media_source("BV1xx411c7mD")
+
+    def fake_json(url, params, proxy):
+        if url.endswith("/view"):
+            return {
+                "data": {
+                    "aid": 100,
+                    "title": "慢速俄语 2025 循序渐进",
+                    "desc": "每日俄语精听",
+                    "duration": 95,
+                    "pic": "https://i0.hdslb.com/cover.jpg",
+                    "owner": {"name": "俄语电台"},
+                    "pages": [{"cid": 200, "duration": 95}],
+                }
+            }
+        assert url.endswith("/playurl")
+        return {
+            "data": {
+                "dash": {
+                    "audio": [
+                        {"id": 30280, "bandwidth": 160000, "baseUrl": "https://cdn.example/hi.m4s"},
+                        {
+                            "id": 30216,
+                            "bandwidth": 45000,
+                            "baseUrl": "https://cdn1.example/lo.m4s",
+                            "backupUrl": ["https://cdn2.example/lo-backup.m4s"],
+                        },
+                    ]
+                }
+            }
+        }
+
+    seen_reqs = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: bytes):
+            self.status_code = status_code
+            self._payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_content(self, chunk_size=65536):
+            yield self._payload
+
+    def fake_get(self, url, headers=None, **kwargs):
+        seen_reqs.append((url, dict(headers or {})))
+        if "cdn1.example" in url:
+            return _FakeResp(567, b"blocked")
+        return _FakeResp(206, b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2048)
+
+    monkeypatch.setattr(provider, "_json", fake_json)
+    monkeypatch.setattr(bili, "validate_public_url", lambda url: url)
+    monkeypatch.setattr(requests.Session, "get", fake_get)
+    monkeypatch.setattr(
+        bili.GenericProvider,
+        "download_audio",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not fall back to yt-dlp")),
+    )
+
+    path, meta = provider.download_audio(ref, tmp_path, "job_bili")
+    assert path.is_file() and path.suffix == ".m4a"
+    assert meta.title == "慢速俄语 2025 循序渐进"
+    assert meta.channel == "俄语电台"
+    assert meta.duration_ms == 95000
+    # Must try lowest-bandwidth stream first, with Range: bytes=0- and Bilibili Referer, then fail over to backupUrl
+    assert [u for u, _ in seen_reqs] == [
+        "https://cdn1.example/lo.m4s",
+        "https://cdn2.example/lo-backup.m4s",
+    ]
+    assert all(h.get("Range") == "bytes=0-" for _, h in seen_reqs)
+    assert all(h.get("Referer") == "https://www.bilibili.com/video/BV1xx411c7mD" for _, h in seen_reqs)
+
+
+def test_bilibili_auto_asr_resolves_meta_lang_and_recovers_from_chinese_intro(tmp_path, monkeypatch):
+    import json
+    from app.services import youtube as yt
+
+    cues = [ParsedCue(0, 0, 2000, "С Новым годом!")]
+    words = [
+        TimedWord("С", 0, 300, "asr"),
+        TimedWord("Новым", 300, 1000, "asr"),
+        TimedWord("годом", 1000, 1900, "asr"),
+    ]
+
+    # Case 1: Title mentions 俄语 -> _retrieve_media pins ASR directly to 'ru' without Whisper auto-detecting 'zh',
+    # and tolerates non-1:1 Whisper word tokens (e.g. standalone punctuation/split pieces) without crashing.
+    called_langs: list[str] = []
+    provider = Mock()
+    provider.fetch_captions.return_value = None
+    provider.download_audio.return_value = (
+        tmp_path / "a.m4a",
+        MediaMetadata(title="【新年快乐用俄语怎么说】", channel="俄语外教", duration_ms=2000),
+    )
+    monkeypatch.setattr(registry, "get_provider", lambda platform: provider)
+
+    def fake_transcribe(path, lang, *, video=None, **kwargs):
+        called_langs.append(lang)
+        extra_words = [*words, TimedWord("...", 1900, 1980, "asr")]
+        return cues, extra_words, 2000, 0.9, "local"
+
+    monkeypatch.setattr(asr, "transcribe_audio_auto", fake_transcribe)
+
+    video = {
+        "id": 1,
+        "youtube_id": "BV1xx411c7mD",
+        "source_platform": "bilibili",
+        "source_id": "BV1xx411c7mD",
+        "url": "https://www.bilibili.com/video/BV1xx411c7mD",
+        "title": "Bilibili 学习单元 (BV1xx411c7mD)",
+        "duration_ms": 0,
+        "source_meta_json": json.dumps({"p": 1, "preferred_language": "ru"}),
+    }
+    tracer = yt._JobTracer("j1", "BV1xx411c7mD", "auto")
+    bundle = yt._retrieve_media(video, "auto", "j1", tracer, lambda *a: None)
+    assert bundle.language_code == "ru"
+    assert called_langs == ["ru"]
+
+    # Case 2: Ambiguous title -> first auto pass returns 'zh' (Chinese intro) -> automatically retries with preferred_language 'ru'
+    called_langs.clear()
+    provider.download_audio.return_value = (
+        tmp_path / "b.m4a",
+        MediaMetadata(title="每日精听第1期", channel="学习号", duration_ms=2000),
+    )
+
+    def fake_transcribe_zh_then_ru(path, lang, *, video=None, **kwargs):
+        called_langs.append(lang)
+        if lang == "auto":
+            video["detected_language"] = "zh"
+            return [ParsedCue(0, 0, 1000, "大家好")], [], 2000, 0.5, "local"
+        return cues, words, 2000, 0.9, "local"
+
+    monkeypatch.setattr(asr, "transcribe_audio_auto", fake_transcribe_zh_then_ru)
+    bundle2 = yt._retrieve_media(dict(video), "auto", "j2", tracer, lambda *a: None)
+    assert bundle2.language_code == "ru"
+    assert called_langs == ["auto", "ru"]
+
+
+def test_bilibili_lite_fails_fast_before_audio_download(monkeypatch):
+    import json
+    from app.services import youtube as yt
+
+    monkeypatch.setenv("SLUSHAY_DISABLE_ASR", "1")
+    provider_lite = Mock()
+    provider_lite.fetch_captions.return_value = None
+    monkeypatch.setattr(registry, "get_provider", lambda platform: provider_lite)
+    video = {
+        "id": 1,
+        "youtube_id": "BV1xx411c7mD",
+        "source_platform": "bilibili",
+        "source_id": "BV1xx411c7mD",
+        "url": "https://www.bilibili.com/video/BV1xx411c7mD",
+        "title": "Bilibili 学习单元 (BV1xx411c7mD)",
+        "duration_ms": 0,
+        "source_meta_json": json.dumps({"p": 1, "preferred_language": "ru"}),
+    }
+    tracer = yt._JobTracer("j3", "BV1xx411c7mD", "ru")
+    with pytest.raises(asr.TranscriptionUnavailableError, match="Full"):
+        yt._retrieve_media(video, "ru", "j3", tracer, lambda *a: None)
+    assert provider_lite.download_audio.call_count == 0
