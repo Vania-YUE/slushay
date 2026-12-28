@@ -227,10 +227,27 @@ def dicts_dir() -> Path:
     return p
 
 
+def _bundled_dicts_dir() -> Path | None:
+    env_dir = os.environ.get("SLUSHAY_BUNDLED_DICTS_DIR", "").strip()
+    if env_dir:
+        p = Path(env_dir)
+        if p.is_dir():
+            return p
+    return None
+
+
 def pack_db_path(pack_id: str) -> Path:
     if pack_id == "openrussian":
         return get_gloss_db_path()
-    return dicts_dir() / f"{pack_id}.db"
+    user_path = dicts_dir() / f"{pack_id}.db"
+    if user_path.exists():
+        return user_path
+    bundled = _bundled_dicts_dir()
+    if bundled is not None:
+        candidate = bundled / f"{pack_id}.db"
+        if candidate.exists():
+            return candidate
+    return user_path
 
 
 def normalize_lookup_key(text: str, language_code: str) -> str:
@@ -368,8 +385,10 @@ def delete_pack(pack_id: str) -> dict[str, Any]:
         _DOWNLOAD_STATES.pop(pack_id, None)
     if task and not task.done():
         task.cancel()
-    path = pack_db_path(pack_id)
-    for p in (path, path.with_suffix(".db.tmp")):
+    user_path = dicts_dir() / f"{pack_id}.db"
+    if not user_path.exists() and pack_db_path(pack_id).exists():
+        raise ValueError("随安装包预置的离线词库不支持删除，可点击停用")
+    for p in (user_path, user_path.with_suffix(".db.tmp")):
         if p.exists():
             try:
                 p.unlink()
@@ -1247,7 +1266,7 @@ def _compile_oewn_zip(
 
 async def _run_download_job(pack_id: str) -> None:
     spec = PACK_BY_ID[pack_id]
-    final_db = pack_db_path(pack_id)
+    final_db = dicts_dir() / f"{pack_id}.db"
     tmp_db = final_db.with_suffix(".db.tmp")
     raw_file: Path | None = None
     try:

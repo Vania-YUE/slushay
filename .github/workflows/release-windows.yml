@@ -112,9 +112,18 @@ jobs:
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           Set-Content -Path $notesFile -Value $notes -Encoding utf8
 
-          gh release view $tag *> $null
+          $existingJson = gh release view $tag --json assets 2>$null
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title "Слушай (Slushay) $tag" --notes-file $notesFile
+            $existingNames = @()
+          } else {
+            $existingNames = (($existingJson | ConvertFrom-Json).assets | ForEach-Object { $_.name })
           }
-          $files = Get-ChildItem "packaging/windows/dist" -File | Where-Object { $_.Name -like "*.exe" -or $_.Name -eq "SHA256SUMS.txt" }
-          gh release upload $tag ($files.FullName) --clobber
+          $files = Get-ChildItem "packaging/windows/dist" -File | Where-Object {
+            ($_.Name -like "*.exe" -or $_.Name -eq "SHA256SUMS.txt") -and ($existingNames -notcontains $_.Name)
+          }
+          if ($files) {
+            gh release upload $tag ($files.FullName)
+          } else {
+            Write-Host "Release $tag already contains all installer assets (preserving pre-uploaded local full build)."
+          }

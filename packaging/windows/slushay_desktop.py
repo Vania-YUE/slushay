@@ -541,6 +541,9 @@ def main() -> int:
     os.environ.setdefault("SLUSHAY_DB_PATH", str(data_dir / "slushay.db"))
     os.environ.setdefault("SLUSHAY_AUTH_MODE", "local")
     os.environ.setdefault("PYTHONUTF8", "1")
+    bundled_dicts = install_dir / "data" / "dicts"
+    if bundled_dicts.is_dir():
+        os.environ.setdefault("SLUSHAY_BUNDLED_DICTS_DIR", str(bundled_dicts))
     if (install_dir / "lite.marker").exists():
         os.environ.setdefault("SLUSHAY_DISABLE_ASR", "1")
 

@@ -167,6 +167,16 @@ def main() -> int:
             assert primary.get("gloss_en"), (
                 f"Expected offline Russian gloss in Full bundle, got: {primary}"
             )
+            if (stage / "data" / "dicts" / "dabruks.db").exists():
+                st_r, body_r = http_get(f"{base_url}/api/system/readiness")
+                assert st_r == 200, f"GET /api/system/readiness returned {st_r}"
+                readiness = json.loads(body_r)
+                assert readiness["offline_dicts"]["dabruks"]["installed"] is True, (
+                    f"Expected bundled dabruks.db to be detected in Full bundle, got: {readiness}"
+                )
+                assert primary.get("gloss_zh"), (
+                    f"Expected offline Chinese gloss from bundled dabruks.db, got: {primary}"
+                )
         else:
             assert primary.get("lemma") == "молоко", (
                 f"Expected pymorphy3 lemma in Lite bundle, got: {lookup_ru}"

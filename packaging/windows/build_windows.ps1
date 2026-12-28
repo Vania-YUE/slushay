@@ -186,6 +186,18 @@ function Build-Variant([string]$TargetVariant, [string]$UvExe, [string]$Standalo
         Ensure-Lexicons $UvExe
         Copy-Item -Path (Join-Path $RepoRoot "data\ru_stress_lexicon.db") -Destination (Join-Path $stageDir "data\ru_stress_lexicon.db") -Force
         Copy-Item -Path (Join-Path $RepoRoot "data\ru_gloss_lexicon.db") -Destination (Join-Path $stageDir "data\ru_gloss_lexicon.db") -Force
+        $srcDicts = Join-Path $RepoRoot "data\dicts"
+        if (Test-Path $srcDicts) {
+            $dictFiles = Get-ChildItem -Path $srcDicts -File -Filter "*.db" -ErrorAction SilentlyContinue
+            if ($dictFiles) {
+                $dstDicts = Join-Path $stageDir "data\dicts"
+                New-Item -ItemType Directory -Force -Path $dstDicts | Out-Null
+                foreach ($df in $dictFiles) {
+                    Copy-Item -Path $df.FullName -Destination (Join-Path $dstDicts $df.Name) -Force
+                }
+                Write-Host "[Stage:$TargetVariant] Bundled offline dict packs: $(($dictFiles.Name) -join ', ')"
+            }
+        }
     } else {
         Set-Content -Path (Join-Path $stageDir "lite.marker") -Value "Lite variant: local faster-whisper disabled by default" -Encoding UTF8
     }
@@ -234,8 +246,10 @@ foreach ($v in $variants) {
     Build-Variant -TargetVariant $v -UvExe $uvExe -StandalonePyDir $standalonePyDir -IsccExe $isccExe
 }
 
-# Write SHA256SUMS.txt for all produced artifacts in dist/
-$artifacts = Get-ChildItem -Path $DistRoot -File | Where-Object { $_.Extension -in @(".exe", ".zip") } | Sort-Object Name
+# Write SHA256SUMS.txt for current version's produced artifacts in dist/
+$artifacts = Get-ChildItem -Path $DistRoot -File | Where-Object {
+    $_.Extension -in @(".exe", ".zip") -and $_.Name -like "*$Version*"
+} | Sort-Object Name
 if ($artifacts) {
     $lines = foreach ($a in $artifacts) {
         $hash = (Get-FileHash -Path $a.FullName -Algorithm SHA256).Hash.ToLower()

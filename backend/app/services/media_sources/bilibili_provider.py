@@ -28,6 +28,8 @@ _MIXIN_KEY_ENC_TAB = (
 )
 _WBI_TTL_SECONDS = 1800
 _WBI_CACHE: dict[str, tuple[float, str]] = {}
+_BUVID_TTL_SECONDS = 3600
+_BUVID_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
 
 
 def _clean_sessdata(raw: str) -> str:
@@ -97,6 +99,7 @@ def save_bilibili_sessdata_settings(sessdata: str) -> dict:
             (_BILIBILI_SESSDATA_SETTING_KEY, json.dumps({"sessdata": cleaned}, ensure_ascii=False)),
         )
     _WBI_CACHE.clear()
+    _BUVID_CACHE.clear()
     return get_bilibili_sessdata_settings()
 
 
@@ -194,21 +197,80 @@ class BilibiliProvider(GenericProvider):
         if value:
             ydl.cookiejar.set_cookie(requests.cookies.create_cookie(
                 "SESSDATA", value, domain=".bilibili.com", secure=True))
+        cached = _BUVID_CACHE.get("direct")
+        if cached and time.monotonic() - cached[0] < _BUVID_TTL_SECONDS:
+            for k, v in cached[1].items():
+                ydl.cookiejar.set_cookie(requests.cookies.create_cookie(
+                    k, v, domain=".bilibili.com", secure=True))
+
+    def _get_buvid_cookies(self, proxy: str) -> dict[str, str]:
+        cache_key = proxy or "direct"
+        cached = _BUVID_CACHE.get(cache_key)
+        now = time.monotonic()
+        if cached and now - cached[0] < _BUVID_TTL_SECONDS:
+            return cached[1]
+        try:
+            with media_session(proxy) as session:
+                resp = session.get(
+                    validate_public_url("https://api.bilibili.com/x/frontend/finger/spi"),
+                    timeout=6,
+                    headers={
+                        "Referer": "https://www.bilibili.com/",
+                        "Origin": "https://www.bilibili.com",
+                        "User-Agent": _BROWSER_UA,
+                        "Accept": "application/json, text/plain, */*",
+                        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                    },
+                    allow_redirects=False,
+                )
+                if resp.status_code != 200:
+                    return {}
+                payload = resp.json()
+        except (requests.RequestException, ValueError, OSError):
+            return {}
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return {}
+        cookies: dict[str, str] = {}
+        b3 = str(data.get("b_3") or "").strip()
+        b4 = str(data.get("b_4") or "").strip()
+        if b3:
+            cookies["buvid3"] = b3
+            cookies["b_nut"] = str(int(time.time()))
+        if b4:
+            cookies["buvid4"] = b4
+        if cookies:
+            _BUVID_CACHE[cache_key] = (now, cookies)
+        return cookies
 
     def _request_json(self, url: str, params: dict, proxy: str) -> dict:
         parts = urlsplit(url)
         host = parts.hostname or ""
         if parts.scheme != "https" or not any(_domain(host, d) for d in ("bilibili.com", "hdslb.com", "bilivideo.com")):
             raise ValueError("字幕服务器域名无效")
+        buvid_cookies = (
+            self._get_buvid_cookies(proxy)
+            if _domain(host, "bilibili.com") and "/x/frontend/finger/spi" not in parts.path
+            else {}
+        )
         with media_session(proxy) as session:
-            value = get_effective_bilibili_sessdata()
-            if value and _domain(host, "bilibili.com"):
-                session.cookies.set("SESSDATA", value, domain=".bilibili.com", secure=True)
+            if _domain(host, "bilibili.com"):
+                for ck, cv in buvid_cookies.items():
+                    session.cookies.set(ck, cv, domain=".bilibili.com", secure=True)
+                value = get_effective_bilibili_sessdata()
+                if value:
+                    session.cookies.set("SESSDATA", value, domain=".bilibili.com", secure=True)
             response = session.get(
                 validate_public_url(url),
                 params=params,
                 timeout=10,
-                headers={"Referer": "https://www.bilibili.com/", "User-Agent": _BROWSER_UA},
+                headers={
+                    "Referer": "https://www.bilibili.com/",
+                    "Origin": "https://www.bilibili.com",
+                    "User-Agent": _BROWSER_UA,
+                    "Accept": "application/json, text/plain, */*",
+                    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                },
                 allow_redirects=False,
             )
             if response.status_code in (403, 412, 429):

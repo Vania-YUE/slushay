@@ -1,6 +1,6 @@
 [project]
 name = "slushay-backend"
-version = "1.0.3"
+version = "1.0.4"
 description = "Слушай — Local-first Russian Language Learning Platform Backend"
 requires-python = ">=3.11"
 dependencies = [

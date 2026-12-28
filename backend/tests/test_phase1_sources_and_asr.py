@@ -186,8 +186,11 @@ def test_chunk_offsets_and_quota(tmp_path, monkeypatch, name, model, rate, width
 
 
 def test_bilibili_cookie_scope(monkeypatch, capsys, caplog):
+    from app.services.media_sources.bilibili_provider import _BUVID_CACHE, _WBI_CACHE
     from app.services.media_sources.generic_provider import _Downloader
 
+    _BUVID_CACHE.clear()
+    _WBI_CACHE.clear()
     monkeypatch.setenv("SLUSHAY_BILIBILI_SESSDATA", "dummy-private-cookie")
     provider = BilibiliProvider()
     with _Downloader({"quiet": True, "cachedir": False}) as downloader:
@@ -200,8 +203,11 @@ def test_bilibili_cookie_scope(monkeypatch, capsys, caplog):
     observed = []
 
     def capture(session, url, **kwargs):
+        if url.endswith("/spi"):
+            assert session.cookies.get("SESSDATA") is None
+            return Mock(status_code=200, json=lambda: {"code": 0, "data": {"b_3": "b3-test", "b_4": "b4-test"}})
         observed.append(session.cookies.get("SESSDATA"))
-        return Mock(json=lambda: {})
+        return Mock(status_code=200, json=lambda: {})
 
     monkeypatch.setattr(requests.Session, "get", capture)
     provider._json("https://api.bilibili.com/x/player/wbi/v2", {}, "")
@@ -265,21 +271,27 @@ def test_bilibili_wbi_signing_and_caption_error_distinction(monkeypatch):
     from app.services.media_sources.bilibili_provider import (
         BilibiliLoginRequiredError,
         BilibiliRequestBlockedError,
+        _BUVID_CACHE,
         _WBI_CACHE,
         sign_wbi_params,
     )
     from app.services.youtube import classify_caption_error
 
     _WBI_CACHE.clear()
+    _BUVID_CACHE.clear()
     signed = sign_wbi_params({"aid": 123, "cid": 46}, "a" * 32, wts=1700000000)
     assert signed["wts"] == "1700000000" and len(signed["w_rid"]) == 32
 
     seen_wbi_params = {}
+    seen_cookies: dict[str, str] = {}
 
     def fake_get(session, url, params=None, **kwargs):
         resp = requests.Response()
         resp.status_code = 200
-        if url.endswith("/nav"):
+        if url.endswith("/spi"):
+            body = {"code": 0, "data": {"b_3": "BUVID3-TEST-TOKEN", "b_4": "BUVID4-TEST-TOKEN"}}
+        elif url.endswith("/nav"):
+            seen_cookies.update(session.cookies.get_dict())
             body = {
                 "code": 0,
                 "data": {
@@ -290,9 +302,11 @@ def test_bilibili_wbi_signing_and_caption_error_distinction(monkeypatch):
                 },
             }
         elif url.endswith("/view"):
+            seen_cookies.update(session.cookies.get_dict())
             body = {"code": 0, "data": {"aid": 123, "pages": [{"cid": 46}]}}
         elif url.endswith("/wbi/v2"):
             seen_wbi_params.update(params or {})
+            seen_cookies.update(session.cookies.get_dict())
             body = {"code": 0, "data": {"subtitle": {"subtitles": []}}}
         else:
             raise AssertionError(f"unexpected url: {url}")
@@ -304,9 +318,11 @@ def test_bilibili_wbi_signing_and_caption_error_distinction(monkeypatch):
     provider = BilibiliProvider()
     ref = registry.detect_media_source("av123")
 
-    # Genuinely no CC subtitles -> returns None and sends WBI signature params
+    # Genuinely no CC subtitles -> returns None, sends WBI signature params, and attaches buvid3/buvid4 cookies
     assert provider.fetch_captions(ref, "ru") is None
     assert "w_rid" in seen_wbi_params and "wts" in seen_wbi_params
+    assert seen_cookies.get("buvid3") == "BUVID3-TEST-TOKEN"
+    assert seen_cookies.get("buvid4") == "BUVID4-TEST-TOKEN"
 
     # Blocked (-352) must raise BilibiliRequestBlockedError (not silently return None)
     def blocked_api(url, params, proxy):
@@ -519,3 +535,18 @@ def test_network_timeout_caption_error_is_platform_neutral():
     assert code == "NETWORK_TIMEOUT"
     assert "YouTube" not in msg
     assert "手动导入字幕" in msg
+
+
+def test_bundled_dicts_dir_fallback_for_packaged_windows_installer(tmp_path, monkeypatch):
+    from app.services import local_dicts
+
+    bundled_dir = tmp_path / "install_dicts"
+    bundled_dir.mkdir()
+    fake_db = bundled_dir / "dabruks.db"
+    fake_db.write_bytes(b"SQLite format 3\x00" + b"\x00" * 64)
+
+    monkeypatch.setenv("SLUSHAY_BUNDLED_DICTS_DIR", str(bundled_dir))
+    assert local_dicts.pack_db_path("dabruks") == fake_db
+    with pytest.raises(ValueError, match="不支持删除"):
+        local_dicts.delete_pack("dabruks")
+    assert fake_db.exists()
