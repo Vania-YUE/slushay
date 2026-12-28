@@ -54,6 +54,7 @@ export interface CaptionDiagnostics {
   provider?: string;
   final_source?: string;
   fallback_reason?: string;
+  asr_available?: boolean;
   started_at?: string;
   elapsed_ms?: number;
   events?: CaptionDiagnosticEvent[];

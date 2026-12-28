@@ -551,9 +551,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       const isBili = v.source_platform === 'bilibili';
       switch (v.caption_error_code) {
         case 'REQUEST_BLOCKED':
-          return isBili ? 'B 站风控拦截 · 请配置 SESSDATA 或上传字幕' : '平台访问受限 · 请手动上传字幕';
+          return isBili ? 'B 站风控拦截 · 点入配置 SESSDATA 或上传字幕' : '平台访问受限 · 点入 3 步粘贴转录稿或上传字幕';
         case 'LOGIN_REQUIRED':
-          return isBili ? 'B 站需登录凭据 · 请配置 SESSDATA 或上传字幕' : '需要登录凭据 · 请检查配置或上传字幕';
+          return isBili ? 'B 站需登录凭据 · 点入配置 SESSDATA 或上传字幕' : '需要登录凭据 · 点入 3 步粘贴转录稿或配置代理';
         case 'AUDIO_UNAVAILABLE':
           return '媒体不可读取 · 请检查链接或上传字幕';
         case 'NO_CAPTIONS':

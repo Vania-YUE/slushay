@@ -534,6 +534,57 @@ def tokenize_en(text: str) -> list[dict[str, Any]]:
     return tokens
 
 
+_EN_NON_VERB_ING: set[str] = {
+    "morning", "evening", "nothing", "something", "everything", "anything",
+    "during", "ceiling", "sibling", "wedding", "pudding", "darling", "sterling",
+    "offspring", "lightning", "spring", "string", "thing", "bring", "king", "ring", "sing", "wing",
+}
+
+_EN_KEEP_NO_SILENT_E: set[str] = {
+    "listen", "open", "happen", "visit", "edit", "limit", "audit", "exit",
+    "credit", "benefit", "inherit", "prohibit", "develop", "gossip", "focus",
+    "cancel", "travel", "model", "label", "level", "combat", "format", "target",
+    "market", "budget", "interpret", "remember", "consider", "offer", "order",
+    "enter", "cover", "answer", "wonder", "suffer", "differ", "deliver",
+    "discover", "recover", "matter", "bother", "gather", "whisper", "wait",
+    "eat", "beat", "heat", "seat", "treat", "cheat", "repeat", "meet", "keep",
+    "sleep", "speak", "break", "seek", "cook", "book", "look", "need", "read",
+    "lead", "feed", "feel", "seem", "join", "ruin", "train", "explain", "remain",
+    "contain", "gain", "rain", "clean", "mean", "play", "stay", "pay", "say",
+    "show", "grow", "know", "follow", "borrow", "allow", "enjoy", "destroy",
+    "employ", "annoy", "fix", "mix", "tax", "box", "relax",
+}
+
+_EN_SILENT_E_CVC_RE = re.compile(r"[^aeiou][aeiou][kmpstdf]$")
+_EN_SILENT_E_G_RE = re.compile(r"(?:dg|rg|[aeio]g|chang|arrang|exchang|challeng|rang|plung|loung|hing|cring)$")
+
+
+def _restore_silent_e(stem: str) -> str:
+    """Restore silent trailing 'e' stripped before -ing / -ed (e.g. amaz -> amaze, creat -> create, liv -> live)."""
+    if len(stem) < 3 or stem in _EN_KEEP_NO_SILENT_E or stem.endswith("e"):
+        return stem
+    if stem.endswith(("zz", "ss", "ll", "ff", "ck")):
+        return stem
+    if stem[-1] in "vz":
+        return stem + "e"
+    if stem[-1] == "c":
+        return stem + "e"
+    if stem.endswith(("bl", "pl", "tl", "dl", "gl", "cl", "fl", "kl", "zl")):
+        return stem + "e"
+    if stem.endswith("u") and not stem.endswith(("ou", "au", "eu")):
+        return stem + "e"
+    if _EN_SILENT_E_G_RE.search(stem):
+        return stem + "e"
+    if stem.endswith(("creat", "iat", "uat")):
+        return stem + "e"
+    if stem.endswith(("at", "id", "ad", "od", "ud", "ak", "ik", "ok", "am", "im", "om", "um", "as", "is", "os", "us")):
+        if len(stem) >= 3 and stem[-3] not in "aeiou":
+            return stem + "e"
+    if _EN_SILENT_E_CVC_RE.search(stem) and stem.endswith(("it", "ot", "ut", "ap", "ip", "op", "up")):
+        return stem + "e"
+    return stem
+
+
 def _guess_regular_lemma(clean: str) -> tuple[str, str, str, str]:
     """Lightweight deterministic English lemmatizer for regular inflections."""
     if clean.endswith("'s") and len(clean) > 3:
@@ -543,14 +594,20 @@ def _guess_regular_lemma(clean: str) -> tuple[str, str, str, str]:
     if len(clean) > 5 and clean.endswith("ied"):
         return clean[:-3] + "y", "VERB", "动词过去式", "Past / PP"
     if len(clean) > 5 and clean.endswith("ing"):
+        if clean in _EN_NON_VERB_ING:
+            return clean, "WORD", "英语词汇", ""
         stem = clean[:-3]
         if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] not in "lsz":
             stem = stem[:-1]
+        else:
+            stem = _restore_silent_e(stem)
         return stem, "VERB", "动词现在分词/动名词", "Present Participle (-ing)"
     if len(clean) > 4 and clean.endswith("ed"):
         stem = clean[:-2]
         if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] not in "lsz":
             stem = stem[:-1]
+        else:
+            stem = _restore_silent_e(stem)
         return stem, "VERB", "动词过去式/分词", "Past / PP (-ed)"
     if len(clean) > 4 and clean.endswith("ly"):
         return clean, "ADVB", "副词", "Adverb (-ly)"

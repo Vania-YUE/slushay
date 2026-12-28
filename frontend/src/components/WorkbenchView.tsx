@@ -2280,40 +2280,130 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   <progress aria-label="字幕获取进度" value={video.pipeline_progress || 5} max={100}/>
                 </> : <>
                   {video.caption_message && <p>{video.caption_message}</p>}
-                  <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
-                    {detectedMismatchLang && (
-                      <button
-                        type="button"
-                        disabled={starting || pollingActive}
-                        onClick={() => void handleSwitchLanguageAndRefetch(detectedMismatchLang)}
-                        className="px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        style={{ backgroundColor: 'var(--accent)' }}
-                      >
-                        <Languages size={13} />
-                        {starting ? '正在切换…' : `切换为${LANG_META[detectedMismatchLang].zhName}并获取`}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={starting || pollingActive}
-                      onClick={() => void runRepair('refetch_captions', true)}
-                      className={detectedMismatchLang
-                        ? 'px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50'
-                        : 'px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50'}
-                      style={detectedMismatchLang ? { borderColor: 'var(--border-subtle)' } : { backgroundColor: 'var(--accent)' }}
-                    >
-                      <RotateCw size={13} />
-                      {starting ? '正在重试…' : '重试获取字幕'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openImportModal('youtube_transcript')}
-                      className="px-3 py-1.5 rounded border text-xs cursor-pointer"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    >
-                      粘贴 YouTube 文字记录
-                    </button>
-                  </div>
+                  {(() => {
+                    const fb = video.caption_diagnostics?.fallback_reason || '';
+                    const isBili = video.source_platform === 'bilibili';
+                    const isBiliAuthOrBlock =
+                      isBili &&
+                      (video.caption_error_code === 'LOGIN_REQUIRED' ||
+                        video.caption_error_code === 'REQUEST_BLOCKED' ||
+                        fb.startsWith('LOGIN_REQUIRED') ||
+                        fb.startsWith('REQUEST_BLOCKED') ||
+                        (video.caption_message || '').includes('SESSDATA'));
+                    const isBlockedOrRestricted =
+                      video.caption_error_code === 'REQUEST_BLOCKED' ||
+                      video.caption_error_code === 'LOGIN_REQUIRED' ||
+                      video.caption_error_code === 'RATE_LIMITED' ||
+                      fb.startsWith('REQUEST_BLOCKED') ||
+                      fb.startsWith('LOGIN_REQUIRED');
+                    const isYouTube = !video.source_platform || video.source_platform === 'youtube';
+                    const canLocalAsr = video.caption_diagnostics?.asr_available !== false;
+                    return (
+                      <>
+                        {isYouTube && isBlockedOrRestricted && (
+                          <div
+                            className="w-full max-w-md text-left p-3 rounded-md border text-xs space-y-1.5 mt-1"
+                            style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                                节点受限时 5 秒手动恢复
+                              </span>
+                              {video.url && /^https?:\/\//i.test(video.url) && (
+                                <a
+                                  href={video.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 underline font-medium"
+                                  style={{ color: 'var(--accent)' }}
+                                >
+                                  打开原视频 <ExternalLink size={11} />
+                                </a>
+                              )}
+                            </div>
+                            <ol className="space-y-0.5 list-none pl-0 m-0">
+                              <li>① 打开原视频 → 展开简介点「显示转录稿」</li>
+                              <li>② 全选并复制文字记录</li>
+                              <li>③ 点下方「粘贴文字记录」自动识别（支持非标准 SRT 格式）</li>
+                            </ol>
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
+                          {detectedMismatchLang && (
+                            <button
+                              type="button"
+                              disabled={starting || pollingActive}
+                              onClick={() => void handleSwitchLanguageAndRefetch(detectedMismatchLang)}
+                              className="px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              style={{ backgroundColor: 'var(--accent)' }}
+                            >
+                              <Languages size={13} />
+                              {starting ? '正在切换…' : `切换为${LANG_META[detectedMismatchLang].zhName}并获取`}
+                            </button>
+                          )}
+                          {isBiliAuthOrBlock && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onOpenSettings('sync')}
+                                className="px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
+                                style={{ backgroundColor: 'var(--accent)' }}
+                              >
+                                <Settings size={13} />
+                                配置 B 站 SESSDATA
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openImportModal('file')}
+                                className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                                style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                              >
+                                上传字幕文件
+                              </button>
+                            </>
+                          )}
+                          {isYouTube && (
+                            <button
+                              type="button"
+                              onClick={() => openImportModal('youtube_transcript')}
+                              className={isBlockedOrRestricted && !detectedMismatchLang
+                                ? 'px-3 py-1.5 rounded text-xs font-medium text-white cursor-pointer'
+                                : 'px-3 py-1.5 rounded border text-xs cursor-pointer'}
+                              style={isBlockedOrRestricted && !detectedMismatchLang
+                                ? { backgroundColor: 'var(--accent)' }
+                                : { borderColor: 'var(--border-subtle)' }}
+                            >
+                              {isBlockedOrRestricted ? '粘贴文字记录（5 秒恢复）' : '粘贴 YouTube 文字记录'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={starting || pollingActive}
+                            onClick={() => void runRepair('refetch_captions', true)}
+                            className={detectedMismatchLang || isBiliAuthOrBlock || (isYouTube && isBlockedOrRestricted)
+                              ? 'px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50'
+                              : 'px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50'}
+                            style={detectedMismatchLang || isBiliAuthOrBlock || (isYouTube && isBlockedOrRestricted)
+                              ? { borderColor: 'var(--border-subtle)' }
+                              : { backgroundColor: 'var(--accent)' }}
+                          >
+                            <RotateCw size={13} />
+                            {starting ? '正在重试…' : '重试获取字幕'}
+                          </button>
+                          {canLocalAsr && (
+                            <button
+                              type="button"
+                              onClick={() => openImportModal('local_asr')}
+                              className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                              style={{ borderColor: 'var(--border-subtle)' }}
+                            >
+                              尝试本地 ASR 转写
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
                   <details>
                     <summary>其他导入方式</summary>
                     <button onClick={() => openImportModal('file')}>导入 SRT / VTT</button>
@@ -3330,15 +3420,38 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                         {video.source_platform === 'bilibili' &&
                           (video.caption_error_code === 'LOGIN_REQUIRED' ||
                             video.caption_error_code === 'REQUEST_BLOCKED' ||
+                            (video.caption_diagnostics?.fallback_reason || '').startsWith('LOGIN_REQUIRED') ||
+                            (video.caption_diagnostics?.fallback_reason || '').startsWith('REQUEST_BLOCKED') ||
                             (video.caption_message || '').includes('SESSDATA')) && (
+                            <>
+                              <button
+                                type="button"
+                                className="underline flex items-center gap-1 cursor-pointer font-medium"
+                                style={{ color: 'var(--accent)' }}
+                                onClick={() => onOpenSettings('sync')}
+                              >
+                                <Settings size={12} />
+                                配置 B 站 SESSDATA
+                              </button>
+                              <button
+                                type="button"
+                                className="underline cursor-pointer"
+                                style={{ color: 'var(--text-secondary)' }}
+                                onClick={() => openImportModal('file')}
+                              >
+                                上传字幕文件
+                              </button>
+                            </>
+                          )}
+                        {(!video.source_platform || video.source_platform === 'youtube') &&
+                          (video.caption_error_code === 'REQUEST_BLOCKED' || video.caption_error_code === 'LOGIN_REQUIRED') && (
                             <button
                               type="button"
-                              className="underline flex items-center gap-1 cursor-pointer font-medium"
+                              className="underline cursor-pointer font-medium"
                               style={{ color: 'var(--accent)' }}
-                              onClick={() => onOpenSettings('sync')}
+                              onClick={() => openImportModal('youtube_transcript')}
                             >
-                              <Settings size={12} />
-                              配置 B 站 SESSDATA
+                              3 步粘贴转录稿
                             </button>
                           )}
                         <button
@@ -3651,6 +3764,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           videoId={video.id}
           hasContent={sentences.length > 0}
           languageCode={videoLang}
+          videoUrl={video.url}
+          sourcePlatform={video.source_platform}
           initialTab={importTab}
           onClose={() => setShowImport(false)}
           onImported={handleImported}

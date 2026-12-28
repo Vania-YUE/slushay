@@ -2,7 +2,7 @@ import {StudioTabs} from './Studio';
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ClipboardPaste, ExternalLink, FileAudio, Upload, X } from 'lucide-react';
 import { api } from '../api/client';
-import type { AsrCapabilitiesResponse, CaptionPreviewResponse, LearningLanguage } from '../types';
+import type { AsrCapabilitiesResponse, CaptionPreviewResponse, LearningLanguage, SourcePlatform } from '../types';
 import { formatMs } from '../utils/time';
 
 export type ImportModalTab = 'youtube_transcript' | 'file' | 'local_asr';
@@ -11,6 +11,8 @@ interface SubtitleImportModalProps {
   videoId: number;
   hasContent: boolean;
   languageCode: LearningLanguage;
+  videoUrl?: string;
+  sourcePlatform?: SourcePlatform;
   initialTab?: ImportModalTab;
   onClose: () => void;
   onImported: () => Promise<void>;
@@ -28,6 +30,7 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
   videoId,
   hasContent,
   languageCode,
+  videoUrl,
   initialTab = 'file',
   onClose,
   onImported,
@@ -302,8 +305,34 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
         ) : (
           <form onSubmit={handleSubmit} className="p-5 space-y-4">
             {activeTab === 'youtube_transcript' ? (
-              <div className="text-sm">
-                <div className="pt-1 flex items-center justify-between flex-wrap gap-2">
+              <div className="text-sm space-y-2.5">
+                <div
+                  className="p-3 rounded-md border text-xs space-y-1.5"
+                  style={{ backgroundColor: 'var(--bg-page)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                      5 秒手动导入 · 3 步复制转录稿
+                    </span>
+                    {videoUrl && /^https?:\/\//i.test(videoUrl) && (
+                      <a
+                        href={videoUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 underline font-medium"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        打开原视频 <ExternalLink size={11} />
+                      </a>
+                    )}
+                  </div>
+                  <ol className="space-y-1 list-none pl-0 m-0">
+                    <li>① 打开原视频 → 展开简介点「显示转录稿」</li>
+                    <li>② 全选并复制文字记录</li>
+                    <li>③ 粘贴到下方输入框自动识别（支持非标准 SRT 格式）</li>
+                  </ol>
+                </div>
+                <div className="flex items-center justify-between flex-wrap gap-2">
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -317,16 +346,16 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
                   </label>
                   <button
                     type="button"
-                    className="underline cursor-pointer"
+                    className="underline cursor-pointer text-xs"
                     style={{ color: 'var(--text-muted)' }}
                     aria-expanded={showHelpers} onClick={() => setShowHelpers((v) => !v)}
                   >
-                    {showHelpers ? '收起帮助' : '获取文字记录'}
+                    {showHelpers ? '收起第三方工具' : '第三方字幕下载工具'}
                   </button>
                 </div>
                 {showHelpers && (
-                  <div className="pt-1.5 border-t flex flex-wrap items-center gap-3" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                    <span>在 YouTube 简介中打开「显示文字记录」，复制带时间戳的内容。以下工具会打开第三方网站。</span>
+                  <div className="pt-1.5 border-t flex flex-wrap items-center gap-3 text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                    <span>以下工具会打开第三方网站导出 SRT：</span>
                     <a href="https://downsub.com/" target="_blank" rel="noreferrer" className="underline inline-flex items-center gap-1">
                       DownSub <ExternalLink size={11} />
                     </a>

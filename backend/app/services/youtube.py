@@ -336,6 +336,11 @@ class _JobTracer:
             self.events = self.events[-40:]
 
     def to_json(self) -> str:
+        asr_installed = False
+        try:
+            asr_installed = bool(asr.get_asr_capabilities().get("installed"))
+        except Exception:
+            asr_installed = False
         payload: dict[str, Any] = {
             "task_id": self.task_id,
             "video_id": self.video_id,
@@ -343,6 +348,7 @@ class _JobTracer:
             "provider": self.provider,
             "final_source": self.final_source,
             "fallback_reason": self.fallback_reason,
+            "asr_available": asr_installed,
             "started_at": self.started_at,
             "elapsed_ms": int((time.monotonic() - self._t0) * 1000),
             "events": self.events,
@@ -1325,10 +1331,20 @@ def _retrieve_via_ytdlp(
             low_err = str(exc).lower()
             can_retry_alt = (
                 profile_name == "default"
-                and code not in ("RATE_LIMITED", "PRIVATE_VIDEO", "VIDEO_UNAVAILABLE")
-                and ("not a bot" in low_err or "sign in" in low_err or "po token" in low_err or "unable to extract" in low_err)
+                and code not in ("PRIVATE_VIDEO", "VIDEO_UNAVAILABLE")
+                and (
+                    code in ("RATE_LIMITED", "NETWORK_TIMEOUT", "REQUEST_BLOCKED", "LOGIN_REQUIRED")
+                    or "not a bot" in low_err
+                    or "sign in" in low_err
+                    or "po token" in low_err
+                    or "unable to extract" in low_err
+                    or "403" in low_err
+                    or "player" in low_err
+                )
             )
             if can_retry_alt:
+                if code == "RATE_LIMITED":
+                    time.sleep(0.5)
                 if tracer:
                     tracer.record(
                         "LISTING_TRACKS",
@@ -1336,17 +1352,19 @@ def _retrieve_via_ytdlp(
                         status="retry",
                         error_code=code,
                         exception_type=type(exc).__name__,
-                        detail="默认客户端受限，尝试公开备用客户端提取轨道元数据",
+                        detail="默认客户端受限或抖动，切换备用播放器客户端重试提取字幕轨道",
                     )
                 continue
             if tracer:
+                if not tracer.fallback_reason:
+                    tracer.fallback_reason = fallback_reason or f"{code}: {_sanitize_text(str(exc), 120)}"
                 tracer.record(
                     "LISTING_TRACKS",
                     provider="yt-dlp",
                     status="error",
                     error_code=code,
                     exception_type=type(exc).__name__,
-                    fallback_reason=fallback_reason,
+                    fallback_reason=tracer.fallback_reason,
                     detail=str(exc),
                 )
             raise CaptionFetchError(code, asr.classify_ytdlp_error(str(exc)), detail=str(exc)) from exc
@@ -3462,7 +3480,9 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             mark("cancelled", "已取消字幕获取任务", stage="CANCELLED", progress=0, error_code="TASK_INTERRUPTED", clear_job=True)
     except Exception as e:
         code, msg = classify_caption_error(e)
-        tracer.record("FAILED", status="error", error_code=code, exception_type=type(e).__name__, detail=str(e))
+        if not tracer.fallback_reason:
+            tracer.fallback_reason = f"{code}: {_sanitize_text(str(e), 140)}"
+        tracer.record("FAILED", status="error", error_code=code, exception_type=type(e).__name__, fallback_reason=tracer.fallback_reason, detail=str(e))
         if basic_saved:
             # Never fail a course whose basic captions are already safely persisted!
             mark("ready", f"基础字幕已就绪，后台增强未完成（{code}），可稍后单独重试", stage="partial", progress=100, error_code="", clear_job=True)

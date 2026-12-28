@@ -1436,13 +1436,19 @@ def analyze_word(
             "paradigm_table": [],
         }
 
-    # General protection for short all-caps Cyrillic acronyms (2..5 chars, not an all-caps shouting sentence)
+    # General protection for short all-caps Cyrillic acronyms (2..5 chars, not an all-caps shouting sentence).
+    # Words containing 'ё' (e.g. ЖИВЁТ, ВСЁ, ЕЩЁ) are genuine Russian words, never acronyms — let them fall through
+    # to normal morphology and RussianStressResolver (which applies rule:yo / OpenRussian).
     if (
         2 <= len(raw_surface) <= 5
         and raw_surface.isupper()
-        and bool(re.fullmatch(r"[А-ЯЁ]+", raw_surface))
+        and "ё" not in clean
+        and bool(re.fullmatch(r"[А-Я]+", raw_surface))
         and not (sentence and len(sentence) >= 12 and sentence.isupper())
     ):
+        acro_detail = (resolver or RussianStressResolver()).resolve_word(word, sentence)
+        acro_stressed = acro_detail.get("stressedForm") or ""
+        acro_conf = "high" if acro_detail.get("confidence") == "VERIFIED" else "unknown"
         primary_gen_acro = {
             "lemma": raw_surface,
             "pos": "NOUN",
@@ -1465,11 +1471,11 @@ def analyze_word(
             "raw_tag": "NOUN,Abbr",
             "gloss_zh": "",
             "gloss_en": "",
-            "stressed_lemma": raw_surface,
+            "stressed_lemma": acro_stressed or raw_surface,
         }
         return {
             "surface": word,
-            "stress_detail": (resolver or RussianStressResolver()).resolve_word(word, sentence),
+            "stress_detail": acro_detail,
             "external_stress_links": links(raw_surface),
             "normalized": clean,
             "is_russian": True,
@@ -1477,8 +1483,8 @@ def analyze_word(
             "candidates": [primary_gen_acro],
             "is_ambiguous": False,
             "disambiguation_note": "全大写西里尔字母缩略词（按原样保留，不强行作名词变格还原）",
-            "stressed_form": "",
-            "stress_confidence": "unknown",
+            "stressed_form": acro_stressed,
+            "stress_confidence": acro_conf,
             "paradigm": [],
             "paradigm_table": [],
         }
@@ -1575,6 +1581,8 @@ def analyze_word(
                     break
 
     primary = candidates[selected_idx]
+    if not detail.get("lemma") and primary.get("lemma"):
+        detail = {**detail, "lemma": primary["lemma"]}
     distinct_lemmas = {c["lemma"] for c in candidates}
     offline_homograph = (
         detail["confidence"] == "UNKNOWN"
