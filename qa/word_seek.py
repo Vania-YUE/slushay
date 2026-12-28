@@ -63,8 +63,13 @@ def check():
             if edition != "classic":
                 page.locator(".edition-logo").hover()
                 page.mouse.move(500, 500)
-                assert page.locator(".edition-logo span").first.evaluate("el => el.getAnimations().length") == 1
+                logo = page.locator(".edition-logo")
+                animations = "el => el.getAnimations({subtree:true}).length"
+                assert logo.evaluate(animations) >= 1
+                if edition == "film":
+                    assert page.locator(".edition-track > div").first.locator("i").count() == 12
                 page.emulate_media(reduced_motion="reduce")
+                page.wait_for_function("!document.querySelector('.edition-logo').getAnimations({subtree:true}).length")
                 assert not page.locator(".edition-track").evaluate("el => el.getAnimations().length")
                 page.emulate_media(reduced_motion="no-preference")
         for width, height in [(1920,1080), (1440,900), (1366,768), (1024,768), (390,844), (360,740)]:

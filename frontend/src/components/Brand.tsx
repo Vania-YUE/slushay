@@ -61,6 +61,16 @@ function Signature({onFinish}: {onFinish: () => void}) {
   );
 }
 
+// Square brush strokes in reading order, in a 24 × 32 grid.
+const blockLetters = [
+  'M19 12V9H5V28H19V25',
+  'M3 28H6L9 9H19V28',
+  'M5 9L11 21H15M19 9L12 28H7',
+  'M4 9V28H20V9M12 9V28',
+  'M4 28L10 9H14L20 28M7 21H17',
+  'M5 9V28L19 9V28M9 2H15',
+];
+
 export interface BrandProps {
   compact?: boolean;
   as?: 'h1' | 'span';
@@ -98,7 +108,10 @@ export function Brand({ compact = false, as = 'h1', anchorId, dockHidden = false
       onPointerUp={event => { if (event.pointerType === 'touch') start(); }}>
       {edition === 'classic' ? <Signature onFinish={() => setWriting(false)}/> :
         <span className="edition-logo" aria-hidden="true">
-          {Array.from('СЛУШАЙ', (letter, i) => <span key={letter} style={{ animationDelay: i * 165 + 'ms' }}>{letter}</span>)}
+          {edition === 'film' ? <span>СЛУШАЙ</span> : blockLetters.map((d, i) =>
+            <svg key={d} viewBox="0 0 24 32">
+              <path d={d} pathLength="1" style={{ animationDelay: i * 260 + 'ms' }} />
+            </svg>)}
         </span>}
     </Tag>
   );
