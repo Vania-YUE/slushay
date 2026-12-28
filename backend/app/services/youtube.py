@@ -199,7 +199,7 @@ def classify_caption_error(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, (JobCancelled, InterruptedError)):
         return "TASK_INTERRUPTED", "已取消字幕获取任务。"
     if isinstance(exc, (CaptionTimeout, TimeoutError, httpx.TimeoutException)) or "timed out" in low or "timeout" in low:
-        return "NETWORK_TIMEOUT", "字幕获取已超时，视频和已有学习记录已保留，请点击重试或使用「粘贴 YouTube 文字记录」。"
+        return "NETWORK_TIMEOUT", "字幕获取已超时，视频和已有学习记录已保留，请点击重试或手动导入字幕。"
     if isinstance(exc, sqlite3.OperationalError) and "locked" in low:
         return "DATABASE_LOCKED", "本地数据库暂时繁忙，请稍后重试。"
     if "socks" in low or "proxy" in low:
@@ -2998,6 +2998,20 @@ def _retrieve_media(video, lang, job, tracer, progress):
             native = provider.fetch_captions(ref, lang)
         except (BilibiliRequestBlockedError, BilibiliLoginRequiredError) as exc:
             tracer.fallback_reason = f"{exc.error_code}: {_sanitize_text(str(exc), 120)}"
+            asr_caps = asr.get_asr_capabilities()
+            if not (asr_caps.get("installed") and asr_caps.get("model_cached")):
+                base_msg = _sanitize_text(str(exc), 140)
+                if not base_msg:
+                    base_msg = (
+                        "B 站需要登录后获取字幕，请在「设置 → 字幕」配置 B 站 SESSDATA。"
+                        if exc.error_code == "LOGIN_REQUIRED"
+                        else "B 站接口触发风控拦截，请在「设置 → 字幕」配置 B 站 SESSDATA。"
+                    )
+                elif "SESSDATA" not in base_msg:
+                    base_msg = base_msg.rstrip("。.") + "，请在「设置 → 字幕」配置 B 站 SESSDATA。"
+                if "导入" not in base_msg:
+                    base_msg = base_msg.rstrip("。.") + "，或手动导入字幕。"
+                raise CaptionFetchError(exc.error_code, base_msg, detail=str(exc)) from exc
             native = None
         except (RequestException, MediaUnavailableError, ValueError, OSError) as exc:
             err_code, _ = classify_caption_error(exc)

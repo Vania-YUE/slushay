@@ -351,6 +351,8 @@ def test_media_import_ssl_or_blocked_fallback_and_audio_unavailable_error(
     )
     provider = BilibiliProvider()
     monkeypatch.setattr(provider, "fetch_captions", Mock(side_effect=err))
+    # Simulate a locally cached Whisper model so blocked Bilibili captions still test the ASR audio-download fallback path
+    monkeypatch.setattr(asr, "_is_model_cached", lambda _size: True)
     # Force GenericProvider._extract -> download_audio failure via yt_dlp error
     monkeypatch.setattr(_Downloader, "extract_info", Mock(side_effect=RuntimeError("yt-dlp boom")))
     monkeypatch.setattr(registry, "get_provider", lambda platform: provider)
@@ -410,3 +412,110 @@ def test_direct_media_failure_records_download_reason_not_no_cc(monkeypatch):
         assert fallback.startswith("DOWNLOAD_FAILED"), fallback
         assert "NO_CC_CAPTIONS" not in fallback
         assert "404" in fallback
+
+
+@pytest.mark.parametrize(
+    "exc_cls,expected_code",
+    [
+        ("login", "LOGIN_REQUIRED"),
+        ("blocked", "REQUEST_BLOCKED"),
+    ],
+)
+def test_bilibili_auth_or_block_fast_fails_without_cached_whisper(exc_cls, expected_code, monkeypatch):
+    from app.services.media_sources.bilibili_provider import (
+        BilibiliLoginRequiredError,
+        BilibiliRequestBlockedError,
+    )
+
+    err = (
+        BilibiliLoginRequiredError("该 B 站视频的 CC 字幕需要登录后获取，请在「设置 → 字幕」配置 B 站 SESSDATA。")
+        if exc_cls == "login"
+        else BilibiliRequestBlockedError("B 站接口触发风控拦截（HTTP 412）")
+    )
+    provider = BilibiliProvider()
+    download_mock = Mock(side_effect=AssertionError("should not download audio without cached Whisper model"))
+    monkeypatch.setattr(provider, "fetch_captions", Mock(side_effect=err))
+    monkeypatch.setattr(provider, "download_audio", download_mock)
+    monkeypatch.setattr(asr, "_is_model_cached", lambda _size: False)
+    monkeypatch.setattr(asr, "_MODELS", {})
+    monkeypatch.setattr(registry, "get_provider", lambda platform: provider)
+
+    with TestClient(app) as client:
+        created = client.post("/api/videos", json={"url": "BV1xx411c7mD", "language_code": "ru"})
+        assert created.status_code == 200
+        vid = created.json()["id"]
+        detail = client.get(f"/api/videos/{vid}").json()
+        video = detail["video"]
+        assert video["caption_state"] == "failed"
+        assert video["caption_error_code"] == expected_code
+        assert "SESSDATA" in video["caption_message"]
+        assert "导入" in video["caption_message"]
+        assert download_mock.call_count == 0
+
+
+def test_whisper_model_probes_hf_and_falls_back_to_mirror_even_from_gpu(monkeypatch):
+    import sys
+    import types
+    import huggingface_hub.constants as hf_constants
+    import huggingface_hub.hf_api as hf_api
+
+    monkeypatch.setattr(hf_constants, "ENDPOINT", hf_constants.ENDPOINT)
+    monkeypatch.setattr(hf_api.api, "endpoint", hf_api.api.endpoint)
+
+    # Case 1: huggingface.co unreachable -> immediately switches to hf-mirror before first WhisperModel call
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    monkeypatch.setattr(asr, "_MODELS", {})
+    monkeypatch.setattr(asr, "_detect_asr_device", lambda: ("cpu", "int8"))
+    monkeypatch.setattr(asr, "_is_huggingface_reachable", lambda timeout=4.0: False)
+
+    seen_calls: list[tuple[str, str, str | None]] = []
+
+    class FakeWhisperModel:
+        def __init__(self, size, device="cpu", compute_type="int8", cpu_threads=4):
+            import os
+
+            seen_calls.append((device, compute_type, os.environ.get("HF_ENDPOINT")))
+
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.WhisperModel = FakeWhisperModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+
+    m1 = asr.get_whisper_model("tiny")
+    assert isinstance(m1, FakeWhisperModel)
+    assert seen_calls == [("cpu", "int8", "https://hf-mirror.com")]
+    assert hf_constants.ENDPOINT == "https://hf-mirror.com"
+    assert hf_api.api.endpoint == "https://hf-mirror.com"
+
+    # Case 2: device != "cpu", probe succeeds, both CUDA & CPU fail on primary hub -> still retries on hf-mirror
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    monkeypatch.setattr(asr, "_MODELS", {})
+    monkeypatch.setattr(asr, "_detect_asr_device", lambda: ("cuda", "float16"))
+    monkeypatch.setattr(asr, "_is_huggingface_reachable", lambda timeout=4.0: True)
+    seen_calls.clear()
+
+    class FlakyThenMirrorWhisperModel:
+        def __init__(self, size, device="cpu", compute_type="int8", cpu_threads=4):
+            import os
+
+            ep = os.environ.get("HF_ENDPOINT")
+            seen_calls.append((device, compute_type, ep))
+            if ep != "https://hf-mirror.com":
+                raise RuntimeError(f"primary hub failed on {device}")
+
+    fake_fw.WhisperModel = FlakyThenMirrorWhisperModel  # type: ignore[attr-defined]
+    m2 = asr.get_whisper_model("tiny")
+    assert isinstance(m2, FlakyThenMirrorWhisperModel)
+    assert seen_calls == [
+        ("cuda", "float16", None),
+        ("cpu", "int8", None),
+        ("cpu", "int8", "https://hf-mirror.com"),
+    ]
+
+
+def test_network_timeout_caption_error_is_platform_neutral():
+    from app.services.youtube import CaptionTimeout, classify_caption_error
+
+    code, msg = classify_caption_error(CaptionTimeout("timed out"))
+    assert code == "NETWORK_TIMEOUT"
+    assert "YouTube" not in msg
+    assert "手动导入字幕" in msg

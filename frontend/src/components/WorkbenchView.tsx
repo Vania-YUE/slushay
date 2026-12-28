@@ -2283,13 +2283,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   {(() => {
                     const fb = video.caption_diagnostics?.fallback_reason || '';
                     const isBili = video.source_platform === 'bilibili';
-                    const isBiliAuthOrBlock =
-                      isBili &&
-                      (video.caption_error_code === 'LOGIN_REQUIRED' ||
-                        video.caption_error_code === 'REQUEST_BLOCKED' ||
-                        fb.startsWith('LOGIN_REQUIRED') ||
-                        fb.startsWith('REQUEST_BLOCKED') ||
-                        (video.caption_message || '').includes('SESSDATA'));
                     const isBlockedOrRestricted =
                       video.caption_error_code === 'REQUEST_BLOCKED' ||
                       video.caption_error_code === 'LOGIN_REQUIRED' ||
@@ -2341,13 +2334,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                               {starting ? '正在切换…' : `切换为${LANG_META[detectedMismatchLang].zhName}并获取`}
                             </button>
                           )}
-                          {isBiliAuthOrBlock && (
+                          {isBili ? (
                             <>
                               <button
                                 type="button"
                                 onClick={() => onOpenSettings('sync')}
-                                className="px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
-                                style={{ backgroundColor: 'var(--accent)' }}
+                                className={!detectedMismatchLang
+                                  ? 'px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer'
+                                  : 'px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer'}
+                                style={!detectedMismatchLang
+                                  ? { backgroundColor: 'var(--accent)' }
+                                  : { borderColor: 'var(--border-subtle)' }}
                               >
                                 <Settings size={13} />
                                 配置 B 站 SESSDATA
@@ -2358,11 +2355,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                                 className="px-3 py-1.5 rounded border text-xs cursor-pointer"
                                 style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
                               >
-                                上传字幕文件
+                                导入字幕 / 粘贴文本
                               </button>
                             </>
-                          )}
-                          {isYouTube && (
+                          ) : isYouTube ? (
                             <button
                               type="button"
                               onClick={() => openImportModal('youtube_transcript')}
@@ -2375,15 +2371,24 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                             >
                               {isBlockedOrRestricted ? '粘贴文字记录（5 秒恢复）' : '粘贴 YouTube 文字记录'}
                             </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openImportModal('file')}
+                              className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                              style={{ borderColor: 'var(--border-subtle)' }}
+                            >
+                              导入字幕 / 粘贴文本
+                            </button>
                           )}
                           <button
                             type="button"
                             disabled={starting || pollingActive}
                             onClick={() => void runRepair('refetch_captions', true)}
-                            className={detectedMismatchLang || isBiliAuthOrBlock || (isYouTube && isBlockedOrRestricted)
+                            className={detectedMismatchLang || isBili || (isYouTube && isBlockedOrRestricted)
                               ? 'px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50'
                               : 'px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50'}
-                            style={detectedMismatchLang || isBiliAuthOrBlock || (isYouTube && isBlockedOrRestricted)
+                            style={detectedMismatchLang || isBili || (isYouTube && isBlockedOrRestricted)
                               ? { borderColor: 'var(--border-subtle)' }
                               : { backgroundColor: 'var(--accent)' }}
                           >
@@ -3251,7 +3256,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </div>}
             {sentences.length > 0 && !isReadOnlyContent && <div className="caption-actions" role="group" aria-label="字幕管理">
             {readingOptions && <button
-              onClick={() => openImportModal('youtube_transcript')} data-tip="手动添加字幕" aria-label="导入字幕"
+              onClick={() => openImportModal(video.source_platform && video.source_platform !== 'youtube' ? 'file' : 'youtube_transcript')} data-tip="手动添加字幕" aria-label="导入字幕"
               className="px-2.5 py-1 rounded border flex items-center gap-1 cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)' }}
             >

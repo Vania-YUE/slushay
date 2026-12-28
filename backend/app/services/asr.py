@@ -10,11 +10,39 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+import httpx
+
 from app.db import get_db_path
 from app.services.captions import ParsedCue, TimedWord, clean_caption_text, norm_match_token
 
 _MODEL_LOCK = threading.Lock()
 _MODELS: dict[str, Any] = {}
+_HF_MIRROR_URL = "https://hf-mirror.com"
+
+
+def _apply_hf_mirror() -> None:
+    os.environ["HF_ENDPOINT"] = _HF_MIRROR_URL
+    try:
+        import huggingface_hub.constants as hf_constants
+
+        hf_constants.ENDPOINT = _HF_MIRROR_URL
+    except Exception:
+        pass
+    try:
+        import huggingface_hub.hf_api as hf_api
+
+        if getattr(hf_api, "api", None) is not None:
+            hf_api.api.endpoint = _HF_MIRROR_URL
+    except Exception:
+        pass
+
+
+def _is_huggingface_reachable(timeout: float = 4.0) -> bool:
+    try:
+        resp = httpx.head("https://huggingface.co", timeout=timeout, follow_redirects=False)
+        return resp.status_code < 500
+    except Exception:
+        return False
 
 
 class AudioDownloadError(RuntimeError):
@@ -67,7 +95,7 @@ def get_asr_capabilities() -> dict[str, Any]:
     except Exception:
         pass
     device, compute_type = _detect_asr_device()
-    cached = _is_model_cached(size) if fw_installed else False
+    cached = (size in _MODELS or _is_model_cached(size)) if fw_installed else False
     return {
         "installed": fw_installed and av_installed,
         "faster_whisper": fw_installed,
@@ -99,22 +127,30 @@ def get_whisper_model(model_size: str | None = None):
         except ImportError as exc:
             raise TranscriptionUnavailableError("本地语音转写模块 (faster-whisper) 未安装") from exc
 
+        if not os.environ.get("HF_ENDPOINT") and not _is_huggingface_reachable(timeout=4.0):
+            _apply_hf_mirror()
+
         device, compute_type = _detect_asr_device()
         threads = min(8, max(2, os.cpu_count() or 4))
+        last_exc: Exception | None = None
         try:
             model = WhisperModel(size, device=device, compute_type=compute_type, cpu_threads=threads)
         except Exception as exc:
-            # Retry once with CPU int8 or HuggingFace mirror when GPU or primary hub fails
-            try:
-                if device != "cpu":
+            last_exc = exc
+            model = None
+            if device != "cpu":
+                try:
                     model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
-                elif not os.environ.get("HF_ENDPOINT"):
-                    os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+                except Exception as exc_cpu:
+                    last_exc = exc_cpu
+            if model is None and not os.environ.get("HF_ENDPOINT"):
+                _apply_hf_mirror()
+                try:
                     model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
-                else:
-                    raise
-            except Exception as exc2:
-                raise TranscriptionUnavailableError(f"无法加载本地语音识别模型 ({size}): {exc2}") from exc2
+                except Exception as exc_mirror:
+                    last_exc = exc_mirror
+            if model is None:
+                raise TranscriptionUnavailableError(f"无法加载本地语音识别模型 ({size}): {last_exc}") from last_exc
         _MODELS[size] = model
         return model
 
