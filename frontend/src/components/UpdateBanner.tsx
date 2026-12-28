@@ -288,7 +288,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
                 type="button"
                 className="update-topbar-close"
                 aria-label="收起顶部更新通知栏"
-                title="收起通知栏（顶部蓝按钮仍保留）"
+                title="收起通知栏（顶栏更新按钮仍保留）"
                 onClick={onDismissSession}
               >
                 <X size={15} />
@@ -343,8 +343,9 @@ export const UpdateHeaderPill: React.FC<UpdateHeaderPillProps> = ({
         aria-label={`更新到新版本 v${status.latest_version}`}
         data-tip={`发现新版本 v${status.latest_version}（当前 v${status.current_version}），点击前往下载`}
       >
-        <span>{compact ? `更新 v${status.latest_version}` : `更新 v${status.latest_version}`}</span>
-        <ArrowRight size={14} aria-hidden="true" />
+        <span className="update-header-dot" aria-hidden="true" />
+        <span>{`更新 v${status.latest_version}`}</span>
+        <ArrowRight size={13} aria-hidden="true" />
       </a>
     );
   }
@@ -362,26 +363,49 @@ export const UpdateHeaderPill: React.FC<UpdateHeaderPillProps> = ({
     label = `更新至 v${status.latest_version}`;
   }
 
+  const isDone = status.state === 'done';
+  const pillClass = [
+    'update-header-pill',
+    compact ? 'is-compact' : '',
+    isActive || busy ? 'is-active' : '',
+    isDone ? 'is-done' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
     <button
       type="button"
-      className={`update-header-pill${compact ? ' is-compact' : ''}`}
+      className={pillClass}
       disabled={busy}
       aria-label={
-        status.state === 'done'
+        isDone
           ? `重启以更新至 v${targetVersion}`
           : `一键更新至 v${status.latest_version}`
       }
       data-tip={
-        status.state === 'done'
+        isDone
           ? `新版本 v${targetVersion} 已就绪，点击立即刷新重启`
           : `发现新版本 v${status.latest_version}（当前 v${status.current_version}），点击立即更新`
       }
       onClick={() => void handleClick()}
     >
-      {(isActive || busy) && <Loader2 size={13} className="update-spin" aria-hidden="true" />}
+      {isActive && (
+        <span
+          className="update-header-pill-fill"
+          style={{ width: `${Math.min(100, Math.max(4, status.progress))}%` }}
+          aria-hidden="true"
+        />
+      )}
+      {isActive || busy ? (
+        <Loader2 size={13} className="update-spin" aria-hidden="true" />
+      ) : isDone ? (
+        <RefreshCw size={12} aria-hidden="true" />
+      ) : (
+        <span className="update-header-dot" aria-hidden="true" />
+      )}
       <span>{label}</span>
-      {!isActive && !busy && <ArrowRight size={14} aria-hidden="true" />}
+      {!isActive && !busy && !isDone && <ArrowRight size={13} aria-hidden="true" />}
     </button>
   );
 };
