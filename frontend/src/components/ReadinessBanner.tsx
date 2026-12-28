@@ -239,7 +239,7 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                     ? `${stress?.message || '构建中…'} (${stress?.progress ?? 0}%)`
                     : stress?.state === 'error'
                       ? stress.message || '构建失败，可重试'
-                      : '未构建（影响权威重音标注）'}
+                      : '未构建'}
                 </span>
               </div>
               <div className="readiness-item-ops">
@@ -272,8 +272,8 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                             !openrussian?.installed ? '未装OpenRussian俄英' : '',
                           ]
                             .filter(Boolean)
-                            .join('、') + '（安装后点词秒出中文）'
-                        : '当前语言未装离线中文词库（安装后点词秒开）'}
+                            .join('、')
+                        : '当前语言未装离线中文词库'}
                 </span>
               </div>
               <div className="readiness-item-ops">
@@ -310,7 +310,7 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                     <strong>B 站字幕配置（SESSDATA）</strong>：
                     {biliSuccess
                       ? biliSuccess
-                      : '墙内直连导 B 站 CC 字幕需一次性填入本人 SESSDATA（仅存本机，不上传）'}
+                      : '未配置，导入 B 站 CC 字幕时需填写'}
                   </span>
                 </div>
                 {!bili?.configured && (
@@ -393,8 +393,8 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                 <span>
                   <strong>翻译引擎</strong>：
                   {tr.mode === 'builtin_free'
-                    ? '未配置付费 API Key，当前使用内置免费翻译兜底（免 Key）'
-                    : '未配置 API Key 且已关闭免费兜底，整句与查词暂不自动翻译'}
+                    ? '当前使用内置免费翻译兜底'
+                    : '未配置 API Key 且已关闭免费兜底'}
                 </span>
               </div>
               <div className="readiness-item-ops">

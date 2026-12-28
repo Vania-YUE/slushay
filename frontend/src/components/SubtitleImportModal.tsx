@@ -259,7 +259,6 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
               ) : (
                 <div>正在检测本地转写模块状态…</div>
               )}
-              <p>仅上传有权使用的音视频。文件将在服务器上转写。</p>
             </div>
 
             <div className="flex items-center gap-3">
@@ -355,7 +354,6 @@ export const SubtitleImportModal: React.FC<SubtitleImportModalProps> = ({
                 </div>
                 {showHelpers && (
                   <div className="pt-1.5 border-t flex flex-wrap items-center gap-3 text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                    <span>以下工具会打开第三方网站导出 SRT：</span>
                     <a href="https://downsub.com/" target="_blank" rel="noreferrer" className="underline inline-flex items-center gap-1">
                       DownSub <ExternalLink size={11} />
                     </a>

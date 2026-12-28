@@ -357,9 +357,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <div className="min-w-0 flex-1">
                   <div className="font-medium">内置免费翻译兜底（免 API Key）</div>
-                  <div className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                    未配置付费 AI Key 时，整句翻译与点词释义自动走内置免费翻译引擎（builtin_gtx）；配置自己的模型后将优先使用 AI 翻译。
-                  </div>
                 </div>
                 <button
                   type="button"
@@ -544,11 +541,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-medium flex items-center gap-1.5">
                     <HardDrive size={15} style={{ color: 'var(--accent)' }} />
-                    本地离线词典（按需下载，点词秒开）
+                    本地离线词典
                   </div>
-                  <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    DeepL 为云端引擎，可在「AI 翻译接口」一键接入 Free API
-                  </span>
                 </div>
                 {localPacks.map((pack) => {
                   const busy = pack.state === 'downloading' || pack.state === 'indexing';
@@ -581,9 +575,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 ? `${pack.entry_count.toLocaleString()} 词条 · ${pack.disk_size_mb} MB`
                                 : `约 ${pack.approx_size_mb} MB`}
                             </span>
-                          </div>
-                          <div className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                            {pack.description}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0 text-xs">
@@ -879,9 +870,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   )}
                 </div>
-                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  仅发往 bilibili.com 用于获取需登录的 CC 字幕或缓解 412 风控拦截，服务端不回显明文。
-                </p>
                 {biliNotice && (
                   <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
                     <CheckCircle2 size={14} />

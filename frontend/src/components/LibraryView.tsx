@@ -971,13 +971,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {resolvedMeta?.thumbnail_url && <img src={resolvedMeta.thumbnail_url} alt="" />}
                 <div className="meta-preview-info">
                   <strong>
-                    {resolvedMeta?.title || '正在获取 YouTube 视频标题与封面…'}
+                    {resolvedMeta?.title || '正在获取 YouTube 视频信息…'}
                   </strong>
-                  <span>
-                    {resolvedMeta?.title
-                      ? [resolvedMeta.channel || 'YouTube', resolvedMeta.duration_ms > 0 ? formatMs(resolvedMeta.duration_ms) : '导入字幕后自动补全时长'].join(' · ')
-                      : '将自动填充标题与封面'}
-                  </span>
+                  {resolvedMeta?.title && (
+                    <span>
+                      {[resolvedMeta.channel || 'YouTube', resolvedMeta.duration_ms > 0 ? formatMs(resolvedMeta.duration_ms) : '']
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  )}
                 </div>
               </div>
             )}

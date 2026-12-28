@@ -3291,9 +3291,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           )}
           {video.channel === 'Слушай Built-in Fixture' && !localFile && (
             <div className="study-fixture sample-help flex items-center justify-between gap-2">
-              <span>示例字幕与视频原声不同步。{sentences.length > 0 && (supportsStress
-                ? '断句或重音有误？点击对应按钮。'
-                : '断句有误？点击预览。')}</span>
+              <span>示例字幕与视频原声不同步。</span>
               {sentences.length > 0 && (
                 <div className="flex items-center gap-3 shrink-0">
                   <button type="button" className="underline cursor-pointer" onClick={() => void openUpgradePreview()}>
