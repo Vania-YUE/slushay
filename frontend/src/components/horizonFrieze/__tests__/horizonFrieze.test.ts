@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TROIKA_CYCLE_SPAN, getLightStagePalette, stepTroikaMotion } from '../HorizonPixelFrieze';
 import {
+  ARKADINA_SPRITE,
   CATHERINE_THRONE,
   DOSTOEVSKY_GIANT,
   DOSTOEVSKY_NORMAL,
@@ -9,6 +10,7 @@ import {
   HORIZON_SCENES,
   IGLA_STRANGER,
   LENSKY_DUELIST,
+  NINA_SPRITE,
   ONEGIN_DUELIST,
   PAWNBROKER_SPRITE,
   RASKOLNIKOV_SPRITE,
@@ -39,6 +41,8 @@ const ALL_MATRICES: Record<string, HorizonSpriteMatrix> = {
   DOSTOEVSKY_GIANT,
   DOSTOEVSKY_WARDROBE,
   TREPLEV_SPRITE,
+  NINA_SPRITE,
+  ARKADINA_SPRITE,
 };
 
 describe('horizonScenes panoramic Russian cultural sprites & dialogues', () => {

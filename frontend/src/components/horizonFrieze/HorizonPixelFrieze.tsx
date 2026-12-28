@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { preferences } from '../../api/session';
 import {
+  ARKADINA_SPRITE,
   CATHERINE_THRONE,
   DOSTOEVSKY_GIANT,
   DOSTOEVSKY_NORMAL,
@@ -10,6 +11,7 @@ import {
   HORIZON_SCENES,
   IGLA_STRANGER,
   LENSKY_DUELIST,
+  NINA_SPRITE,
   ONEGIN_DUELIST,
   PAWNBROKER_SPRITE,
   RASKOLNIKOV_SPRITE,
@@ -269,7 +271,6 @@ function renderCatherineScene(
 ): void {
   const tSec = elapsedMs / 1000;
   const saluting = stage > 0 && stageElapsedMs < 2700;
-  const stepRatio = saluting ? easeOutCubic(stageElapsedMs / 320) : 0;
 
   // Winter Palace St. George Hall fluted Baroque colonnade arches in subtle background
   const archFill = dark ? 'rgba(218, 206, 178, 0.08)' : 'rgba(110, 92, 62, 0.24)';
@@ -338,12 +339,12 @@ function renderCatherineScene(
     ctx.fillRect(mx, my, 1, 1);
   }
 
-  // Left: Catherine II on sculpted Baroque crimson-velvet & gold throne (36x28)
+  // Left: Catherine II stays completely regal and motionless on her Baroque throne (always frame 0!)
   drawGroundShadow(ctx, 8, 28, dark);
-  drawSprite(ctx, CATHERINE_THRONE, saluting ? 1 : 0, 8, BASELINE_Y, 0);
+  drawSprite(ctx, CATHERINE_THRONE, 0, 8, BASELINE_Y, 0);
 
-  // 18th-century Regimental Drummer (барабанщик) at x=108 beating a brisk roll during salute
-  const drumX = 108 - Math.round(stepRatio * 3);
+  // 18th-century Regimental Drummer (барабанщик) stationed in place at x=108; beats drum only when saluting
+  const drumX = 108;
   const drumBeat = saluting ? Math.floor(elapsedMs / 95) % 2 : 0;
   drawGroundShadow(ctx, drumX, 8, dark);
   // Tricorne + head + green-red coat
@@ -361,7 +362,7 @@ function renderCatherineScene(
   ctx.fillStyle = '#1c2020';
   ctx.fillRect(drumX + 2, BASELINE_Y - 2, 2, 2);
   ctx.fillRect(drumX + 5, BASELINE_Y - 2, 2, 2);
-  // Brass regimental snare drum strapped at waist + animated drumsticks
+  // Brass regimental snare drum strapped at waist + animated drumsticks only on click
   ctx.fillStyle = '#d9a43e';
   ctx.fillRect(drumX - 3, BASELINE_Y - 9, 5, 4);
   ctx.fillStyle = '#f2ead8';
@@ -369,19 +370,18 @@ function renderCatherineScene(
   ctx.fillStyle = '#8c222a';
   ctx.fillRect(drumX - 2, BASELINE_Y - 8, 1, 2);
   ctx.fillRect(drumX, BASELINE_Y - 8, 1, 2);
-  // Drumsticks alternating rapidly when saluting
   ctx.fillStyle = '#e8d8b5';
   ctx.fillRect(drumX - 2, BASELINE_Y - 11 + drumBeat, 3, 1);
   ctx.fillRect(drumX, BASELINE_Y - 10 - drumBeat, 2, 1);
 
-  // Center-right: Imperial 18th-century regimental flag-bearer
-  const flagX = 136 - Math.round(stepRatio * 4);
-  const wave = Math.floor(elapsedMs / 180) % 2;
+  // Center-right: Imperial 18th-century regimental flag-bearer stationed in place at x=136
+  const flagX = 136;
+  const wave = saluting ? Math.floor(elapsedMs / 150) % 2 : 0;
   ctx.fillStyle = '#a87d36';
   ctx.fillRect(flagX + 2, 4, 1, BASELINE_Y - 4);
   ctx.fillStyle = '#f4d374';
   ctx.fillRect(flagX + 1, 2, 3, 2);
-  const flagDrop = saluting ? 2 : 0;
+  const flagDrop = saluting ? 1 : 0;
   ctx.fillStyle = '#202226';
   ctx.fillRect(flagX + 3, 5 + flagDrop, 12, 2);
   ctx.fillRect(flagX + 15, 5 + flagDrop + wave, 6, 2);
@@ -401,18 +401,18 @@ function renderCatherineScene(
   drawGroundShadow(ctx, flagX - 2, 10, dark);
   drawSprite(ctx, GUARD_SOLDIER, 0, flagX - 5, BASELINE_Y, 0);
 
-  // Right: 3 Imperial Guard soldiers (Preobrazhensky regiment)
+  // Right: 3 Imperial Guard soldiers — completely still at idle; cheer & raise arms IN PLACE when clicked (zero forward shift!)
   const soldierXs = [174, 206, 238];
   for (let i = 0; i < soldierXs.length; i += 1) {
-    const sx = soldierXs[i] - Math.round(stepRatio * 6);
-    const bob = !saluting && (elapsedMs + i * 240) % 1200 > 600 ? -1 : 0;
+    const sx = soldierXs[i];
+    const cheerHop = saluting && Math.floor((stageElapsedMs + i * 90) / 180) % 2 === 0 ? -1 : 0;
     drawGroundShadow(ctx, sx + 2, 10, dark);
-    drawSprite(ctx, GUARD_SOLDIER, saluting ? 1 : 0, sx, BASELINE_Y, bob);
+    drawSprite(ctx, GUARD_SOLDIER, saluting ? 1 : 0, sx, BASELINE_Y, cheerHop);
     // Crisp metallic glint along raised bayonet during «На караул!»
-    if (saluting && stageElapsedMs > 220 && stageElapsedMs < 900) {
-      const glintY = Math.floor(((stageElapsedMs - 220) / 680) * 6);
+    if (saluting && stageElapsedMs > 180 && stageElapsedMs < 1100) {
+      const glintY = Math.floor(((stageElapsedMs - 180) / 920) * 6);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(sx + 5, BASELINE_Y - 21 + glintY, 1, 1);
+      ctx.fillRect(sx + 5, BASELINE_Y - 21 + glintY + cheerHop, 1, 1);
     }
   }
 
@@ -766,7 +766,7 @@ function renderTsoiIglaScene(
     }
   }
 
-  // Warm lighter glow illuminating both coats & nearby snowflakes on Stage 2
+  // Warm lighter glow + flint sparks illuminating both coats on Stage 2
   if (stage === 2 && tsoiFrame === 1) {
     const flick = Math.floor(elapsedMs / 95) % 2;
     ctx.fillStyle = dark
@@ -777,6 +777,12 @@ function renderTsoiIglaScene(
       ? `rgba(255, 224, 132, ${flick === 0 ? 0.24 : 0.14})`
       : `rgba(255, 212, 84, ${flick === 0 ? 0.46 : 0.32})`;
     ctx.fillRect(tsoiX + 10, BASELINE_Y - 20, 7, 7);
+    if (stageElapsedMs > 550 && stageElapsedMs < 1150) {
+      const sp = (stageElapsedMs - 550) / 600;
+      ctx.fillStyle = '#fff5b8';
+      ctx.fillRect(Math.round(tsoiX + 13 + sp * 4), Math.round(BASELINE_Y - 19 - sp * 4), 1, 1);
+      ctx.fillRect(Math.round(tsoiX + 11 - sp * 2), Math.round(BASELINE_Y - 20 - sp * 3), 1, 1);
+    }
   }
 
   // Rising cigarette smoke + subtle stardust glints on boots («Звёздная пыль — на сапогах») on Stage 4
@@ -990,9 +996,14 @@ function renderTroikaScene(
     }
   }
 
-  // Golden speed wind-streaks & Valdai bell chime notes above the duga arch when boosting
+  // Golden speed wind-streaks, crisp whip-crack spark & Valdai bell chime notes when boosting
   if (boosting) {
     const p = stageElapsedMs / 2200;
+    if (stageElapsedMs < 380 && Math.floor(elapsedMs / 90) % 2 === 0) {
+      ctx.fillStyle = dark ? '#fff4a8' : '#d97706';
+      ctx.fillRect(sleighX + 26, BASELINE_Y - 21, 3, 1);
+      ctx.fillRect(sleighX + 27, BASELINE_Y - 22, 1, 3);
+    }
     ctx.fillStyle = dark
       ? `rgba(246, 210, 114, ${0.42 * boostFactor})`
       : `rgba(198, 126, 16, ${0.65 * boostFactor})`;
@@ -1019,8 +1030,9 @@ function renderCrimePunishmentScene(
   dark: boolean,
 ): void {
   const tSec = elapsedMs / 1000;
-  const aftermath = stage === 3 && stageElapsedMs >= 220;
-  const cutFlash = stage === 3 && stageElapsedMs < 220;
+  const swingPhase = stage === 3 && stageElapsedMs < 160;
+  const cutFlash = stage === 3 && stageElapsedMs >= 160 && stageElapsedMs < 320;
+  const aftermath = stage === 3 && stageElapsedMs >= 320;
 
   // Subtle vertical yellow wallpaper accents & floorboard wainscoting
   ctx.fillStyle = aftermath
@@ -1032,28 +1044,34 @@ function renderCrimePunishmentScene(
   ctx.fillStyle = dark ? 'rgba(136, 110, 70, 0.18)' : 'rgba(116, 86, 44, 0.36)';
   ctx.fillRect(10, BASELINE_Y - 5, 260, 1);
 
-  // Left: tenement entrance door (x=10..30) with hanging brass tin doorbell (колокольчик)
+  // Left: tenement entrance door (x=10..30) slightly ajar in Stage 0..1 with ringing tin doorbell (колокольчик)
   ctx.fillStyle = dark ? '#2d231c' : '#6e5846';
   ctx.fillRect(10, 6, 18, BASELINE_Y - 6);
   ctx.fillStyle = dark ? '#3f3126' : '#8a705a';
   ctx.fillRect(12, 9, 14, 11);
   ctx.fillRect(12, 23, 14, 12);
+  // Subtle dark stairwell crack along right door jamb
+  if (stage <= 1) {
+    ctx.fillStyle = dark ? '#0b0c10' : '#3a332e';
+    ctx.fillRect(28, 6, stage === 1 && stageElapsedMs < 650 ? 3 : 1, BASELINE_Y - 6);
+  }
   // Brass doorknob & tin doorbell
   ctx.fillStyle = '#d9b154';
   ctx.fillRect(24, 21, 2, 2);
   const bellShake =
-    (stage === 1 && stageElapsedMs < 750) || (stage === 3 && stageElapsedMs > 240 && stageElapsedMs < 900)
+    (stage === 1 && stageElapsedMs < 800) || (aftermath && stageElapsedMs > 520 && stageElapsedMs < 1400)
       ? (Math.floor(elapsedMs / 75) % 2 === 0 ? -1 : 1)
       : 0;
   ctx.fillStyle = '#c89b44';
   ctx.fillRect(27 + bellShake, 9, 3, 3);
   if (bellShake !== 0) {
-    ctx.fillStyle = dark ? 'rgba(246, 214, 128, 0.65)' : 'rgba(168, 122, 36, 0.65)';
+    ctx.fillStyle = dark ? 'rgba(246, 214, 128, 0.72)' : 'rgba(168, 112, 20, 0.8)';
     ctx.fillRect(32, 9, 1, 2);
     ctx.fillRect(34, 8, 1, 4);
+    ctx.fillRect(36, 9, 1, 2);
   }
 
-  // Center-left: tall wall pendulum clock (stops dead at Stage 3!)
+  // Center-left: tall wall pendulum clock (slows in tense Stage 2, freezes completely in Stage 3!)
   ctx.fillStyle = dark ? '#3a2b20' : '#6c523c';
   ctx.fillRect(98, 5, 9, 15);
   ctx.fillStyle = '#ebe4d3';
@@ -1061,17 +1079,28 @@ function renderCrimePunishmentScene(
   ctx.fillStyle = '#1d1a18';
   ctx.fillRect(102, 8, 1, 2);
   ctx.fillRect(102, 9, 2, 1);
-  const pendSwing = aftermath ? 0 : Math.round(Math.sin(tSec * 4.2));
+  const pendRate = stage === 2 ? 2.1 : 4.2;
+  const pendSwing = aftermath ? 0 : Math.round(Math.sin(tSec * pendRate));
   ctx.fillStyle = '#d9b154';
   ctx.fillRect(102 + pendSwing, 13, 1, 5);
   ctx.fillRect(101 + pendSwing, 17, 3, 2);
 
+  // Corner brass icon lampada (лампада, authentic Dostoevsky room detail) glowing near right wall
+  ctx.fillStyle = '#b9882c';
+  ctx.fillRect(236, 4, 1, 4);
+  ctx.fillRect(235, 8, 3, 2);
+  const lampFlick = Math.floor(elapsedMs / (aftermath ? 90 : 210)) % 2;
+  ctx.fillStyle = lampFlick === 0 ? '#ffcf5c' : '#ff9f38';
+  ctx.fillRect(236, 7, 1, 1);
+  ctx.fillStyle = dark ? 'rgba(255, 198, 92, 0.14)' : 'rgba(226, 148, 28, 0.24)';
+  ctx.fillRect(234, 5, 5, 5);
+
   // Right: St. Petersburg apartment window & slanted July evening sunbeam
-  ctx.fillStyle = dark ? '#2a333d' : '#738290';
+  ctx.fillStyle = dark ? '#2a333d' : '#5e6f80';
   ctx.fillRect(246, 4, 24, 22);
   ctx.fillStyle = aftermath
-    ? (dark ? 'rgba(98, 124, 156, 0.34)' : 'rgba(128, 148, 172, 0.45)')
-    : (dark ? 'rgba(246, 218, 148, 0.38)' : 'rgba(255, 242, 202, 0.78)');
+    ? (dark ? 'rgba(98, 124, 156, 0.34)' : 'rgba(116, 138, 164, 0.52)')
+    : (dark ? 'rgba(246, 218, 148, 0.38)' : 'rgba(255, 242, 202, 0.85)');
   ctx.fillRect(248, 6, 9, 8);
   ctx.fillRect(259, 6, 9, 8);
   ctx.fillRect(248, 16, 9, 8);
@@ -1098,16 +1127,17 @@ function renderCrimePunishmentScene(
     ctx.fillRect(mx, my, 1, 1);
   }
 
-  // Pawn table with brass candlestick + ironbound wooden chest (сундук)
-  ctx.fillStyle = dark ? '#3e2d22' : '#735742';
+  // Pawn table with flickering brass candlestick + ironbound wooden chest (сундук)
+  ctx.fillStyle = dark ? '#3e2d22' : '#6e503a';
   ctx.fillRect(200, BASELINE_Y - 9, 20, 2);
   ctx.fillRect(202, BASELINE_Y - 7, 2, 7);
   ctx.fillRect(216, BASELINE_Y - 7, 2, 7);
-  // Candlestick on table
   ctx.fillStyle = '#d4a644';
   ctx.fillRect(208, BASELINE_Y - 12, 3, 3);
   ctx.fillStyle = '#f2ede0';
   ctx.fillRect(209, BASELINE_Y - 15, 1, 3);
+  ctx.fillStyle = aftermath && lampFlick === 0 ? '#ff9f38' : '#ffe885';
+  ctx.fillRect(209 + (aftermath ? lampFlick : 0), BASELINE_Y - 16, 1, 1);
   // Ironbound chest under window
   ctx.fillStyle = dark ? '#33251d' : '#5e4638';
   ctx.fillRect(226, BASELINE_Y - 8, 18, 8);
@@ -1115,82 +1145,119 @@ function renderCrimePunishmentScene(
   ctx.fillRect(226, BASELINE_Y - 6, 18, 1);
   ctx.fillRect(234, BASELINE_Y - 5, 2, 2);
 
-  // Character positions & animation frames across stages 0..3
-  let raskX = 44;
+  // Rich multi-beat character choreography across stages 0..3
+  let raskX = 42;
   let raskFrame = 0;
-  let pawnX = 182;
+  let pawnX = 184;
   let pawnFrame = 0;
   let pawnAlpha = 1;
+  let pawnTugY = 0;
 
   if (stage === 1) {
-    const p = easeOutCubic(stageElapsedMs / 900);
-    raskX = 44 + p * 88; // -> 132
-    raskFrame = p < 0.94 && Math.floor(elapsedMs / 150) % 2 === 1 ? 1 : 0;
-    pawnFrame = p > 0.68 ? 1 : 0;
+    // Raskolnikov steps in across creaking floorboards; Pawnbroker steps slightly forward, takes pledge, then turns to window light!
+    const p = easeOutCubic(stageElapsedMs / 880);
+    raskX = 42 + p * 90; // -> 132
+    raskFrame = p < 0.94 && Math.floor(elapsedMs / 145) % 2 === 1 ? 1 : 0;
+    if (stageElapsedMs < 760) {
+      pawnX = 184 - easeOutCubic(stageElapsedMs / 550) * 6; // -> 178 cautious step forward
+      pawnFrame = 0;
+    } else {
+      pawnX = 178 + easeOutCubic((stageElapsedMs - 760) / 360) * 6; // turns back toward sunlit window
+      pawnFrame = 1;
+      pawnTugY = Math.floor(elapsedMs / 240) % 2 === 0 ? 0 : -1;
+    }
   } else if (stage === 2) {
-    const p = easeOutCubic(stageElapsedMs / 650);
-    raskX = 132 + p * 30; // -> 162
-    raskFrame = p > 0.38 ? 2 : 0;
+    // Beat A (0..380ms): Reaches inside coat loop to draw hidden axe (frame 4)
+    // Beat B (380..820ms): Creeps forward behind her back while she tugs the ribbon
+    // Beat C (820ms+): Raises axe overhead (frame 2) with feverish heartbeat tension!
     pawnFrame = 1;
+    pawnTugY = Math.floor(elapsedMs / 220) % 2 === 0 ? 0 : -1;
+    if (stageElapsedMs < 380) {
+      raskX = 132;
+      raskFrame = 4;
+    } else if (stageElapsedMs < 820) {
+      const creepP = easeOutCubic((stageElapsedMs - 380) / 440);
+      raskX = 132 + creepP * 32; // -> 164
+      raskFrame = 4;
+    } else {
+      raskX = 164;
+      raskFrame = 2;
+    }
   } else if (stage === 3) {
-    raskX = 160;
-    raskFrame = cutFlash ? 2 : 3;
-    pawnFrame = 2;
-    pawnAlpha = cutFlash ? 0.85 : Math.max(0, 1 - (stageElapsedMs - 220) / 360);
+    raskX = 162;
+    if (swingPhase) {
+      raskFrame = 5; // Non-graphic downward silhouette swing
+      pawnFrame = 2;
+    } else if (cutFlash) {
+      raskFrame = 5;
+      pawnFrame = 2;
+      pawnAlpha = 0.75;
+    } else {
+      raskFrame = 3; // Hunched, lowered axe, shivering with guilt
+      pawnFrame = 2;
+      pawnAlpha = Math.max(0, 1 - (stageElapsedMs - 320) / 340);
+    }
   }
 
-  // Dramatic chiaroscuro shadow cast behind Raskolnikov during Stages 2..3
+  // Dramatic chiaroscuro shadow stretching behind Raskolnikov in Stages 2..3
   if (stage >= 2) {
-    ctx.fillStyle = dark ? 'rgba(8, 10, 14, 0.5)' : 'rgba(26, 30, 38, 0.16)';
-    ctx.fillRect(Math.round(raskX - 24), BASELINE_Y - 1, 26, 2);
+    const shadowLen = stage === 2 && stageElapsedMs >= 820 ? 32 : 24;
+    ctx.fillStyle = dark ? 'rgba(8, 10, 14, 0.54)' : 'rgba(26, 32, 42, 0.22)';
+    ctx.fillRect(Math.round(raskX - shadowLen), BASELINE_Y - 1, shadowLen + 2, 2);
   }
 
-  // Restrained aftermath props on floor (fallen brass key ring + unwrapped paper pledge — zero blood!)
+  // Animated fallen brass key-ring & unwrapped wooden pledge on floor in Stage 3 (zero blood!)
   if (aftermath) {
+    const dropP = easeOutCubic((stageElapsedMs - 320) / 320);
+    const keyBounce = dropP < 1 ? -Math.round(Math.sin(dropP * Math.PI) * 5) : 0;
     if (!dark) {
       ctx.fillStyle = 'rgba(54, 62, 72, 0.45)';
-      ctx.fillRect(pawnX + 4, BASELINE_Y, 5, 1);
+      ctx.fillRect(pawnX + 3, BASELINE_Y, 6, 1);
       ctx.fillRect(pawnX + 11, BASELINE_Y, 5, 1);
     }
     ctx.fillStyle = dark ? '#e6c258' : '#c68a14';
-    ctx.fillRect(pawnX + 4, BASELINE_Y - 2, 3, 2);
-    ctx.fillRect(pawnX + 7, BASELINE_Y - 1, 2, 1);
+    ctx.fillRect(pawnX + 3, BASELINE_Y - 2 + keyBounce, 3, 2);
+    ctx.fillRect(pawnX + 6, BASELINE_Y - 1 + keyBounce, 2, 1);
     ctx.fillStyle = dark ? '#e5dfd1' : '#ffffff';
     ctx.fillRect(pawnX + 11, BASELINE_Y - 2, 5, 2);
     ctx.fillStyle = '#7b5330';
     ctx.fillRect(pawnX + 12, BASELINE_Y - 1, 3, 1);
   }
 
-  // Draw Pawnbroker (fades cleanly into shadow in Stage 3 — 点到为止)
+  // Draw Pawnbroker (tugging ribbon in Stages 1..2; fades quietly into shadow in Stage 3)
   if (pawnAlpha > 0.04) {
     ctx.save();
     ctx.globalAlpha = pawnAlpha;
     drawGroundShadow(ctx, pawnX + 2, 10, dark);
-    drawSprite(ctx, PAWNBROKER_SPRITE, pawnFrame, pawnX, BASELINE_Y, 0);
+    drawSprite(ctx, PAWNBROKER_SPRITE, pawnFrame, pawnX, BASELINE_Y, pawnTugY);
     ctx.restore();
   }
 
-  // Draw Raskolnikov (subtle trembling shiver in Stage 3 conscience aftermath)
-  const shiverX = aftermath && Math.floor(elapsedMs / 190) % 2 === 0 ? 1 : 0;
+  // Draw Raskolnikov (shivers nervously in Stage 3 guilt aftermath)
+  const shiverX = aftermath && Math.floor(elapsedMs / 180) % 2 === 0 ? 1 : 0;
   const idleBob = stage === 0 && elapsedMs % 1300 > 650 ? -1 : 0;
   drawGroundShadow(ctx, raskX + 2, 11, dark);
   drawSprite(ctx, RASKOLNIKOV_SPRITE, raskFrame, raskX + shiverX, BASELINE_Y, idleBob);
 
-  // Subtle steel glint along the raised axe in Stage 2
-  if (stage === 2 && stageElapsedMs > 300 && stageElapsedMs < 1100) {
-    const glint = Math.floor(elapsedMs / 160) % 2;
-    if (glint === 0) {
+  // Subtle steel glint & feverish heartbeat pulse arcs when axe is raised (Stage 2, 820ms+)
+  if (stage === 2 && stageElapsedMs >= 820) {
+    if (Math.floor(elapsedMs / 160) % 2 === 0) {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(Math.round(raskX + 10), BASELINE_Y - 21, 1, 2);
     }
+    const pulse = (tSec * 2.4) % 1;
+    const pAlpha = Math.max(0, (1 - pulse) * (dark ? 0.5 : 0.65));
+    ctx.fillStyle = dark ? `rgba(235, 198, 120, ${pAlpha})` : `rgba(148, 88, 22, ${pAlpha})`;
+    ctx.fillRect(Math.round(raskX + 2 - pulse * 3), BASELINE_Y - 18, 1, 2);
+    ctx.fillRect(Math.round(raskX + 12 + pulse * 3), BASELINE_Y - 18, 1, 2);
   }
 
-  // Theatrical non-graphic monochrome silhouette flash (220ms cut-to-shadow — zero gore!)
+  // Theatrical non-graphic monochrome silhouette flash (160ms..320ms — zero gore!)
   if (cutFlash) {
-    const flashAlpha = 0.65 * (1 - stageElapsedMs / 220);
+    const flashAlpha = 0.68 * (1 - (stageElapsedMs - 160) / 160);
     ctx.fillStyle = `rgba(12, 14, 20, ${flashAlpha})`;
     ctx.fillRect(0, 0, HORIZON_W, HORIZON_H);
-    ctx.fillStyle = `rgba(235, 240, 248, ${flashAlpha * 0.85})`;
+    ctx.fillStyle = `rgba(235, 240, 248, ${flashAlpha * 0.9})`;
     for (let k = 0; k < 14; k += 1) {
       ctx.fillRect(Math.round(raskX + 8 + k), BASELINE_Y - 22 + k, 2, 1);
     }
@@ -1254,13 +1321,18 @@ function renderDostoevskyStudyScene(
   ctx.fillRect(68, BASELINE_Y - 10, 36, 2);
   ctx.fillRect(70, BASELINE_Y - 8, 3, 8);
   ctx.fillRect(99, BASELINE_Y - 8, 3, 8);
-  // Green baize tabletop & white manuscript sheets («Дневник писателя»)
+  // Green baize tabletop, inkwell (чернильница) & white manuscript sheets («Дневник писателя»)
   ctx.fillStyle = '#2d6247';
   ctx.fillRect(70, BASELINE_Y - 11, 32, 1);
   ctx.fillStyle = '#efe9d8';
-  ctx.fillRect(73, BASELINE_Y - 12, 11, 2);
+  ctx.fillRect(73, BASELINE_Y - 12, 10, 2);
   ctx.fillStyle = '#6c747a';
   ctx.fillRect(75, BASELINE_Y - 12, 6, 1);
+  // Dark glass inkwell right beside manuscript
+  ctx.fillStyle = '#1b222c';
+  ctx.fillRect(84, BASELINE_Y - 13, 2, 2);
+  ctx.fillStyle = '#8fa4ba';
+  ctx.fillRect(84, BASELINE_Y - 13, 1, 1);
   // Brass tea glass (подстаканник) with gentle steam
   ctx.fillStyle = '#d4a644';
   ctx.fillRect(87, BASELINE_Y - 14, 3, 3);
@@ -1303,21 +1375,33 @@ function renderDostoevskyStudyScene(
   let normalYOffset = 0;
   let penVisibleOnFloor = false;
   let penX = 205;
+  let penYOffset = 0;
   let strainShake = 0;
 
   if (stage === 0) {
-    // Calmly writing at desk
+    // Calmly dipping ink & writing at desk
     normalX = 56;
-    normalFrame = 0;
-    normalYOffset = Math.floor(elapsedMs / 360) % 2 === 0 ? 0 : -1;
+    normalFrame = Math.floor(elapsedMs / 420) % 2 === 0 ? 0 : 4;
+    normalYOffset = 0;
   } else if (stage === 1) {
-    // Pen rolls off desk across floorboards into dark gap under wardrobe; Dostoevsky chases it
-    const rollP = easeOutCubic(stageElapsedMs / 700);
+    // Pen tumbles off desk with a crisp bounce arc before rolling under the heavy wardrobe!
     penVisibleOnFloor = true;
-    penX = 84 + rollP * 121; // -> 205 (right under wardrobe!)
+    if (stageElapsedMs < 260) {
+      const fallP = stageElapsedMs / 260;
+      penX = 82 + fallP * 24; // -> 106
+      penYOffset = -Math.round((1 - fallP * fallP) * 11);
+    } else if (stageElapsedMs < 440) {
+      const bounceP = (stageElapsedMs - 260) / 180;
+      penX = 106 + bounceP * 22; // -> 128
+      penYOffset = -Math.round(Math.sin(bounceP * Math.PI) * 3);
+    } else {
+      const rollP = easeOutCubic((stageElapsedMs - 440) / 480);
+      penX = 128 + rollP * 77; // -> 205 (right under wardrobe!)
+      penYOffset = 0;
+    }
     const walkP = easeOutCubic(Math.max(0, stageElapsedMs - 140) / 860);
     normalX = 58 + walkP * 118; // -> 176
-    normalFrame = walkP < 0.92 ? 1 : 2;
+    normalFrame = walkP < 0.92 ? (Math.floor(elapsedMs / 120) % 2 === 0 ? 1 : 5) : 2;
   } else if (stage === 2) {
     // Adaptation climax: Veins bulge (0..420ms) -> POP! Suddenly grows GIANT & hoists the wardrobe!
     penVisibleOnFloor = true;
@@ -1335,33 +1419,43 @@ function renderDostoevskyStudyScene(
       strainShake = stageElapsedMs < 950 && Math.floor(elapsedMs / 70) % 2 === 0 ? 1 : 0;
     }
   } else if (stage === 3) {
-    // Wardrobe safely lowered; Dostoevsky back to normal holding the recovered pen aloft!
+    // Wardrobe safely lowered; Dostoevsky bends to scoop up the pen (0..300ms) then raises it triumphantly!
     const dropP = easeOutCubic(stageElapsedMs / 320);
     wardrobeYOffset = -Math.round((1 - dropP) * 8);
     wardrobeFrame = dropP < 0.6 ? 1 : 0;
     normalX = 172;
-    normalFrame = 3;
+    if (stageElapsedMs < 300) {
+      penVisibleOnFloor = true;
+      penX = 205 - easeOutCubic(stageElapsedMs / 300) * 18;
+      normalFrame = 2;
+    } else {
+      normalFrame = 3;
+    }
   } else if (stage === 4) {
-    // Walks calmly back to desk & sits down to keep writing!
+    // Walks briskly back to desk with alternating stride legs & sits down to keep writing!
     const walkBackP = easeOutCubic(stageElapsedMs / 920);
     normalX = 172 - walkBackP * 116; // -> 56
-    normalFrame = walkBackP < 0.95 ? 1 : 0;
-    normalYOffset = walkBackP >= 0.95 && Math.floor(elapsedMs / 280) % 2 === 0 ? -1 : 0;
+    normalFrame =
+      walkBackP < 0.95
+        ? (Math.floor(elapsedMs / 130) % 2 === 0 ? 1 : 5)
+        : (Math.floor(elapsedMs / 320) % 2 === 0 ? 0 : 4);
+    normalYOffset = 0;
   }
 
   // Draw ground shadow & gleaming fallen pen (вставочка) beneath wardrobe
   drawGroundShadow(ctx, wardrobeX + 1, 20, dark);
   if (penVisibleOnFloor) {
     const px = Math.round(penX);
+    const py = BASELINE_Y - 1 + penYOffset;
     ctx.fillStyle = '#6b4324';
-    ctx.fillRect(px, BASELINE_Y - 1, 3, 1);
+    ctx.fillRect(px, py, 3, 1);
     ctx.fillStyle = '#f8d25c';
-    ctx.fillRect(px + 3, BASELINE_Y - 1, 2, 1);
+    ctx.fillRect(px + 3, py, 2, 1);
     // Tiny sparkle on brass nib once under wardrobe or revealed by lift
-    if (px >= 200 && Math.floor(elapsedMs / 220) % 2 === 0) {
+    if (px >= 200 && penYOffset === 0 && Math.floor(elapsedMs / 220) % 2 === 0) {
       ctx.fillStyle = '#fff6c4';
-      ctx.fillRect(px + 3, BASELINE_Y - 3, 1, 1);
-      ctx.fillRect(px + 4, BASELINE_Y - 2, 1, 1);
+      ctx.fillRect(px + 3, py - 2, 1, 1);
+      ctx.fillRect(px + 4, py - 1, 1, 1);
     }
   }
 
@@ -1546,47 +1640,94 @@ function renderChekhovSeagullScene(
       }
     }
 
-    // Gliding white seagull over the moonlit lake in Stages 0..1
+    // Gliding white seagull over the moonlit lake in Stages 0..1 + Nina gracefully performing on Act I stage!
     if (stage <= 1) {
       const gx = Math.floor(148 + ((tSec * 22) % 116));
       const gy = Math.floor(11 + Math.sin(tSec * 2.8) * 2);
       const wing = Math.floor(elapsedMs / 190) % 2;
       drawSeagullGlyph(ctx, gx, gy, wing === 0, dark);
+
+      // Beloved Nina (NINA_SPRITE) reciting Konstantin's symbolist play right on the lakeside stage!
+      const ninaBob = stage === 1 && Math.floor(elapsedMs / 460) % 2 === 0 ? -1 : 0;
+      drawSprite(ctx, NINA_SPRITE, 0, 186, BASELINE_Y - 4, ninaBob);
     }
 
-    // Stage 2: Fallen white seagull at lakeside + Nina turning away toward Trigorin in distance
+    // Stage 2 (Act II): FULL shooting sequence! Aim rifle -> gunshot flash & smoke -> seagull shot down & flutters to Nina's feet!
     if (stage === 2) {
-      // Fallen white seagull on grass (with crisp slate edge in Light Mode)
-      if (!dark) {
-        ctx.fillStyle = 'rgba(54, 70, 88, 0.58)';
-        ctx.fillRect(142, BASELINE_Y, 8, 1);
-      }
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(144, BASELINE_Y - 2, 5, 2);
-      ctx.fillRect(142, BASELINE_Y - 1, 2, 1);
-      ctx.fillStyle = '#c88b24';
-      ctx.fillRect(149, BASELINE_Y - 1, 1, 1);
-      // Drifting white feather
-      const fRise = (tSec * 3) % 7;
-      const fx = Math.floor(146 + Math.sin(tSec * 3) * 2);
-      const fy = Math.floor(BASELINE_Y - 4 - fRise);
-      if (!dark) {
-        ctx.fillStyle = 'rgba(54, 70, 88, 0.5)';
-        ctx.fillRect(fx, fy + 1, 2, 1);
-      }
-      ctx.fillStyle = dark ? 'rgba(244, 248, 252, 0.72)' : 'rgba(255, 255, 255, 0.95)';
-      ctx.fillRect(fx, fy, 2, 1);
+      const aimEnd = 380;
+      const shotEnd = 540;
+      const fallEnd = 1120;
 
-      // Distant silhouettes of Nina (pale dress) & Trigorin walking away along the shore
-      ctx.fillStyle = dark ? 'rgba(222, 228, 236, 0.42)' : 'rgba(72, 88, 108, 0.62)';
-      ctx.fillRect(232, BASELINE_Y - 12, 4, 12);
-      ctx.fillRect(233, BASELINE_Y - 15, 2, 3);
+      // Beloved Nina (NINA_SPRITE) stands on shore; gasps in shock as seagull drops, then turns sorrowfully away
+      const ninaX = stageElapsedMs < fallEnd
+        ? 188
+        : 188 + easeOutCubic((stageElapsedMs - fallEnd) / 950) * 16;
+      const ninaFrame = stageElapsedMs < 560 ? 0 : stageElapsedMs < fallEnd ? 1 : 2;
+      drawGroundShadow(ctx, ninaX + 2, 10, dark);
+      drawSprite(ctx, NINA_SPRITE, ninaFrame, ninaX, BASELINE_Y, 0);
+
+      // Distant dark silhouette of Trigorin waiting further down the shore
       ctx.fillStyle = dark ? 'rgba(84, 96, 110, 0.5)' : 'rgba(46, 56, 68, 0.68)';
-      ctx.fillRect(241, BASELINE_Y - 14, 5, 14);
-      ctx.fillRect(242, BASELINE_Y - 17, 3, 3);
+      ctx.fillRect(244, BASELINE_Y - 14, 5, 14);
+      ctx.fillRect(245, BASELINE_Y - 17, 3, 3);
+
+      // Seagull trajectory: flying overhead (0..540ms) -> shot & fluttering downward shedding feathers (540..1120ms) -> fallen at Nina's feet!
+      if (stageElapsedMs < aimEnd) {
+        const flyX = Math.floor(136 + (stageElapsedMs / aimEnd) * 24);
+        const flyY = 9;
+        drawSeagullGlyph(ctx, flyX, flyY, Math.floor(elapsedMs / 160) % 2 === 0, dark);
+      } else if (stageElapsedMs < shotEnd) {
+        // Impact flash & curling rifle smoke right at barrel tip!
+        ctx.fillStyle = dark ? '#fff4b0' : '#ffaa22';
+        ctx.fillRect(123, BASELINE_Y - 22, 4, 3);
+        ctx.fillStyle = dark ? '#ff8a36' : '#e05310';
+        ctx.fillRect(124, BASELINE_Y - 23, 2, 5);
+        // Startled seagull hit midair
+        drawSeagullGlyph(ctx, 160, 10, true, dark);
+      } else if (stageElapsedMs < fallEnd) {
+        const fp = (stageElapsedMs - shotEnd) / (fallEnd - shotEnd);
+        const gx = Math.floor(160 + fp * 10);
+        const gy = Math.floor(10 + fp * fp * (BASELINE_Y - 12));
+        const wing = Math.floor(elapsedMs / 95) % 2 === 0;
+        drawSeagullGlyph(ctx, gx, gy, wing, dark);
+        // Drifting gunsmoke near barrel & shedding white feathers along the fall path!
+        const smAlpha = Math.max(0, 0.65 * (1 - fp));
+        ctx.fillStyle = dark ? `rgba(220, 228, 236, ${smAlpha})` : `rgba(62, 74, 88, ${smAlpha})`;
+        ctx.fillRect(Math.floor(124 + fp * 10), Math.floor(BASELINE_Y - 22 - fp * 6), 3, 2);
+        for (let f = 0; f < 3; f += 1) {
+          const fx = Math.floor(158 + f * 5 + Math.sin(fp * 8 + f) * 2);
+          const fy = Math.floor(13 + fp * 14 + f * 3);
+          if (!dark) {
+            ctx.fillStyle = 'rgba(54, 70, 88, 0.5)';
+            ctx.fillRect(fx, fy + 1, 2, 1);
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(fx, fy, 2, 1);
+        }
+      } else {
+        // Fallen white seagull resting at Nina's feet with drifting feather
+        if (!dark) {
+          ctx.fillStyle = 'rgba(54, 70, 88, 0.58)';
+          ctx.fillRect(166, BASELINE_Y, 8, 1);
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(168, BASELINE_Y - 2, 5, 2);
+        ctx.fillRect(166, BASELINE_Y - 1, 2, 1);
+        ctx.fillStyle = '#c88b24';
+        ctx.fillRect(173, BASELINE_Y - 1, 1, 1);
+        const fRise = (tSec * 2.8) % 8;
+        const fx = Math.floor(170 + Math.sin(tSec * 3) * 2);
+        const fy = Math.floor(BASELINE_Y - 4 - fRise);
+        if (!dark) {
+          ctx.fillStyle = 'rgba(54, 70, 88, 0.5)';
+          ctx.fillRect(fx, fy + 1, 2, 1);
+        }
+        ctx.fillStyle = dark ? 'rgba(244, 248, 252, 0.72)' : 'rgba(255, 255, 255, 0.95)';
+        ctx.fillRect(fx, fy, 2, 1);
+      }
     }
 
-    // Stage 3: Falling autumn birch leaves + Arkadina standing aloof in distance
+    // Stage 3 (Act III): Autumn leaves, clearly recognizable female Nina stepping away & aristocratic Arkadina!
     if (stage === 3) {
       for (let i = 0; i < 10; i += 1) {
         const s = SNOW_SEEDS[i];
@@ -1597,11 +1738,16 @@ function renderChekhovSeagullScene(
           : (i % 2 === 0 ? 'rgba(184, 104, 18, 0.85)' : 'rgba(156, 63, 24, 0.82)');
         ctx.fillRect(lx, ly, 2, 1);
       }
-      // Arkadina silhouette standing distant & indifferent (x=218)
-      ctx.fillStyle = dark ? 'rgba(138, 54, 66, 0.48)' : 'rgba(134, 38, 52, 0.72)';
-      ctx.fillRect(218, BASELINE_Y - 14, 6, 14);
-      ctx.fillStyle = dark ? 'rgba(232, 212, 198, 0.5)' : 'rgba(196, 156, 134, 0.85)';
-      ctx.fillRect(220, BASELINE_Y - 17, 3, 3);
+      // Beloved Nina (NINA_SPRITE — unmistakable flowing hair, pink ribbon & ivory-rose long dress) stepping gently away!
+      const driftP = easeOutCubic(stageElapsedMs / 1100);
+      const ninaX = 148 + driftP * 18;
+      drawGroundShadow(ctx, ninaX + 2, 10, dark);
+      drawSprite(ctx, NINA_SPRITE, 2, ninaX, BASELINE_Y, 0);
+
+      // Aristocratic actress mother Arkadina (ARKADINA_SPRITE — feathered updo, burgundy velvet gown & folding fan)
+      const arkFrame = Math.floor(elapsedMs / 900) % 2;
+      drawGroundShadow(ctx, 224, 11, dark);
+      drawSprite(ctx, ARKADINA_SPRITE, arkFrame, 222, BASELINE_Y, 0);
     }
 
     // Draw Konstantin Treplev for Stages 0..3
@@ -1609,14 +1755,22 @@ function renderChekhovSeagullScene(
     let trepFrame = 0;
     if (stage === 1) {
       trepX = 112;
-      trepFrame = 1;
+      trepFrame = Math.floor(elapsedMs / 550) % 2 === 0 ? 1 : 0;
     } else if (stage === 2) {
-      const p = easeOutCubic(stageElapsedMs / 700);
-      trepX = 112 + p * 14;
-      trepFrame = 2;
+      if (stageElapsedMs < 560) {
+        trepX = 110 - (stageElapsedMs >= 380 && stageElapsedMs < 480 ? 1 : 0); // subtle rifle recoil!
+        trepFrame = 6; // Aiming hunting rifle diagonally skyward at the seagull!
+      } else if (stageElapsedMs < 1120) {
+        trepX = 110;
+        trepFrame = 2; // Lowers rifle watching the seagull fall
+      } else {
+        const walkP = easeOutCubic((stageElapsedMs - 1120) / 720);
+        trepX = 110 + walkP * 32; // -> 142 walking quietly to the fallen seagull
+        trepFrame = 2;
+      }
     } else if (stage === 3) {
-      trepX = 118;
-      trepFrame = 3; // White temple bandage!
+      trepX = 112;
+      trepFrame = 3; // White temple bandage + longing outstretched hand toward Nina!
     }
     const idleBob = stage === 0 && elapsedMs % 1200 > 600 ? -1 : 0;
     drawGroundShadow(ctx, trepX + 2, 10, dark);
@@ -1690,10 +1844,19 @@ function renderChekhovSeagullScene(
     }
 
     if (stage === 4) {
-      // Stage 4: Konstantin stands at desk silently tearing manuscripts; paper scraps flutter down
+      // Stage 4: Nina departs quietly into the stormy night (0..700ms); Konstantin tears manuscripts in animated two-hand motion!
+      if (stageElapsedMs < 720) {
+        const leaveP = easeOutCubic(stageElapsedMs / 720);
+        const nx = 212 + leaveP * 38;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - leaveP);
+        drawSprite(ctx, NINA_SPRITE, 2, nx, BASELINE_Y, 0);
+        ctx.restore();
+      }
       const trepX = 96;
+      const tearFrame = Math.floor(elapsedMs / 260) % 2 === 0 ? 4 : 7;
       drawGroundShadow(ctx, trepX + 2, 10, dark);
-      drawSprite(ctx, TREPLEV_SPRITE, 4, trepX, BASELINE_Y, 0);
+      drawSprite(ctx, TREPLEV_SPRITE, tearFrame, trepX, BASELINE_Y, 0);
 
       for (let i = 0; i < 6; i += 1) {
         const fall = (tSec * 9 + i * 2.5) % 13;
