@@ -171,12 +171,14 @@ def _build_readiness_payload() -> dict:
         has_any_offline_dict,
         has_offline_zh_dict,
     )
+    from app.services.media_sources.bilibili_provider import get_bilibili_sessdata_settings
     from app.services.translation import get_translation_engine_status
 
     ru_stress = get_ru_stress_lexicon_status()
     openrussian = get_pack_status("openrussian")
     dabruks = get_pack_status("dabruks")
     tr = get_translation_engine_status()
+    bili = get_bilibili_sessdata_settings()
     any_zh_by_lang = {
         "ru": has_offline_zh_dict("ru"),
         "en": has_offline_zh_dict("en"),
@@ -202,6 +204,11 @@ def _build_readiness_payload() -> dict:
             "any_installed_by_lang": any_dict_by_lang,
         },
         "translation": tr,
+        "bilibili": {
+            "configured": bool(bili["configured"]),
+            "masked": str(bili["masked"]),
+            "source": str(bili["source"]),
+        },
         "needs_attention": needs_attention,
     }
 

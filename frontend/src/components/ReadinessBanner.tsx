@@ -5,6 +5,8 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  ExternalLink,
+  KeyRound,
   Languages,
   Settings,
   ShieldCheck,
@@ -39,11 +41,15 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
   );
   const [busyKey, setBusyKey] = useState<string>('');
   const [errMsg, setErrMsg] = useState('');
+  const [biliGuideOpen, setBiliGuideOpen] = useState<boolean>(false);
+  const [biliInput, setBiliInput] = useState('');
+  const [biliSuccess, setBiliSuccess] = useState('');
 
   const stress = readiness?.ru_stress_lexicon;
   const dabruks = readiness?.offline_dicts.dabruks;
   const openrussian = readiness?.offline_dicts.openrussian;
   const tr = readiness?.translation;
+  const bili = readiness?.bilibili;
 
   const stressBusy = stress?.state === 'downloading' || stress?.state === 'indexing';
   const bkrsBusy = dabruks?.state === 'downloading' || dabruks?.state === 'indexing';
@@ -70,13 +76,15 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
       ? !dabruks?.installed || !openrussian?.installed || bkrsBusy || orBusy
       : !langHasZhDict;
   const showTranslationItem = !tr?.has_ai_provider;
+  const showBiliItem = !compact && (!bili?.configured || Boolean(biliSuccess));
 
   const missingCount =
     (showRuStress ? 1 : 0) +
     (showDictItem ? 1 : 0) +
-    (tr?.mode === 'disabled' ? 1 : 0);
+    (tr?.mode === 'disabled' ? 1 : 0) +
+    (!compact && !bili?.configured ? 1 : 0);
 
-  if (!showRuStress && !showDictItem && !showTranslationItem && !anyBusy) {
+  if (!showRuStress && !showDictItem && !showTranslationItem && !showBiliItem && !anyBusy) {
     return null;
   }
 
@@ -131,6 +139,27 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
     }
   };
 
+  const handleSaveBiliSessdata = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = biliInput.trim();
+    if (!trimmed) return;
+    setErrMsg('');
+    setBiliSuccess('');
+    setBusyKey('bili');
+    try {
+      const saved = await api.updateBilibiliSettings({ sessdata: trimmed });
+      setBiliInput('');
+      setBiliGuideOpen(false);
+      setBiliSuccess(`已保存 B 站 SESSDATA（${saved.masked}），现在可直接粘贴 B 站链接导入！`);
+      const next = await api.getSystemReadiness();
+      onReadinessChange(next);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : '保存 B 站 SESSDATA 失败');
+    } finally {
+      setBusyKey('');
+    }
+  };
+
   const summaryBits: string[] = [];
   if (showRuStress) summaryBits.push(stressBusy ? `重音词典 ${stress?.progress ?? 0}%` : '缺重音词典');
   if (showDictItem) {
@@ -138,6 +167,7 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
     else if (orBusy) summaryBits.push(`OpenRussian ${openrussian?.progress ?? 0}%`);
     else summaryBits.push('缺离线词库');
   }
+  if (!compact && !bili?.configured) summaryBits.push('未配 B 站 SESSDATA');
   if (tr?.mode === 'disabled') summaryBits.push('翻译未启用');
   else if (tr?.mode === 'builtin_free') summaryBits.push('免费兜底翻译');
 
@@ -264,6 +294,91 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                   词库管理
                 </button>
               </div>
+            </div>
+          )}
+
+          {showBiliItem && (
+            <div className="readiness-bili-block">
+              <div className="readiness-item">
+                <div className="readiness-item-text">
+                  {bili?.configured ? (
+                    <CheckCircle2 size={14} className="readiness-item-icon is-ok" aria-hidden="true" />
+                  ) : (
+                    <KeyRound size={14} className="readiness-item-icon" aria-hidden="true" />
+                  )}
+                  <span>
+                    <strong>B 站字幕配置（SESSDATA）</strong>：
+                    {biliSuccess
+                      ? biliSuccess
+                      : '墙内直连导 B 站 CC 字幕需一次性填入本人 SESSDATA（仅存本机，不上传）'}
+                  </span>
+                </div>
+                {!bili?.configured && (
+                  <div className="readiness-item-ops">
+                    <a
+                      href="https://www.bilibili.com/"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="readiness-btn-ghost"
+                    >
+                      打开 B 站
+                      <ExternalLink size={11} />
+                    </a>
+                    <button
+                      type="button"
+                      className="readiness-btn-primary"
+                      aria-expanded={biliGuideOpen}
+                      onClick={() => setBiliGuideOpen((v) => !v)}
+                    >
+                      {biliGuideOpen ? '收起配置' : '30 秒一站式配置'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {biliGuideOpen && !bili?.configured && (
+                <div className="readiness-bili-guide">
+                  <ol className="readiness-bili-steps">
+                    <li>
+                      点上方{' '}
+                      <a href="https://www.bilibili.com/" target="_blank" rel="noreferrer">
+                        打开 B 站 <ExternalLink size={11} />
+                      </a>{' '}
+                      并登录你的 B 站账号。
+                    </li>
+                    <li>
+                      在 B 站页面按 <kbd>F12</kbd> 打开开发者工具 → 顶部选 <strong>应用 / Application</strong> → 左侧展开 <strong>Cookie</strong> → 点 <code>https://www.bilibili.com</code>。
+                    </li>
+                    <li>
+                      在列表找到 <code>SESSDATA</code>，双击复制它的值，粘贴到下方保存即可（支持直接粘贴 <code>SESSDATA=xxx</code>）。
+                    </li>
+                  </ol>
+                  <form className="readiness-bili-form" onSubmit={(e) => void handleSaveBiliSessdata(e)}>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      aria-label="B 站 SESSDATA"
+                      value={biliInput}
+                      onChange={(e) => setBiliInput(e.target.value)}
+                      placeholder="粘贴从 B 站 Cookie 复制的 SESSDATA 值"
+                    />
+                    <button
+                      type="submit"
+                      className="readiness-btn-primary"
+                      disabled={busyKey === 'bili' || !biliInput.trim()}
+                    >
+                      {busyKey === 'bili' ? '保存中…' : '保存并生效'}
+                    </button>
+                    <button
+                      type="button"
+                      className="readiness-btn-ghost"
+                      onClick={() => onOpenSettings('sync')}
+                    >
+                      在设置中管理
+                    </button>
+                  </form>
+                </div>
+              )}
             </div>
           )}
 

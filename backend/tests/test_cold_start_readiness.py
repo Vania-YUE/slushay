@@ -38,7 +38,16 @@ def test_readiness_detects_missing_lexicons_and_free_translate_toggle(cold_env):
         assert data["translation"]["has_ai_provider"] is False
         assert data["translation"]["mode"] == "builtin_free"
         assert data["translation"]["builtin_free_enabled"] is True
+        assert data["bilibili"]["configured"] is False
         assert data["needs_attention"] is True
+
+        # Saving Bilibili SESSDATA updates readiness status cleanly without echoing plaintext
+        r_bili = client.put("/api/system/bilibili-settings", json={"sessdata": "demo_cookie_value_9999"})
+        assert r_bili.status_code == 200
+        r_after = client.get("/api/system/readiness").json()
+        assert r_after["bilibili"]["configured"] is True
+        assert r_after["bilibili"]["masked"] == "****9999"
+        assert "demo_cookie_value_9999" not in str(r_after)
 
         # Toggle free fallback off -> mode becomes disabled
         r_off = client.put("/api/system/readiness/free-translate", json={"enabled": False})

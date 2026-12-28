@@ -2,7 +2,7 @@ import type { Account } from '../api/session';
 import { AccountPanel } from './AccountPanel';
 import {StudioTabs} from './Studio';
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Compass, Download, HardDrive, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Compass, Download, ExternalLink, HardDrive, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   AIProviderItem,
@@ -146,6 +146,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setBiliSettings(saved);
       setBiliSessdataInput('');
       setBiliNotice(saved.configured ? `B 站 SESSDATA 已保存（${saved.masked}）` : '已更新');
+      if (onReadinessChange) {
+        api.getSystemReadiness().then(onReadinessChange).catch(() => {});
+      }
     } finally {
       setBiliSaving(false);
     }
@@ -160,6 +163,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setBiliSettings(saved);
       setBiliSessdataInput('');
       setBiliNotice(saved.using_env_fallback ? '已清空页面设置（当前回落使用环境变量）' : '已清空 B 站 SESSDATA');
+      if (onReadinessChange) {
+        api.getSystemReadiness().then(onReadinessChange).catch(() => {});
+      }
     } finally {
       setBiliSaving(false);
     }
@@ -805,20 +811,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <label className="font-medium" htmlFor="bilibili-sessdata">
                     B 站登录凭据（SESSDATA）
                   </label>
-                  <span
-                    className="text-[11px] px-2 py-0.5 rounded"
-                    style={{
-                      backgroundColor: biliSettings?.configured ? 'var(--accent-soft)' : 'var(--bg-subtle)',
-                      color: biliSettings?.configured ? 'var(--accent)' : 'var(--text-muted)',
-                    }}
-                  >
-                    {biliSettings?.saved_in_db
-                      ? `已配置 ${biliSettings.masked}`
-                      : biliSettings?.using_env_fallback
-                        ? `环境变量生效 ${biliSettings.masked}`
-                        : '未配置'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href="https://www.bilibili.com/"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs underline inline-flex items-center gap-1"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      打开 B 站获取 <ExternalLink size={11} />
+                    </a>
+                    <span
+                      className="text-[11px] px-2 py-0.5 rounded"
+                      style={{
+                        backgroundColor: biliSettings?.configured ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                        color: biliSettings?.configured ? 'var(--accent)' : 'var(--text-muted)',
+                      }}
+                    >
+                      {biliSettings?.saved_in_db
+                        ? `已配置 ${biliSettings.masked}`
+                        : biliSettings?.using_env_fallback
+                          ? `环境变量生效 ${biliSettings.masked}`
+                          : '未配置'}
+                    </span>
+                  </div>
                 </div>
+                <ol
+                  className="text-xs rounded border px-3 py-2 space-y-1 list-decimal list-inside m-0"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-panel)', color: 'var(--text-secondary)' }}
+                >
+                  <li>点击上方「打开 B 站获取」并登录自己的 B 站账号</li>
+                  <li>按 <kbd className="px-1 py-0.5 rounded border text-[11px]">F12</kbd> → 顶部选 <strong>应用 / Application</strong> → 左侧 <strong>Cookie</strong> → 点 <code>https://www.bilibili.com</code></li>
+                  <li>找到 <code>SESSDATA</code> 双击复制值，粘贴到下方点「保存」即可</li>
+                </ol>
                 <div className="flex gap-2 flex-wrap items-center">
                   <input
                     id="bilibili-sessdata"
@@ -957,7 +982,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className="font-medium">应用版本与更新</div>
                       <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        当前 v{updateStatus?.current_version || '1.0.3'}
+                        当前 v{updateStatus?.current_version || '1.0.5'}
                         {updateStatus?.ignored && updateStatus.update_available
                           ? ` · 已忽略 v${updateStatus.latest_version}`
                           : ''}

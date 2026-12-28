@@ -682,6 +682,11 @@ export interface SystemReadinessStatus {
     any_installed_by_lang: Record<LearningLanguage, boolean>;
   };
   translation: TranslationEngineStatus;
+  bilibili?: {
+    configured: boolean;
+    masked: string;
+    source: 'db' | 'env' | 'none';
+  };
   needs_attention: boolean;
 }
 
