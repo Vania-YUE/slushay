@@ -451,6 +451,37 @@ def mask_proxy_url(raw: str | None) -> str:
     return val
 
 
+def _detect_os_proxy() -> str:
+    """Detect active HTTP(S)/SOCKS proxy from env vars or OS/Windows system proxy settings."""
+    for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        raw = (os.environ.get(env_key) or "").strip()
+        if raw:
+            try:
+                return normalize_proxy_url(raw)
+            except ValueError:
+                continue
+    try:
+        from urllib.request import getproxies
+
+        sys_proxies = getproxies() or {}
+    except Exception:
+        sys_proxies = {}
+    for scheme in ("https", "http", "all", "socks"):
+        raw = str(sys_proxies.get(scheme) or "").strip()
+        if not raw:
+            continue
+        if scheme == "socks" and "://" not in raw:
+            raw = f"socks5://{raw}"
+        elif scheme == "socks" and raw.lower().startswith("http://"):
+            # Windows registry `socks=host:port` is sometimes prefixed as http:// by urllib on Windows.
+            raw = "socks5://" + raw[len("http://"):]
+        try:
+            return normalize_proxy_url(raw)
+        except ValueError:
+            continue
+    return ""
+
+
 def get_youtube_proxy_settings() -> dict[str, Any]:
     youtube_proxy = ""
     auto_heal_enabled = True
@@ -469,11 +500,12 @@ def get_youtube_proxy_settings() -> dict[str, Any]:
     except Exception:
         pass
     env_proxy = (os.environ.get("SLUSHAY_YOUTUBE_PROXY") or "").strip()
-    effective = youtube_proxy or env_proxy
+    os_proxy = "" if os.environ.get("PYTEST_CURRENT_TEST") else _detect_os_proxy()
+    effective = youtube_proxy or env_proxy or os_proxy
     return {
         "youtube_proxy": youtube_proxy,
         "effective_proxy": mask_proxy_url(effective),
-        "using_env_fallback": bool(not youtube_proxy and env_proxy),
+        "using_env_fallback": bool(not youtube_proxy and (env_proxy or os_proxy)),
         "auto_heal_enabled": auto_heal_enabled,
     }
 
@@ -505,7 +537,7 @@ def get_effective_youtube_proxy() -> str:
         cfg = get_youtube_proxy_settings()
         return cfg["youtube_proxy"] or (os.environ.get("SLUSHAY_YOUTUBE_PROXY") or "").strip()
     cfg = get_youtube_proxy_settings()
-    return cfg["youtube_proxy"] or (os.environ.get("SLUSHAY_YOUTUBE_PROXY") or "").strip()
+    return cfg["youtube_proxy"] or (os.environ.get("SLUSHAY_YOUTUBE_PROXY") or "").strip() or _detect_os_proxy()
 
 
 def _httpx_get_youtube(url: str, *, timeout: Any, proxy: str | None = None, **kwargs: Any) -> httpx.Response:

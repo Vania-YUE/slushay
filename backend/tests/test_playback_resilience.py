@@ -123,3 +123,82 @@ def test_video_media_supports_youtube_fallback_and_video_to_audio_graceful_downg
     stream_res = client.get(body["url"], headers={"Range": "bytes=0-31"})
     assert stream_res.status_code == 206
     assert len(stream_res.content) == 32
+
+
+def test_detect_os_proxy_normalizes_windows_socks_and_https(monkeypatch):
+    from app.services import youtube
+
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {"socks": "http://127.0.0.1:10808"})
+    assert youtube._detect_os_proxy() == "socks5://127.0.0.1:10808"
+
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {"https": "http://127.0.0.1:7897"})
+    assert youtube._detect_os_proxy() == "http://127.0.0.1:7897"
+
+
+def test_bilibili_create_resolves_metadata_and_media_backfills_placeholder(tmp_path: Path, monkeypatch):
+    db_path = tmp_path / "slushay_bili_meta.db"
+    monkeypatch.setenv("SLUSHAY_DB_PATH", str(db_path))
+    init_db()
+
+    monkeypatch.setattr(
+        BilibiliProvider,
+        "fetch_metadata",
+        lambda self, ref, proxy="": MediaMetadata(
+            title="俄语新年演讲原声精听",
+            channel="RussianClub",
+            duration_ms=302000,
+            thumbnail_url="https://i0.hdslb.com/cover.jpg",
+        ),
+    )
+
+    client = TestClient(app)
+    meta_res = client.get("/api/videos/resolve-meta", params={"url": "https://www.bilibili.com/video/BV1xx411c7mD"})
+    assert meta_res.status_code == 200
+    assert meta_res.json()["title"] == "俄语新年演讲原声精听"
+    assert meta_res.json()["channel"] == "RussianClub"
+
+    # Also test placeholder backfill when downloading cached video
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO main.videos (
+                youtube_id, url, title, channel, duration_ms, thumbnail_url,
+                language_code, source_platform, source_id, source_meta_json,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+            """,
+            (
+                "BV192iuBzEfj",
+                "https://www.bilibili.com/video/BV192iuBzEfj",
+                "Bilibili 学习单元 (BV192iuBzEfj)",
+                "",
+                0,
+                "",
+                "ru",
+                "bilibili",
+                "BV192iuBzEfj",
+                "{}",
+            ),
+        )
+        vid_id = int(cur.lastrowid)
+
+    class _FakeBiliProvider:
+        def download_video(self, ref, dest_dir: Path, job_id: str, *, max_height=720, proxy=""):
+            out = dest_dir / f"{job_id}.mp4"
+            out.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 512)
+            return out, MediaMetadata("真实B站俄语标题", "测试UP主", 301000, "https://i0.hdslb.com/real.jpg")
+
+    monkeypatch.setattr("app.services.media_sources.registry.get_provider", lambda platform: _FakeBiliProvider())
+    res = client.get(f"/api/videos/{vid_id}/media?mode=video&resolve=json")
+    assert res.status_code == 200
+    assert res.json()["mode"] == "video"
+
+    with get_conn() as conn:
+        row = conn.execute("SELECT title, channel, duration_ms, thumbnail_url FROM videos WHERE id = ?", (vid_id,)).fetchone()
+    assert row["title"] == "真实B站俄语标题"
+    assert row["channel"] == "测试UP主"
+    assert row["duration_ms"] == 301000
+    assert row["thumbnail_url"] == "https://i0.hdslb.com/real.jpg"

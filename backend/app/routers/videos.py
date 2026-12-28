@@ -94,6 +94,27 @@ def _fetch_yt_meta_safe(yt_id: str) -> dict:
         return {}
 
 
+def _fetch_bilibili_meta_safe(source_ref) -> dict:
+    """Lightweight Bilibili view metadata lookup; skips real outbound network during pytest unless monkeypatched."""
+    try:
+        from app.services.media_sources.bilibili_provider import BilibiliProvider
+    except ImportError:
+        return {}
+    fn = BilibiliProvider.fetch_metadata
+    if os.environ.get("PYTEST_CURRENT_TEST") and getattr(fn, "__module__", "") == "app.services.media_sources.bilibili_provider":
+        return {}
+    try:
+        meta = BilibiliProvider().fetch_metadata(source_ref)
+        return {
+            "title": str(getattr(meta, "title", "") or "").strip(),
+            "channel": str(getattr(meta, "channel", "") or "").strip(),
+            "duration_ms": int(getattr(meta, "duration_ms", 0) or 0),
+            "thumbnail_url": str(getattr(meta, "thumbnail_url", "") or "").strip(),
+        }
+    except Exception:
+        return {}
+
+
 @router.get("/resolve-meta")
 def resolve_video_meta(url: str):
     try:
@@ -126,6 +147,14 @@ def resolve_video_meta(url: str):
 
     if platform == "youtube":
         meta = _fetch_yt_meta_safe(source_id)
+        title = str(meta.get("title") or "").strip() or title
+        channel = str(meta.get("channel") or "").strip() or channel
+        duration_ms = int(meta.get("duration_ms") or 0) or duration_ms
+        thumb_from_meta = str(meta.get("thumbnail_url") or "").strip()
+        if thumb_from_meta:
+            thumbnail_url = thumb_from_meta
+    elif platform == "bilibili" and detect_media_source is not None:
+        meta = _fetch_bilibili_meta_safe(ref)
         title = str(meta.get("title") or "").strip() or title
         channel = str(meta.get("channel") or "").strip() or channel
         duration_ms = int(meta.get("duration_ms") or 0) or duration_ms
@@ -189,6 +218,16 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
             thumb = str(yt_meta["thumbnail_url"]).strip() or thumb
         if duration_hint <= 0 and int(yt_meta.get("duration_ms") or 0) > 0:
             duration_hint = int(yt_meta["duration_ms"])
+    elif platform == "bilibili" and detect_media_source is not None and (not payload.title.strip() or not channel_hint):
+        bili_meta = _fetch_bilibili_meta_safe(source_ref)
+        if not title_hint and bili_meta.get("title"):
+            title_hint = str(bili_meta["title"]).strip()
+        if not channel_hint and bili_meta.get("channel"):
+            channel_hint = str(bili_meta["channel"]).strip()
+        if bili_meta.get("thumbnail_url"):
+            thumb = str(bili_meta["thumbnail_url"]).strip() or thumb
+        if duration_hint <= 0 and int(bili_meta.get("duration_ms") or 0) > 0:
+            duration_hint = int(bili_meta["duration_ms"])
 
     now = utc_now()
     is_auto = payload.language_code == "auto"

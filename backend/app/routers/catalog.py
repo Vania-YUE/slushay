@@ -469,15 +469,50 @@ def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | No
             except Exception:
                 proxy = ""
         job_id = f"cache_{video['id']}_{mode}"
+        downloaded_meta = None
         try:
             if mode == "audio":
-                downloaded, _ = provider.download_audio(ref, cache_dir, job_id, proxy=proxy)
+                downloaded, downloaded_meta = provider.download_audio(ref, cache_dir, job_id, proxy=proxy)
             else:
-                downloaded, _ = provider.download_video(ref, cache_dir, job_id, max_height=720, proxy=proxy)
+                downloaded, downloaded_meta = provider.download_video(ref, cache_dir, job_id, max_height=720, proxy=proxy)
         except Exception:
             return None
         if not downloaded or not downloaded.is_file():
             return None
+        if downloaded_meta is not None:
+            meta_title = str(getattr(downloaded_meta, "title", "") or "").strip()
+            meta_channel = str(getattr(downloaded_meta, "channel", "") or "").strip()
+            meta_thumb = str(getattr(downloaded_meta, "thumbnail_url", "") or "").strip()
+            meta_dur = int(getattr(downloaded_meta, "duration_ms", 0) or 0)
+            cur_title = str(video.get("title") or "")
+            sid = str(video.get("source_id") or video.get("youtube_id") or "")
+            is_placeholder_title = not cur_title or (bool(sid) and f"({sid})" in cur_title)
+            if (is_placeholder_title and meta_title) or (not video.get("channel") and meta_channel) or (not video.get("thumbnail_url") and meta_thumb) or (int(video.get("duration_ms") or 0) <= 0 and meta_dur > 0):
+                try:
+                    with get_conn(system=True) as conn:
+                        conn.execute(
+                            """
+                            UPDATE main.videos
+                            SET title = CASE WHEN ? THEN ? ELSE title END,
+                                channel = COALESCE(NULLIF(channel, ''), ?),
+                                thumbnail_url = COALESCE(NULLIF(thumbnail_url, ''), ?),
+                                duration_ms = CASE WHEN COALESCE(duration_ms, 0) <= 0 AND ? > 0 THEN ? ELSE duration_ms END,
+                                updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                1 if (is_placeholder_title and meta_title) else 0,
+                                meta_title[:200],
+                                meta_channel[:120],
+                                meta_thumb,
+                                meta_dur,
+                                meta_dur,
+                                utc_now(),
+                                int(video["id"]),
+                            ),
+                        )
+                except Exception:
+                    pass
         suffix = downloaded.suffix.lower() or (".m4a" if mode == "audio" else ".mp4")
         target = cache_dir / f"v{video['id']}_{mode}{suffix}"
         if downloaded.resolve() != target.resolve():
