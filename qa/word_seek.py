@@ -69,6 +69,8 @@ def check():
                 assert logo.evaluate(animations) >= 1
                 if edition == "print":
                     poster = page.get_by_role("button", name="切换构成主义海报构图")
+                    assert poster.locator(".paper-letters img").evaluate_all(
+                        "els => els.length === 6 && els.every(el => el.naturalWidth > 0)")
                     poster.click()
                     assert poster.get_attribute("aria-pressed") == "true"
                     poster.press("Enter")
@@ -94,12 +96,15 @@ def check():
                     frames = page.locator(".edition-track > div").first.locator("button")
                     assert len(set(frames.evaluate_all("els => els.map(el => getComputedStyle(el).backgroundImage)"))) == 12
                     for frame in frames.all():
+                        width = frame.bounding_box()["width"]
                         frame.click()
                         page.wait_for_function("""() => {
                           const player = document.querySelector('.edition-track video')
-                          return player?.muted && player.currentTime > 0 && player.videoWidth > 0
+                          return player?.muted && player.currentTime > 0 && player.videoWidth > 0 && player.duration >= 14
                         }""")
-                        frame.click()
+                        assert frame.bounding_box()["width"] > width * 1.5
+                        page.mouse.move(400, 450)
+                        assert frame.bounding_box()["width"] == width
                         assert page.locator(".edition-track video").count() == 0
                 page.emulate_media(reduced_motion="no-preference")
         for width, height in [(1920,1080), (1440,900), (1366,768), (1024,768), (390,844), (360,740)]:

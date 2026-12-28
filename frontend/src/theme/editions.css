@@ -53,8 +53,6 @@ html[data-edition="film"] .shelf .import-bar .primary:enabled:hover { background
 
 /* The masthead stays outside the scrolling transcript and media. */
 .edition-logo { display:flex; align-items:center; line-height:1 }
-.brand .edition-logo svg { height:1em!important; width:.72em!important; overflow:visible }
-.edition-logo path { fill:none; stroke:currentColor; stroke-width:5; stroke-linecap:square; stroke-linejoin:bevel }
 [data-edition="film"] .edition-logo span {
   display:block; border:3px double #ddd; padding:.23em .54em; font:700 .71em/1 var(--font-editorial);
   letter-spacing:.08em; background:#090909; color:white; box-shadow:0 0 0 2px #080808;
@@ -64,7 +62,20 @@ html[data-edition="film"] .shelf .import-bar .primary:enabled:hover { background
 .home-tabs .edition-band { order:-1; flex:0 0 100%; height:clamp(108px,14vh,156px) }
 .study > .edition-band { flex:0 0 clamp(44px,7vh,80px) }
 .study[data-focus=true] > .edition-band { display:none }
-.edition-track { display:flex; height:100%; width:max-content }
+.home-tabs .edition-band:has(.edition-track) {
+  --reel:clamp(108px,14vh,156px); height:calc(var(--reel) + var(--growth));
+}
+.study > .edition-band:has(.edition-track) {
+  --reel:clamp(44px,7vh,80px); --perforation:8px; flex-basis:calc(var(--reel) + var(--growth));
+}
+.edition-track { display:flex; height:calc(var(--reel) - 2 * var(--perforation,13px)); width:max-content }
+.edition-track button { transform-origin:top left; flex:none; scale:none!important }
+.edition-track[data-playing=true] button[aria-pressed=false] { translate:0 calc(var(--growth) / 2); opacity:.63 }
+.edition-track[data-playing=true] + code { visibility:hidden }
+@media (prefers-reduced-motion:no-preference) {
+  .edition-track button { transition:transform .36s ease,translate .36s ease,opacity .24s }
+  .edition-band:has(.edition-track) { transition:height .36s ease,flex-basis .36s ease }
+}
 .edition-track > div { display:flex; align-items:center; height:100% }
 .shelf:has(.edition-band) .library-tools .moscow { display:none }
 .shelf:has(.edition-band) .library-tools h2 { font-weight:900; letter-spacing:.06em }
@@ -113,7 +124,7 @@ html[data-edition="film"] .edition-band .edition-track button {
 .study .edition-track small { display:none }
 html[data-edition="film"] .study .edition-band .edition-track button { min-width:9vw }
 [data-edition="film"] .edition-band { pointer-events:auto }
-.edition-track button video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none }
+.edition-track button video { position:absolute; inset:0; width:100%; height:100%; object-fit:fill; pointer-events:none }
 .edition-track button:is(:hover,:focus-visible) { outline:2px solid #fff; outline-offset:-4px }
 .edition-track button:not([aria-pressed=true]):is(:hover,:focus-visible)::after {
   content:''; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
@@ -173,17 +184,11 @@ html[data-edition="film"] .study .edition-band .edition-track button { min-width
   [data-edition="film"] .edition-track > div { animation-direction:reverse; animation-duration:80s }
   [data-edition="print"] .shelf::before { animation:press-run 30s ease-in-out infinite alternate }
   .brand[data-writing=true] .edition-logo path { animation:brush 3.4s infinite; stroke-dasharray:1 1.1 }
-  .brand[data-writing=true] .edition-logo span { animation:intertitle 3.4s infinite }
+  [data-edition="film"] .brand[data-writing=true] .edition-logo span { animation:intertitle 3.4s infinite }
   [data-edition="film"] body::after { animation:exposure .72s steps(1,end) infinite }
 }
 @keyframes feed { to { transform:translateX(-100%) } }
 @keyframes press-run { to { transform:translateX(6%) } }
-@keyframes brush {
-  0% { stroke-dashoffset:1.1; color:#c62828 }
-  10% { stroke-dashoffset:0; color:#c62828 }
-  20%,94% { stroke-dashoffset:0 }
-  100% { stroke-dashoffset:-1.1 }
-}
 @keyframes intertitle {
   0%,100% { transform:scale(.82); opacity:.35 }
   10% { transform:scale(1.08); background:#f8f4ea; color:black; opacity:1 }
@@ -206,6 +211,8 @@ html[data-edition="film"] .study .edition-band .edition-track button { min-width
 @media (max-width:760px), (max-height:700px) {
   .study > .edition-band { flex-basis:30px }
   .home-tabs .edition-band { height:90px }
+  .home-tabs .edition-band:has(.edition-track) { --reel:90px }
+  .study > .edition-band:has(.edition-track) { --reel:30px; --perforation:5px }
   .shelf:has(.edition-band) .home-tabs > button { flex:1; padding-inline:4px; font-size:14px; min-height:40px; gap:4px }
   .shelf .edition-logo { font-size:16px }
   [data-edition="film"] .study .edition-band { padding-block:5px }
@@ -358,17 +365,51 @@ html[data-edition="print"] .edition-band .sound-poster {
   font:900 min(70cqh,7cqw)/1 'Arial Black',sans-serif; letter-spacing:-.065em;
   text-shadow:.04em .055em var(--ink);
 }
-.herald { position:absolute; top:0; height:100%; width:21%; display:block }
-.herald.west { left:0 }
-.herald.east { right:0; transform:scaleX(-1) }
-.herald svg { display:block; width:100%; height:100% }
+/* The two pasted portraits and the type are scans, not font approximations. */
+.herald { position:absolute; top:0; height:100%; width:21%; display:block; left:0 }
+.herald.east { left:auto; right:0; transform:scaleX(-1) }
+.herald::before,.herald::after { content:''; position:absolute }
+.herald::before {
+  inset:0 12% 0 0; background:url('./paper/lilya.webp') center 43%/cover;
+  clip-path:polygon(0 5%,72% 0,77% 6%,84% 4%,86% 17%,85% 21%,92% 35%,81% 38%,79% 57%,94% 62%,90% 77%,76% 81%,66% 95%,0 100%);
+}
+.herald.east::before {
+  background-image:url('./paper/roar.webp'); background-position:50% 59%;
+  clip-path:polygon(0 0,83% 4%,77% 17%,88% 33%,78% 43%,83% 64%,89% 68%,76% 87%,77% 95%,60% 100%,0 95%);
+}
+.herald::after { inset:0 -50% 0 63%; background:var(--ink); clip-path:polygon(0 43%,100% 4%,96% 16%,100% 25%,92% 77%,0 55%) }
+.herald.east::after { inset:0 -50% 0 54%; clip-path:polygon(0 69%,100% 5%,97% 25%,100% 46%,98% 96%,0 77%) }
 .herald span {
-  position:absolute; z-index:2; left:92%; top:38%; padding:.18em .4em;
-  font:900 min(15cqh,1.65cqw)/1 'Arial Black',sans-serif;
+  position:absolute; z-index:2; left:87%; top:37%; padding:.18em .4em;
+  font:900 min(15cqh,1.55cqw)/1 'Arial Black',sans-serif;
   background:var(--ink); color:var(--stock); transform:rotate(-8deg);
 }
-.herald.east span { transform:scaleX(-1) rotate(8deg) }
-.sound-poster[aria-pressed=true] .herald span { background:var(--red) }
+.herald.east span { transform:scaleX(-1) rotate(8deg); top:43% }
+.sound-poster[aria-pressed=true] .herald span,.sound-poster[aria-pressed=true] .herald::after { background:var(--red) }
+.paper-letters { display:inline-flex; align-items:center; height:1.15em; filter:drop-shadow(.025em .045em 0 #15100dae) }
+.paper-letters i {
+  display:block; position:relative; height:100%; width:.72em; background:#f8e7c2; rotate:var(--tilt,-5deg);
+  clip-path:polygon(2% 2%,18% 4%,24% 0,45% 3%,55% 1%,72% 4%,98% 0,96% 16%,100% 26%,95% 31%,99% 52%,97% 55%,100% 78%,97% 82%,100% 99%,76% 96%,70% 100%,58% 97%,40% 99%,23% 96%,12% 99%,0 97%,4% 83%,0 71%,3% 63%,0 45%,4% 33%,0 27%,3% 15%);
+}
+.paper-letters i:nth-child(2) { --tilt:6deg; height:89% }
+.paper-letters i:nth-child(3) { --tilt:-9deg; height:97% }
+.paper-letters i:nth-child(4) { --tilt:3deg; width:.85em }
+.paper-letters i:nth-child(5) { --tilt:-5deg; height:90% }
+.paper-letters i:nth-child(6) { --tilt:7deg }
+.paper-letters img {
+  position:absolute; inset:3%; width:94%; height:94%; object-fit:fill;
+  clip-path:polygon(1% 2%,26% 0,44% 4%,56% 1%,100% 3%,97% 34%,100% 49%,97% 81%,99% 100%,66% 97%,40% 100%,14% 97%,1% 100%,3% 64%,0 32%);
+}
+[data-edition="print"] .edition-logo { font-size:.94em }
+@media(prefers-reduced-motion:no-preference) {
+  .brand[data-writing=true] .paper-letters i { animation:paste 3.2s infinite }
+  .sound-poster:is(:hover,:focus-visible) .paper-letters i { animation:paste 2.6s infinite }
+}
+@keyframes paste {
+  0%,24%,100% { transform:none }
+  9% { transform:translateY(-14%) rotate(-10deg) skewY(5deg); filter:brightness(1.28) }
+  17% { transform:translateY(5%) rotate(5deg) scale(.95) }
+}
 .record-disc {
   position:absolute; top:82%; left:26%; width:min(60cqh,7cqw); aspect-ratio:1; border-radius:50%;
   transform:translate(-50%,-50%); box-shadow:0 0 0 .42cqw var(--stock);
@@ -396,9 +437,9 @@ html[data-edition="print"] .edition-band .sound-poster {
   }
   .herald span { animation:proclaim 3s ease-out infinite }
   .herald.east span { animation-delay:-1.5s }
-  .herald svg { transform-origin:25% 80%; transition:transform .35s }
-  .sound-poster:hover .herald svg { transform:rotate(-5deg) scale(1.08) }
-  .sound-poster:active .herald svg { transform:rotate(6deg) }
+  .herald::before { transform-origin:25% 80%; transition:transform .35s }
+  .sound-poster:hover .herald::before { transform:rotate(-3deg) scale(1.06) }
+  .sound-poster:active .herald::before { transform:rotate(6deg) }
   .sound-poster .record-disc { animation:spin-disc 10s linear infinite }
   .sound-poster .signal-bars i { animation:meter .84s ease-in-out infinite alternate }
   .sound-poster:is(:hover,:focus-visible) .signal-bars i { animation-duration:.33s }
