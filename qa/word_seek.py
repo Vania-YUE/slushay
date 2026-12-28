@@ -93,20 +93,78 @@ def check():
                 page.wait_for_function("width => Math.abs(document.querySelector('.study-media').clientWidth - width) < 4",
                                        arg=540 if edition == "print" else 600)
                 if edition == "film":
+                    band = page.locator(".edition-band")
                     frames = page.locator(".edition-track > div").first.locator("button")
                     assert len(set(frames.evaluate_all("els => els.map(el => getComputedStyle(el).backgroundImage)"))) == 12
+                    # No hover play-triangle overlay should remain.
+                    frames.first.hover()
+                    assert frames.first.evaluate("el => getComputedStyle(el, '::after').content === 'none'")
+                    page.mouse.move(400, 450)
+                    page.wait_for_function("document.querySelectorAll('.edition-track video').length === 0")
+
+                    # Rapid sweep (< 100ms) across frames must not falsely trigger playback.
+                    for idx in (0, 1, 2):
+                        box = frames.nth(idx).bounding_box()
+                        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                        page.wait_for_timeout(30)
+                    page.mouse.move(400, 450)
+                    page.wait_for_timeout(240)
+                    assert page.locator(".edition-track video").count() == 0
+
+                    # Pure mouse hover (no click) across all 12 frames (all 3 films):
+                    # expands in place without clipping edges, plays muted looping video, and recovers on leave.
+                    band_box = band.bounding_box()
                     for frame in frames.all():
                         width = frame.bounding_box()["width"]
-                        frame.click()
+                        frame.hover()
                         page.wait_for_function("""() => {
-                          const player = document.querySelector('.edition-track video')
-                          return player?.muted && player.currentTime > 0 && player.videoWidth > 0 && player.duration >= 14
+                          const players = document.querySelectorAll('.edition-track video')
+                          const player = players[0]
+                          return players.length === 1 && player?.muted && player.loop && player.currentTime > 0 && player.videoWidth > 0 && player.duration >= 14
                         }""")
-                        assert frame.bounding_box()["width"] > width * 1.5
+                        expanded = frame.bounding_box()
+                        assert expanded["width"] > width * 1.5
+                        assert expanded["x"] >= band_box["x"] - 2
+                        assert expanded["x"] + expanded["width"] <= band_box["x"] + band_box["width"] + 2
                         page.mouse.move(400, 450)
-                        assert frame.bounding_box()["width"] == width
-                        assert page.locator(".edition-track video").count() == 0
+                        page.wait_for_function("document.querySelectorAll('.edition-track video').length === 0")
+                        assert abs(frame.bounding_box()["width"] - width) < 1
+
+                    # Direct frame-to-frame hover handoff switches cleanly with at most 1 video playing.
+                    frames.nth(0).hover()
+                    page.wait_for_function("document.querySelectorAll('.edition-track video').length === 1")
+                    src0 = page.locator(".edition-track video").get_attribute("src")
+                    box1 = frames.nth(1).bounding_box()
+                    page.mouse.move(box1["x"] + box1["width"] / 2, box1["y"] + box1["height"] / 2)
+                    page.wait_for_function(
+                        "prev => { const v = document.querySelector('.edition-track video'); return v && v.getAttribute('src') !== prev && v.currentTime > 0; }",
+                        arg=src0,
+                    )
+                    assert page.locator(".edition-track video").count() == 1
+                    page.mouse.move(400, 450)
+                    page.wait_for_function("document.querySelectorAll('.edition-track video').length === 0")
+
+                    # Keyboard activation & Escape remain accessible.
+                    frames.first.focus()
+                    frames.first.press("Enter")
+                    page.wait_for_function("document.querySelectorAll('.edition-track video').length === 1")
+                    page.keyboard.press("Escape")
+                    page.wait_for_function("document.querySelectorAll('.edition-track video').length === 0")
+                    frames.first.evaluate("el => el.blur()")
                 page.emulate_media(reduced_motion="no-preference")
+                if edition == "film":
+                    # Animated (non-reduced-motion) hover pauses track, plays on hover, and resumes scrolling on leave.
+                    page.wait_for_function("""() => {
+                      const s = getComputedStyle(document.querySelector('.edition-track > div'))
+                      return s.animationName === 'feed' && s.animationPlayState === 'running'
+                    }""")
+                    band_box = page.locator(".edition-band").bounding_box()
+                    page.mouse.move(band_box["x"] + band_box["width"] * 0.5, band_box["y"] + band_box["height"] * 0.5)
+                    page.wait_for_function("getComputedStyle(document.querySelector('.edition-track > div')).animationPlayState === 'paused'")
+                    page.wait_for_function("document.querySelectorAll('.edition-track video').length === 1")
+                    page.mouse.move(400, 450)
+                    page.wait_for_function("document.querySelectorAll('.edition-track video').length === 0")
+                    page.wait_for_function("getComputedStyle(document.querySelector('.edition-track > div')).animationPlayState === 'running'")
         for width, height in [(1920,1080), (1440,900), (1366,768), (1024,768), (390,844), (360,740)]:
             page.set_viewport_size({"width": width, "height": height})
             bar = page.get_by_role("navigation", name="移动端精听控制")

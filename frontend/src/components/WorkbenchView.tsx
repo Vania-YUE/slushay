@@ -931,6 +931,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           !useStream &&
           !localFile &&
           isYtPlatform &&
+          video.channel !== 'Слушай Built-in Fixture' &&
           ytStreamFallbackRef.current !== video.id &&
           (err.embedBlocked || err.code === -1 || err.code === -3);
         if (shouldAutoFallbackToStream) {

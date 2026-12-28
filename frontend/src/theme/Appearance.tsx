@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useId, useLayoutEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Palette } from 'lucide-react';
 import { preferences } from '../api/session';
 import './editions.css';
@@ -62,43 +62,264 @@ const shots = [
   ['field', 1], ['camera', 0], ['lion', 2], ['city', 0], ['steps', 2], ['car', 0],
 ] as const;
 
+export const FILM_HOVER_OPEN_MS = 150;
+export const FILM_HOVER_LEAVE_MS = 120;
+export const FILM_SHIFT_GUARD_MS = 420;
+
+export type FilmPlaySource = 'mouse' | 'tap' | 'keyboard';
+
+export function computeProjectionBounds(input: {
+  x: number;
+  offsetWidth: number;
+  offsetHeight: number;
+  bandWidth: number;
+  viewportHeight: number;
+  pointerX?: number;
+  bandLeft?: number;
+}) {
+  const { x, offsetWidth, offsetHeight, bandWidth, viewportHeight, pointerX, bandLeft = 0 } = input;
+  const width = Math.max(offsetWidth, Math.min(bandWidth * .87, viewportHeight * .42, 400));
+  const extra = width - offsetWidth;
+  const maxLeft = Math.max(0, bandWidth - width);
+  let targetLeft = Math.max(0, Math.min(x - extra / 2, maxLeft));
+  if (pointerX !== undefined && Number.isFinite(pointerX)) {
+    const px = pointerX - bandLeft;
+    const pad = Math.min(16, width * .1);
+    if (px > targetLeft + width - pad) {
+      targetLeft = Math.max(0, Math.min(maxLeft, px - width + pad));
+    } else if (px < targetLeft + pad) {
+      targetLeft = Math.max(0, Math.min(maxLeft, px - pad));
+    }
+  }
+  const shift = x - targetLeft;
+  const scale = width / offsetWidth;
+  const height = (width - 6 * scale) * .75; // Exclude the two scaled 3px borders.
+  return {
+    targetLeft,
+    width,
+    shift,
+    extra,
+    scale,
+    heightScale: height / offsetHeight,
+    growth: height - offsetHeight,
+  };
+}
+
 // Keep the moving track at its original width so it resumes at the same frame.
-function projection(button: HTMLButtonElement, index: number) {
+function projection(button: HTMLButtonElement, index: number, pointerX?: number) {
   const band = button.closest('.edition-band')!.getBoundingClientRect();
   const frame = button.getBoundingClientRect();
   // A neighboring frame may still be sliding back from the last preview.
   const matrix = new DOMMatrixReadOnly(getComputedStyle(button).transform.replace('none', ''));
   const x = frame.left - band.left - matrix.m41;
-  const width = Math.max(button.offsetWidth, Math.min(band.width * .87, window.innerHeight * .42, 400));
-  const extra = width - button.offsetWidth;
-  const shift = x - Math.max(0, Math.min(x - extra / 2, band.width - width));
-  const scale = width / button.offsetWidth;
-  const height = (width - 6 * scale) * .75; // Exclude the two scaled 3px borders.
-  return { index, shift, extra, scale, heightScale: height / button.offsetHeight,
-    growth: height - button.offsetHeight };
+  const bounds = computeProjectionBounds({
+    x,
+    offsetWidth: button.offsetWidth,
+    offsetHeight: button.offsetHeight,
+    bandWidth: band.width,
+    viewportHeight: window.innerHeight,
+    pointerX,
+    bandLeft: band.left,
+  });
+  return {
+    index,
+    shift: bounds.shift,
+    extra: bounds.extra,
+    scale: bounds.scale,
+    heightScale: bounds.heightScale,
+    growth: bounds.growth,
+  };
 }
 
-const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string }) {
+export function createFilmHoverController(options: {
+  openDelayMs?: number;
+  leaveDelayMs?: number;
+  shiftGuardMs?: number;
+  now?: () => number;
+  onActivate: (id: number, source: FilmPlaySource, pointerX: number, pointerY: number) => void;
+  onStop: () => void;
+}) {
+  const openDelayMs = options.openDelayMs ?? FILM_HOVER_OPEN_MS;
+  const leaveDelayMs = options.leaveDelayMs ?? FILM_HOVER_LEAVE_MS;
+  const shiftGuardMs = options.shiftGuardMs ?? FILM_SHIFT_GUARD_MS;
+  const now = options.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+
+  let activeId: number | null = null;
+  let activeSource: FilmPlaySource | null = null;
+  let pendingId: number | null = null;
+  let openTimer: ReturnType<typeof setTimeout> | null = null;
+  let leaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPointer = { x: NaN, y: NaN, type: '' };
+  let triggerPoint: { x: number; y: number; until: number } | null = null;
+
+  const clearTimers = () => {
+    if (openTimer !== null) {
+      clearTimeout(openTimer);
+      openTimer = null;
+    }
+    if (leaveTimer !== null) {
+      clearTimeout(leaveTimer);
+      leaveTimer = null;
+    }
+    pendingId = null;
+  };
+
+  const stop = () => {
+    clearTimers();
+    triggerPoint = null;
+    activeId = null;
+    activeSource = null;
+    options.onStop();
+  };
+
+  const activateNow = (id: number, source: FilmPlaySource, x = lastPointer.x, y = lastPointer.y) => {
+    clearTimers();
+    activeId = id;
+    activeSource = source;
+    if (source === 'mouse' && Number.isFinite(x) && Number.isFinite(y)) {
+      triggerPoint = { x, y, until: now() + shiftGuardMs };
+    } else {
+      triggerPoint = null;
+    }
+    options.onActivate(id, source, x, y);
+  };
+
+  return {
+    getState: () => ({ activeId, activeSource, pendingId }),
+    onPointerDown(pointerType: string, x: number, y: number) {
+      lastPointer = { x, y, type: pointerType };
+    },
+    onBandPointerMove(pointerType: string, x: number, y: number) {
+      if (pointerType === 'mouse') {
+        lastPointer = { x, y, type: 'mouse' };
+      }
+    },
+    onFramePointerEnter(id: number, pointerType: string, x: number, y: number) {
+      if (pointerType !== 'mouse') return;
+      lastPointer = { x, y, type: 'mouse' };
+      if (leaveTimer !== null) {
+        clearTimeout(leaveTimer);
+        leaveTimer = null;
+      }
+      if (activeId === id) return;
+      // Ignore synthetic enter events fired while frames shift under a stationary cursor.
+      if (triggerPoint && now() < triggerPoint.until && Math.hypot(x - triggerPoint.x, y - triggerPoint.y) < 4) {
+        return;
+      }
+      if (openTimer !== null) {
+        clearTimeout(openTimer);
+        openTimer = null;
+      }
+      pendingId = id;
+      openTimer = setTimeout(() => {
+        openTimer = null;
+        if (pendingId !== id) return;
+        pendingId = null;
+        activateNow(id, 'mouse', lastPointer.x, lastPointer.y);
+      }, openDelayMs);
+    },
+    onFramePointerLeave(id: number, pointerType: string) {
+      if (pointerType !== 'mouse') return;
+      if (pendingId === id && openTimer !== null) {
+        clearTimeout(openTimer);
+        openTimer = null;
+        pendingId = null;
+      }
+      if (activeId === id && activeSource === 'mouse') {
+        if (leaveTimer !== null) clearTimeout(leaveTimer);
+        leaveTimer = setTimeout(() => {
+          leaveTimer = null;
+          if (activeId === id && pendingId === null) {
+            stop();
+          }
+        }, leaveDelayMs);
+      }
+    },
+    onBandPointerLeave(pointerType: string) {
+      if (pointerType !== 'mouse') return;
+      clearTimers();
+      triggerPoint = null;
+      if (activeSource !== 'keyboard') {
+        activeId = null;
+        activeSource = null;
+        options.onStop();
+      }
+    },
+    onFrameClick(id: number, detail: number, x: number, y: number) {
+      const isKeyboard = detail === 0;
+      const isMouse = !isKeyboard && lastPointer.type === 'mouse';
+      clearTimers();
+      if (isMouse) {
+        if (activeId !== id) activateNow(id, 'mouse', x, y);
+        return;
+      }
+      if (activeId === id) {
+        stop();
+      } else {
+        activateNow(id, isKeyboard ? 'keyboard' : 'tap', x, y);
+      }
+    },
+    onTrackBlur() {
+      if (activeSource === 'keyboard') stop();
+    },
+    onEscape() {
+      stop();
+    },
+    onVideoError(id: number) {
+      if (activeId === id) stop();
+    },
+    reset: stop,
+    dispose: clearTimers,
+  };
+}
+
+export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string }) {
   const [playing, setPlaying] = useState<ReturnType<typeof projection> | null>(null);
+  const buttonsRef = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const controllerRef = useRef<ReturnType<typeof createFilmHoverController> | null>(null);
+
+  if (!controllerRef.current) {
+    controllerRef.current = createFilmHoverController({
+      onActivate: (id, source, x) => {
+        const btn = buttonsRef.current.get(id);
+        if (!btn || !btn.isConnected) return;
+        setPlaying(projection(btn, id, source === 'mouse' ? x : undefined));
+      },
+      onStop: () => setPlaying(null),
+    });
+  }
+  const controller = controllerRef.current;
+
+  useEffect(() => () => controller.dispose(), [controller]);
+
   useLayoutEffect(() => {
-    const reset = () => setPlaying(null);
+    const reset = () => controller.reset();
     window.addEventListener('resize', reset);
     return () => window.removeEventListener('resize', reset);
-  }, []);
-  return <div className="edition-band" style={{ '--growth': (playing?.growth ?? 0) + 'px' } as CSSProperties}>
+  }, [controller]);
+
+  return <div className="edition-band" style={{ '--growth': (playing?.growth ?? 0) + 'px' } as CSSProperties}
+    onPointerMove={event => controller.onBandPointerMove(event.pointerType, event.clientX, event.clientY)}
+    onPointerLeave={event => controller.onBandPointerLeave(event.pointerType)}>
   <div className="edition-track" data-playing={!!playing}
     onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget) && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        event.currentTarget.parentElement?.scrollTo(0, 0);
+      if (!event.currentTarget.contains(event.relatedTarget)) {
+        controller.onTrackBlur();
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          event.currentTarget.parentElement?.scrollTo(0, 0);
+        }
       }
     }}
-    onKeyDown={event => { if (event.key === 'Escape') setPlaying(null); }}>
+    onKeyDown={event => { if (event.key === 'Escape') controller.onEscape(); }}>
     {[0, 1].map(copy => <div key={copy}>
       {shots.map(([name, film], index) => {
         const id = copy * shots.length + index;
         const active = id === playing?.index;
-        const stop = () => setPlaying(current => current?.index === id ? null : current);
         return <button type="button" key={name} tabIndex={copy ? -1 : 0}
+          ref={el => {
+            if (el) buttonsRef.current.set(id, el);
+            else buttonsRef.current.delete(id);
+          }}
           aria-label={`${active ? '停止' : '播放'} ${films[film]} · 镜头 ${index + 1}`}
           aria-pressed={active}
           style={{
@@ -109,11 +330,13 @@ const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string }) {
               event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
             }
           }}
-          onPointerLeave={event => { if (active && event.pointerType === 'mouse') stop(); }}
-          onClick={event => setPlaying(active ? null : projection(event.currentTarget, id))}>
+          onPointerDown={event => controller.onPointerDown(event.pointerType, event.clientX, event.clientY)}
+          onPointerEnter={event => controller.onFramePointerEnter(id, event.pointerType, event.clientX, event.clientY)}
+          onPointerLeave={event => controller.onFramePointerLeave(id, event.pointerType)}
+          onClick={event => controller.onFrameClick(id, event.detail, event.clientX, event.clientY)}>
           {active && <video muted playsInline autoPlay loop aria-hidden="true"
             src={new URL(`./reels/${name}.mp4`, import.meta.url).href}
-            onError={stop} />}
+            onError={() => controller.onVideoError(id)} />}
           {index < 3 && !active && <small>{films[film]}</small>}
         </button>;
       })}

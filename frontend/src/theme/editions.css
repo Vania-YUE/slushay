@@ -73,8 +73,8 @@ html[data-edition="film"] .shelf .import-bar .primary:enabled:hover { background
 .edition-track[data-playing=true] button[aria-pressed=false] { translate:0 calc(var(--growth) / 2); opacity:.63 }
 .edition-track[data-playing=true] + code { visibility:hidden }
 @media (prefers-reduced-motion:no-preference) {
-  .edition-track button { transition:transform .36s ease,translate .36s ease,opacity .24s }
-  .edition-band:has(.edition-track) { transition:height .36s ease,flex-basis .36s ease }
+  .edition-track button { transition:transform .35s cubic-bezier(.22,1,.36,1),translate .35s cubic-bezier(.22,1,.36,1),opacity .24s ease }
+  .edition-band:has(.edition-track) { transition:height .35s cubic-bezier(.22,1,.36,1),flex-basis .35s cubic-bezier(.22,1,.36,1) }
 }
 .edition-track > div { display:flex; align-items:center; height:100% }
 .shelf:has(.edition-band) .library-tools .moscow { display:none }
@@ -126,10 +126,6 @@ html[data-edition="film"] .study .edition-band .edition-track button { min-width
 [data-edition="film"] .edition-band { pointer-events:auto }
 .edition-track button video { position:absolute; inset:0; width:100%; height:100%; object-fit:fill; pointer-events:none }
 .edition-track button:is(:hover,:focus-visible) { outline:2px solid #fff; outline-offset:-4px }
-.edition-track button:not([aria-pressed=true]):is(:hover,:focus-visible)::after {
-  content:''; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
-  background:#fff; width:14px; height:16px; clip-path:polygon(0 0,100% 50%,0 100%);
-}
 .edition-track small { text-align:left; white-space:normal; overflow-wrap:anywhere }
 .edition-band code { pointer-events:none }
 .edition-track[data-playing=true] > div { animation-play-state:paused!important }
