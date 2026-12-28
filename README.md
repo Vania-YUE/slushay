@@ -298,8 +298,16 @@ flowchart LR
 ## ⚖️ License & Commercial Use · 开源许可与商业授权
 
 - **源代码许可 / Source Code**: [**PolyForm Noncommercial License 1.0.0**](./LICENSE) — 个人语言学习、自学研究、非营利教育机构及非商用二次开发完全免费；**严禁未经作者书面许可用于任何商业用途**。
-- **商业授权咨询 / Commercial Licensing**: 如需用于商业打包销售、付费/广告 SaaS 托管、营利性语言培训机构或商业产品集成，请参阅 [COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md) 或邮件联系 **`18311594013@163.com`**。
+- **商业授权咨询 / Commercial Licensing**: 如需用于商业打包销售、付费/广告 SaaS 托管、营利性语言培训机构或商业产品集成，请参阅 [COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md) 或联系作者（邮箱 **`18311594013@163.com`** / QQ **`1736660235`**）。
 - **第三方开源组件与数据署名 / Third-Party Attributions**: 离线俄语词典数据（OpenRussian **CC BY-SA 4.0**、OpenCorpora **CC BY-SA 3.0**）、内置离线字体（**SIL OFL 1.1**）及所有依赖库署名见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
+
+---
+
+## 💬 Contact · 联系作者
+
+- **个人 QQ**: `1736660235`
+- **邮箱 / Email**: `18311594013@163.com`
+- **问题反馈与建议 / Issues**: [GitHub Issues](https://github.com/Vania-YUE/slushay/issues)
 
 ---
 

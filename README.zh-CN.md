@@ -97,5 +97,11 @@ chmod +x start.sh && ./start.sh
 ## ⚖️ 许可与商业授权
 
 - 源码遵循 [**PolyForm Noncommercial License 1.0.0**](./LICENSE)：个人学习、研究与非商用修改免费，**未经书面许可严禁商用**。
-- 商业授权请联系 **`18311594013@163.com`**（详见 [COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md)）。
+- 商业授权请联系作者：邮箱 **`18311594013@163.com`** / QQ **`1736660235`**（详见 [COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md)）。
 - 第三方开源组件与词典许可署名见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
+
+## 💬 联系作者
+
+- **个人 QQ**：`1736660235`
+- **邮箱**：`18311594013@163.com`
+- **反馈与建议**：[GitHub Issues](https://github.com/Vania-YUE/slushay/issues)
