@@ -69,6 +69,10 @@ import type {
   UpgradePreviewResponse,
   VideoItem,
 } from '../types';
+import {
+  resolveCaptionEmptyActions,
+  shouldAutoRetryAfterBiliConfigured,
+} from '../utils/captionEmptyActions';
 import { useTodayYmd } from '../utils/date';
 import { formatMs, formatMsPrecise } from '../utils/time';
 import { ReadinessBanner } from './ReadinessBanner';
@@ -392,6 +396,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     token: TokenOccurrence;
   } | null>(null);
   const autoRepairedVideoRef = useRef<number>(0);
+  const autoRetriedBiliVideoRef = useRef<number | null>(null);
+  const prevBiliConfiguredRef = useRef<{ videoId: number | null; configured: boolean | null }>({
+    videoId: null,
+    configured: null,
+  });
+  const runRepairRef = useRef<
+    ((action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio', force?: boolean) => Promise<void>) | null
+  >(null);
   const [graceMode, setGraceMode] = useState<GraceMode>(null);
   const graceRef = useRef<{
     mode: GraceMode;
@@ -2279,6 +2291,41 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     else sentenceElMap.current.delete(id);
   }, []);
 
+  const biliConfigured = Boolean(readiness?.bilibili?.configured);
+  const biliConfiguredState: boolean | null =
+    readiness && typeof readiness.bilibili?.configured === 'boolean'
+      ? readiness.bilibili.configured
+      : null;
+
+  runRepairRef.current = runRepair;
+
+  // When a user saves Bilibili SESSDATA and returns to an empty failed/cancelled Bilibili lesson,
+  // automatically trigger a single caption refetch so they don't get stuck staring at the old failure state.
+  useEffect(() => {
+    const currentVideoId = video?.id ?? null;
+    const prev = prevBiliConfiguredRef.current;
+    const prevConfigured = prev.videoId === currentVideoId ? prev.configured : null;
+    prevBiliConfiguredRef.current = { videoId: currentVideoId, configured: biliConfiguredState };
+
+    if (
+      shouldAutoRetryAfterBiliConfigured({
+        videoId: currentVideoId,
+        sourcePlatform: video?.source_platform,
+        status,
+        sentenceCount: sentences.length,
+        pollingActive,
+        starting,
+        prevConfigured,
+        currConfigured: biliConfiguredState,
+        alreadyAutoRetriedVideoId: autoRetriedBiliVideoRef.current,
+      })
+    ) {
+      autoRetriedBiliVideoRef.current = currentVideoId;
+      setNotice('已检测到 B 站凭据，正在自动重试获取字幕…');
+      void runRepairRef.current?.('refetch_captions', true);
+    }
+  }, [video?.id, video?.source_platform, status, sentences.length, pollingActive, starting, biliConfiguredState]);
+
   const transcript = useMemo(() => video && (<>
             {!filteredSentences.length && sentences.length > 0 ? (
               <div className="py-12 text-center text-sm">
@@ -2294,16 +2341,53 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 </> : <>
                   {video.caption_message && <p>{video.caption_message}</p>}
                   {(() => {
-                    const fb = video.caption_diagnostics?.fallback_reason || '';
-                    const isBili = video.source_platform === 'bilibili';
-                    const isBlockedOrRestricted =
-                      video.caption_error_code === 'REQUEST_BLOCKED' ||
-                      video.caption_error_code === 'LOGIN_REQUIRED' ||
-                      video.caption_error_code === 'RATE_LIMITED' ||
-                      fb.startsWith('REQUEST_BLOCKED') ||
-                      fb.startsWith('LOGIN_REQUIRED');
-                    const isYouTube = !video.source_platform || video.source_platform === 'youtube';
+                    const actions = resolveCaptionEmptyActions({
+                      sourcePlatform: video.source_platform,
+                      errorCode: video.caption_error_code,
+                      fallbackReason: video.caption_diagnostics?.fallback_reason,
+                      captionMessage: video.caption_message,
+                      detectedMismatchLang,
+                      bilibiliConfigured: biliConfigured,
+                    });
+                    const { isBili, isYouTube, isBlockedOrRestricted, primaryAction, biliSettingsLabel } = actions;
                     const canLocalAsr = video.caption_diagnostics?.asr_available !== false;
+                    const primaryBtnCls =
+                      'px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50';
+                    const secondaryBtnCls =
+                      'px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50';
+                    const retryButton = (
+                      <button
+                        key="retry-captions"
+                        type="button"
+                        disabled={starting || pollingActive}
+                        onClick={() => void runRepair('refetch_captions', true)}
+                        className={primaryAction === 'retry_captions' ? primaryBtnCls : secondaryBtnCls}
+                        style={
+                          primaryAction === 'retry_captions'
+                            ? { backgroundColor: 'var(--accent)' }
+                            : { borderColor: 'var(--border-subtle)' }
+                        }
+                      >
+                        <RotateCw size={13} />
+                        {starting ? '正在重试…' : '重试获取字幕'}
+                      </button>
+                    );
+                    const biliSettingsButton = (
+                      <button
+                        key="bili-settings"
+                        type="button"
+                        onClick={() => onOpenSettings('sync')}
+                        className={primaryAction === 'configure_bilibili' ? primaryBtnCls : secondaryBtnCls}
+                        style={
+                          primaryAction === 'configure_bilibili'
+                            ? { backgroundColor: 'var(--accent)' }
+                            : { borderColor: 'var(--border-subtle)' }
+                        }
+                      >
+                        <Settings size={13} />
+                        {biliSettingsLabel}
+                      </button>
+                    );
                     return (
                       <>
                         {isYouTube && isBlockedOrRestricted && (
@@ -2340,7 +2424,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                               type="button"
                               disabled={starting || pollingActive}
                               onClick={() => void handleSwitchLanguageAndRefetch(detectedMismatchLang)}
-                              className="px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              className={primaryBtnCls}
                               style={{ backgroundColor: 'var(--accent)' }}
                             >
                               <Languages size={13} />
@@ -2348,75 +2432,90 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                             </button>
                           )}
                           {isBili ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => onOpenSettings('sync')}
-                                className={!detectedMismatchLang
-                                  ? 'px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer'
-                                  : 'px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer'}
-                                style={!detectedMismatchLang
-                                  ? { backgroundColor: 'var(--accent)' }
-                                  : { borderColor: 'var(--border-subtle)' }}
-                              >
-                                <Settings size={13} />
-                                配置 B 站 SESSDATA
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openImportModal('file')}
-                                className="px-3 py-1.5 rounded border text-xs cursor-pointer"
-                                style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
-                              >
-                                导入字幕 / 粘贴文本
-                              </button>
-                            </>
-                          ) : isYouTube ? (
-                            <button
-                              type="button"
-                              onClick={() => openImportModal('youtube_transcript')}
-                              className={isBlockedOrRestricted && !detectedMismatchLang
-                                ? 'px-3 py-1.5 rounded text-xs font-medium text-white cursor-pointer'
-                                : 'px-3 py-1.5 rounded border text-xs cursor-pointer'}
-                              style={isBlockedOrRestricted && !detectedMismatchLang
-                                ? { backgroundColor: 'var(--accent)' }
-                                : { borderColor: 'var(--border-subtle)' }}
-                            >
-                              {isBlockedOrRestricted ? '粘贴文字记录（5 秒恢复）' : '粘贴 YouTube 文字记录'}
-                            </button>
+                            biliConfigured ? (
+                              <>
+                                {retryButton}
+                                {canLocalAsr && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openImportModal('local_asr')}
+                                    className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                                    style={{ borderColor: 'var(--border-subtle)' }}
+                                  >
+                                    尝试本地 ASR 转写
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openImportModal('file')}
+                                  className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                                  style={{ borderColor: 'var(--border-subtle)' }}
+                                >
+                                  导入字幕 / 粘贴文本
+                                </button>
+                                {biliSettingsButton}
+                              </>
+                            ) : (
+                              <>
+                                {biliSettingsButton}
+                                <button
+                                  type="button"
+                                  onClick={() => openImportModal('file')}
+                                  className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                                  style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                                >
+                                  导入字幕 / 粘贴文本
+                                </button>
+                                {retryButton}
+                                {canLocalAsr && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openImportModal('local_asr')}
+                                    className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                                    style={{ borderColor: 'var(--border-subtle)' }}
+                                  >
+                                    尝试本地 ASR 转写
+                                  </button>
+                                )}
+                              </>
+                            )
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => openImportModal('file')}
-                              className="px-3 py-1.5 rounded border text-xs cursor-pointer"
-                              style={{ borderColor: 'var(--border-subtle)' }}
-                            >
-                              导入字幕 / 粘贴文本
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={starting || pollingActive}
-                            onClick={() => void runRepair('refetch_captions', true)}
-                            className={detectedMismatchLang || isBili || (isYouTube && isBlockedOrRestricted)
-                              ? 'px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50'
-                              : 'px-3 py-1.5 rounded text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50'}
-                            style={detectedMismatchLang || isBili || (isYouTube && isBlockedOrRestricted)
-                              ? { borderColor: 'var(--border-subtle)' }
-                              : { backgroundColor: 'var(--accent)' }}
-                          >
-                            <RotateCw size={13} />
-                            {starting ? '正在重试…' : '重试获取字幕'}
-                          </button>
-                          {canLocalAsr && (
-                            <button
-                              type="button"
-                              onClick={() => openImportModal('local_asr')}
-                              className="px-3 py-1.5 rounded border text-xs cursor-pointer"
-                              style={{ borderColor: 'var(--border-subtle)' }}
-                            >
-                              尝试本地 ASR 转写
-                            </button>
+                            <>
+                              {isYouTube ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openImportModal('youtube_transcript')}
+                                  className={primaryAction === 'paste_youtube_transcript'
+                                    ? 'px-3 py-1.5 rounded text-xs font-medium text-white cursor-pointer'
+                                    : 'px-3 py-1.5 rounded border text-xs cursor-pointer'}
+                                  style={primaryAction === 'paste_youtube_transcript'
+                                    ? { backgroundColor: 'var(--accent)' }
+                                    : { borderColor: 'var(--border-subtle)' }}
+                                >
+                                  {isBlockedOrRestricted ? '粘贴文字记录（5 秒恢复）' : '粘贴 YouTube 文字记录'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openImportModal('file')}
+                                  className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                                  style={{ borderColor: 'var(--border-subtle)' }}
+                                >
+                                  导入字幕 / 粘贴文本
+                                </button>
+                              )}
+                              {retryButton}
+                              {canLocalAsr && (
+                                <button
+                                  type="button"
+                                  onClick={() => openImportModal('local_asr')}
+                                  className="px-3 py-1.5 rounded border text-xs cursor-pointer"
+                                  style={{ borderColor: 'var(--border-subtle)' }}
+                                >
+                                  尝试本地 ASR 转写
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </>
@@ -2523,7 +2622,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 );
               })
             )}
-  </>), [video, pollingActive, enhancing, status, detectedMismatchLang, starting, openImportModal, filteredSentences, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
+  </>), [video, pollingActive, enhancing, status, detectedMismatchLang, biliConfigured, starting, openImportModal, filteredSentences, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
     focusedWord, wordLoopWindow, singleLoop, playbackRate, editingSentenceId, editDraft, noteId, noteDraft, noteBusy,
     displayMode, revealedSentences, collapsedTransIds, stressMode, showAmbiguousHint, copyWithStress, showMasteryColors, ruFontSize,
     setRowRef, seekToSentence, handleCopySentence, handleClickWord, seekToWordAt, handleChangePlaybackRate, handleQuickSaveWord, openLookup,
@@ -3457,53 +3556,80 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                             {starting ? '正在切换…' : `切换为${LANG_META[detectedMismatchLang].zhName}并获取`}
                           </button>
                         )}
-                        {video.source_platform === 'bilibili' &&
-                          (video.caption_error_code === 'LOGIN_REQUIRED' ||
-                            video.caption_error_code === 'REQUEST_BLOCKED' ||
-                            (video.caption_diagnostics?.fallback_reason || '').startsWith('LOGIN_REQUIRED') ||
-                            (video.caption_diagnostics?.fallback_reason || '').startsWith('REQUEST_BLOCKED') ||
-                            (video.caption_message || '').includes('SESSDATA')) && (
-                            <>
-                              <button
-                                type="button"
-                                className="underline flex items-center gap-1 cursor-pointer font-medium"
-                                style={{ color: 'var(--accent)' }}
-                                onClick={() => onOpenSettings('sync')}
-                              >
-                                <Settings size={12} />
-                                配置 B 站 SESSDATA
-                              </button>
-                              <button
-                                type="button"
-                                className="underline cursor-pointer"
-                                style={{ color: 'var(--text-secondary)' }}
-                                onClick={() => openImportModal('file')}
-                              >
-                                上传字幕文件
-                              </button>
-                            </>
-                          )}
-                        {(!video.source_platform || video.source_platform === 'youtube') &&
-                          (video.caption_error_code === 'REQUEST_BLOCKED' || video.caption_error_code === 'LOGIN_REQUIRED') && (
+                        {(() => {
+                          const statusActions = resolveCaptionEmptyActions({
+                            sourcePlatform: video.source_platform,
+                            errorCode: video.caption_error_code,
+                            fallbackReason: video.caption_diagnostics?.fallback_reason,
+                            captionMessage: video.caption_message,
+                            detectedMismatchLang,
+                            bilibiliConfigured: biliConfigured,
+                          });
+                          const retryLink = (
                             <button
                               type="button"
-                              className="underline cursor-pointer font-medium"
-                              style={{ color: 'var(--accent)' }}
-                              onClick={() => openImportModal('youtube_transcript')}
+                              disabled={starting || pollingActive}
+                              className="underline flex items-center gap-1 cursor-pointer font-medium"
+                              style={{
+                                color: statusActions.primaryAction === 'retry_captions'
+                                  ? 'var(--accent)'
+                                  : 'var(--text-secondary)',
+                              }}
+                              onClick={() => void runRepair('refetch_captions', true)}
                             >
-                              3 步粘贴转录稿
+                              <RotateCw size={12} />
+                              {starting ? '正在重试…' : '重试获取字幕'}
                             </button>
-                          )}
-                        <button
-                          type="button"
-                          disabled={starting || pollingActive}
-                          className="underline flex items-center gap-1 cursor-pointer font-medium"
-                          style={{ color: detectedMismatchLang ? 'var(--text-secondary)' : 'var(--accent)' }}
-                          onClick={() => void runRepair('refetch_captions', true)}
-                        >
-                          <RotateCw size={12} />
-                          {starting ? '正在重试…' : '重试获取字幕'}
-                        </button>
+                          );
+                          return (
+                            <>
+                              {statusActions.showBiliSettingsInStatusBar && !biliConfigured && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="underline flex items-center gap-1 cursor-pointer font-medium"
+                                    style={{ color: 'var(--accent)' }}
+                                    onClick={() => onOpenSettings('sync')}
+                                  >
+                                    <Settings size={12} />
+                                    {statusActions.biliSettingsLabel}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="underline cursor-pointer"
+                                    style={{ color: 'var(--text-secondary)' }}
+                                    onClick={() => openImportModal('file')}
+                                  >
+                                    上传字幕文件
+                                  </button>
+                                </>
+                              )}
+                              {statusActions.isYouTube &&
+                                (video.caption_error_code === 'REQUEST_BLOCKED' || video.caption_error_code === 'LOGIN_REQUIRED') && (
+                                  <button
+                                    type="button"
+                                    className="underline cursor-pointer font-medium"
+                                    style={{ color: 'var(--accent)' }}
+                                    onClick={() => openImportModal('youtube_transcript')}
+                                  >
+                                    3 步粘贴转录稿
+                                  </button>
+                                )}
+                              {retryLink}
+                              {statusActions.showBiliSettingsInStatusBar && biliConfigured && (
+                                <button
+                                  type="button"
+                                  className="underline flex items-center gap-1 cursor-pointer"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                  onClick={() => onOpenSettings('sync')}
+                                >
+                                  <Settings size={12} />
+                                  {statusActions.biliSettingsLabel}
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
                         {video.caption_diagnostics?.events && video.caption_diagnostics.events.length > 0 && (
                           <button
                             type="button"
