@@ -2,11 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { TROIKA_CYCLE_SPAN, stepTroikaMotion } from '../HorizonPixelFrieze';
 import {
   CATHERINE_THRONE,
+  DOSTOEVSKY_GIANT,
+  DOSTOEVSKY_NORMAL,
+  DOSTOEVSKY_WARDROBE,
   GUARD_SOLDIER,
   HORIZON_SCENES,
   IGLA_STRANGER,
   LENSKY_DUELIST,
   ONEGIN_DUELIST,
+  PAWNBROKER_SPRITE,
+  RASKOLNIKOV_SPRITE,
+  TREPLEV_SPRITE,
   TROIKA_HORSE_CHESTNUT,
   TROIKA_HORSE_DARKBAY,
   TROIKA_HORSE_WHITE,
@@ -27,16 +33,25 @@ const ALL_MATRICES: Record<string, HorizonSpriteMatrix> = {
   TROIKA_HORSE_WHITE,
   TROIKA_HORSE_CHESTNUT,
   TROIKA_HORSE_DARKBAY,
+  RASKOLNIKOV_SPRITE,
+  PAWNBROKER_SPRITE,
+  DOSTOEVSKY_NORMAL,
+  DOSTOEVSKY_GIANT,
+  DOSTOEVSKY_WARDROBE,
+  TREPLEV_SPRITE,
 };
 
 describe('horizonScenes panoramic Russian cultural sprites & dialogues', () => {
-  it('registers all 4 panoramic scenes including Catherine II, Onegin duel, Viktor Tsoi, and Troika', () => {
-    expect(HORIZON_SCENES).toHaveLength(4);
+  it('registers all 7 panoramic scenes including Crime & Punishment, Dostoevsky 1881 study, and Chekhov Seagull', () => {
+    expect(HORIZON_SCENES).toHaveLength(7);
     expect(HORIZON_SCENES.map((s) => s.id)).toEqual([
       'catherine_salute',
       'onegin_duel',
       'tsoi_igla',
       'gogol_troika',
+      'crime_punishment',
+      'dostoevsky_study',
+      'chekhov_seagull',
     ]);
   });
 
@@ -78,12 +93,22 @@ describe('horizonScenes panoramic Russian cultural sprites & dialogues', () => {
     expect(getHorizonScene('onegin_duel').dialogues[1]?.ru).toContain('Теперь сходитесь');
     expect(getHorizonScene('tsoi_igla').dialogues[2]?.ru).toContain('прикурить');
     expect(getHorizonScene('tsoi_igla').dialogues[4]?.ru).toContain('удачи в бою');
+    expect(getHorizonScene('crime_punishment').dialogues[2]?.ru).toContain('Тварь дрожащая');
+    expect(getHorizonScene('crime_punishment').dialogues[3]?.ru).toContain('Я себя убил');
+    expect(getHorizonScene('dostoevsky_study').dialogues[1]?.ru).toContain('вставочка');
+    expect(getHorizonScene('dostoevsky_study').dialogues[4]?.ru).toContain('Дневник');
+    expect(getHorizonScene('chekhov_seagull').dialogues[1]?.ru).toContain('новые формы');
+    expect(getHorizonScene('chekhov_seagull').dialogues[3]?.ru).toContain('повязку');
+    expect(getHorizonScene('chekhov_seagull').dialogues[5]?.ru).toContain('застрелился');
   });
 
   it('falls back cleanly when stored scene id is unknown', () => {
     expect(getHorizonScene(null).id).toBe('catherine_salute');
     expect(getHorizonScene('missing').id).toBe('catherine_salute');
     expect(getHorizonScene('tsoi_igla').maxStage).toBe(4);
+    expect(getHorizonScene('crime_punishment').maxStage).toBe(3);
+    expect(getHorizonScene('dostoevsky_study').maxStage).toBe(4);
+    expect(getHorizonScene('chekhov_seagull').maxStage).toBe(5);
   });
 
   it('integrates troika motion continuously across click-boost transitions without teleportation', () => {
