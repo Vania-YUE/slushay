@@ -202,3 +202,73 @@ def test_bilibili_create_resolves_metadata_and_media_backfills_placeholder(tmp_p
     assert row["channel"] == "测试UP主"
     assert row["duration_ms"] == 301000
     assert row["thumbnail_url"] == "https://i0.hdslb.com/real.jpg"
+
+
+def test_video_media_surfaces_youtube_bot_check_502_and_skips_redundant_audio_retry(tmp_path: Path, monkeypatch):
+    from app.services import asr
+    from app.services.media_sources.base import MediaUnavailableError
+
+    db_path = tmp_path / "data" / "slushay_bot.db"
+    monkeypatch.setenv("SLUSHAY_DB_PATH", str(db_path))
+    monkeypatch.setenv("SLUSHAY_AUTH_MODE", "local")
+    init_db(db_path)
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO main.videos (
+                youtube_id, url, title, channel, duration_ms, thumbnail_url,
+                language_code, source_platform, source_id, source_meta_json,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+            """,
+            (
+                "abcDEF12345",
+                "https://www.youtube.com/watch?v=abcDEF12345",
+                "Proxy Bot Check Video",
+                "Demo",
+                600000,
+                "",
+                "ru",
+                "youtube",
+                "abcDEF12345",
+                "{}",
+            ),
+        )
+        vid_id = int(cur.lastrowid)
+
+    calls: list[str] = []
+
+    class _BotBlockedYouTubeProvider:
+        def download_video(self, ref, dest_dir: Path, job_id: str, *, max_height=720, proxy=""):
+            calls.append("video")
+            raise MediaUnavailableError(
+                asr.classify_ytdlp_error("Sign in to confirm you're not a bot", context="playback")
+            )
+
+        def download_audio(self, ref, dest_dir: Path, job_id: str, *, proxy=""):
+            calls.append("audio")
+            raise AssertionError("Should not retry audio after fatal bot-check failure")
+
+    monkeypatch.setattr("app.services.media_sources.registry.get_provider", lambda platform: _BotBlockedYouTubeProvider())
+
+    client = TestClient(app)
+    res = client.get(f"/api/videos/{vid_id}/media?mode=video&resolve=json")
+    assert res.status_code == 502
+    detail = res.json()["detail"]
+    assert "人机验证" in detail
+    assert "重试 YouTube 嵌入" in detail
+    assert calls == ["video"]
+
+
+def test_get_youtube_cookies_file_respects_existing_env_path(tmp_path: Path, monkeypatch):
+    from app.services import asr
+
+    missing = tmp_path / "missing_cookies.txt"
+    monkeypatch.setenv("SLUSHAY_YOUTUBE_COOKIES", str(missing))
+    assert asr.get_youtube_cookies_file() == ""
+
+    existing = tmp_path / "youtube_cookies.txt"
+    existing.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    monkeypatch.setenv("SLUSHAY_YOUTUBE_COOKIES", str(existing))
+    assert asr.get_youtube_cookies_file() == str(existing)

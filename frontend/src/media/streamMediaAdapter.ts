@@ -295,21 +295,41 @@ export class StreamMediaAdapter implements PlayerAdapter {
 
   async load(_source: string, startMs = 0): Promise<void> {
     const rate = this.getPlaybackRate();
+    const formatError = (err: unknown): string => {
+      if (err instanceof Error && err.message && err.message !== 'media load error') {
+        return err.message;
+      }
+      return '该课程暂无可播放的托管媒体流，请检查网络或使用本地音视频文件。';
+    };
     try {
       await this.loadModeInternal(this.mode, startMs, rate, false);
-    } catch {
-      // If requested video mode is unavailable, gracefully fall back to audio mode once
-      if (this.mode === 'video') {
+    } catch (firstErr) {
+      // Backend /media?mode=video already downgrades format gaps to audio; skip duplicate audio request on definitive backend failures (403/502/503)
+      const status = typeof firstErr === 'object' && firstErr !== null && 'status' in firstErr
+        ? Number((firstErr as { status?: unknown }).status)
+        : 0;
+      const shouldTryAudioFallback =
+        this.mode === 'video' && status !== 403 && status !== 502 && status !== 503;
+      if (shouldTryAudioFallback) {
         this.mode = 'audio';
         this.renderAudioBanner();
         this.options.onModeChange?.('audio');
-        await this.loadModeInternal('audio', startMs, rate, false);
-        return;
+        try {
+          await this.loadModeInternal('audio', startMs, rate, false);
+          return;
+        } catch (audioErr) {
+          this.emit('error', {
+            code: -6,
+            embedBlocked: false,
+            message: formatError(audioErr),
+          });
+          return;
+        }
       }
       this.emit('error', {
         code: -6,
         embedBlocked: false,
-        message: '该课程暂无可播放的托管媒体流，请检查网络或使用本地音视频文件。',
+        message: formatError(firstErr),
       });
     }
   }

@@ -402,9 +402,28 @@ def _find_cached_media(cache_dir: Path, video_id: int, mode: str) -> Path | None
     return None
 
 
-def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | None:
+_NON_RETRYABLE_MEDIA_ERROR_MARKERS = (
+    "人机验证",
+    "not a bot",
+    "需要登录",
+    "年龄验证",
+    "私有视频",
+    "地区访问限制",
+    "频道会员专享",
+    "不可用、已删除或已下架",
+    "暂时限流",
+    "直播尚未开始",
+)
+
+
+def _is_fatal_media_fetch_error(detail: str) -> bool:
+    low = (detail or "").lower()
+    return any(marker in low for marker in _NON_RETRYABLE_MEDIA_ERROR_MARKERS)
+
+
+def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str) -> tuple[Path | None, str]:
     if mode not in ("audio", "video"):
-        return None
+        return None, ""
     cache_dir = _media_cache_dir()
     existing = _find_cached_media(cache_dir, int(video["id"]), mode)
     if existing and existing.is_file():
@@ -412,7 +431,7 @@ def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | No
             existing.touch(exist_ok=True)
         except OSError:
             pass
-        return existing
+        return existing, ""
 
     # Check source_meta_json for a safe local file inside the data directory
     try:
@@ -426,15 +445,15 @@ def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | No
             data_root = get_db_path().parent.resolve()
             candidate = Path(raw_local).resolve()
             if candidate.is_relative_to(data_root) and candidate.is_file():
-                return candidate
+                return candidate, ""
 
     platform = (video.get("source_platform") or "youtube").strip().lower()
     if platform not in _DOWNLOADABLE_PLATFORMS:
-        return None
+        return None, ""
 
     url = (video.get("url") or "").strip()
     if not url:
-        return None
+        return None, ""
 
     lock = _get_cache_lock(f"{video['id']}:{mode}")
     with lock:
@@ -444,12 +463,12 @@ def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | No
                 existing.touch(exist_ok=True)
             except OSError:
                 pass
-            return existing
+            return existing, ""
         try:
             from app.services.media_sources.base import MediaSourceRef
             from app.services.media_sources.registry import get_provider
         except ImportError:
-            return None
+            return None, ""
 
         provider = get_provider(platform)
         ref = MediaSourceRef(
@@ -475,10 +494,10 @@ def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | No
                 downloaded, downloaded_meta = provider.download_audio(ref, cache_dir, job_id, proxy=proxy)
             else:
                 downloaded, downloaded_meta = provider.download_video(ref, cache_dir, job_id, max_height=720, proxy=proxy)
-        except Exception:
-            return None
+        except Exception as exc:
+            return None, str(exc).strip()
         if not downloaded or not downloaded.is_file():
-            return None
+            return None, ""
         if downloaded_meta is not None:
             meta_title = str(getattr(downloaded_meta, "title", "") or "").strip()
             meta_channel = str(getattr(downloaded_meta, "channel", "") or "").strip()
@@ -518,7 +537,12 @@ def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | No
         if downloaded.resolve() != target.resolve():
             shutil.move(str(downloaded), str(target))
         _evict_media_cache(cache_dir, keep_path=target)
-        return target
+        return target, ""
+
+
+def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | None:
+    path, _ = _ensure_cached_personal_media_result(video, mode)
+    return path
 
 
 @router.get("/videos/{video_id}/media")
@@ -575,13 +599,15 @@ def get_video_media(
             }
         return _serve_range_file(local_path, request, mode)
 
-    cached_path = _ensure_cached_personal_media(video, mode)
+    cached_path, fetch_err = _ensure_cached_personal_media_result(video, mode)
     effective_mode = mode
-    if not (cached_path and cached_path.is_file()) and mode == "video":
+    if not (cached_path and cached_path.is_file()) and mode == "video" and not _is_fatal_media_fetch_error(fetch_err):
         # If muxed progressive video stream is unavailable (e.g. audio-only source or format gap), fall back to audio cleanly
-        cached_path = _ensure_cached_personal_media(video, "audio")
+        cached_path, audio_err = _ensure_cached_personal_media_result(video, "audio")
         if cached_path and cached_path.is_file():
             effective_mode = "audio"
+        elif audio_err:
+            fetch_err = audio_err
     if cached_path and cached_path.is_file():
         if resolve == "json" and not request.headers.get("range"):
             local_url, ttl = _local_media_url(video_id, effective_mode, include_redirect=True)
@@ -593,6 +619,8 @@ def get_video_media(
             }
         return _serve_range_file(cached_path, request, effective_mode)
 
+    if fetch_err:
+        raise HTTPException(502, fetch_err)
     raise HTTPException(404, "该课程暂无可播放的托管媒体文件")
 
 

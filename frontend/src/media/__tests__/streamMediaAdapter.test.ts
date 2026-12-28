@@ -169,4 +169,74 @@ describe('StreamMediaAdapter', () => {
     expect(modes).toEqual(['audio']);
     adapter.destroy();
   });
+
+  it('surfaces backend 502 error without redundant audio retry or mode mutation', async () => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => new FakeElement(tag),
+    });
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
+
+    const container = new FakeElement('div') as unknown as HTMLElement;
+    const modes: string[] = [];
+    const errors: string[] = [];
+    const botErr = Object.assign(new Error('当前代理 IP 触发了 YouTube 人机验证'), { status: 502 });
+    const resolveMedia = vi.fn(async () => {
+      throw botErr;
+    });
+
+    const adapter = new StreamMediaAdapter(container, {
+      videoId: 7,
+      title: 'Bot Blocked Lesson',
+      initialMode: 'video',
+      resolveMedia,
+      onModeChange: (m) => modes.push(m),
+    });
+    adapter.onStateChange((st, err) => {
+      if (st === 'error' && err) errors.push(err.message);
+    });
+
+    await adapter.load('', 0);
+    expect(resolveMedia).toHaveBeenCalledTimes(1);
+    expect(adapter.getMode()).toBe('video');
+    expect(modes).toEqual([]);
+    expect(errors).toEqual(['当前代理 IP 触发了 YouTube 人机验证']);
+    adapter.destroy();
+  });
+
+  it('catches audio fallback failure cleanly and emits backend detail', async () => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => new FakeElement(tag),
+    });
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
+
+    const container = new FakeElement('div') as unknown as HTMLElement;
+    const errors: string[] = [];
+    const resolveMedia = vi.fn(async (mode: 'audio' | 'video') => {
+      throw Object.assign(
+        new Error(mode === 'video' ? '视频格式暂不可用' : '音频流同样受限'),
+        { status: 404 },
+      );
+    });
+
+    const adapter = new StreamMediaAdapter(container, {
+      videoId: 11,
+      title: 'Both Missing',
+      initialMode: 'video',
+      resolveMedia,
+    });
+    adapter.onStateChange((st, err) => {
+      if (st === 'error' && err) errors.push(err.message);
+    });
+
+    await adapter.load('', 0);
+    expect(resolveMedia).toHaveBeenCalledTimes(2);
+    expect(errors).toEqual(['音频流同样受限']);
+    adapter.destroy();
+  });
 });

@@ -30,6 +30,7 @@ class YouTubeProvider(GenericProvider):
             job_id,
             proxy=eff_proxy,
             dest_dir=dest_dir,
+            error_context="playback",
         )
         return path, MediaMetadata(**meta)
 
@@ -56,12 +57,15 @@ class YouTubeProvider(GenericProvider):
         }
         if eff_proxy:
             ydl_opts["proxy"] = eff_proxy
+        cookies_file = asr.get_youtube_cookies_file()
+        if cookies_file:
+            ydl_opts["cookiefile"] = cookies_file
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=True)
                 filename = Path(ydl.prepare_filename(info))
         except Exception as exc:
-            raise MediaUnavailableError(asr.classify_ytdlp_error(str(exc))) from exc
+            raise MediaUnavailableError(asr.classify_ytdlp_error(str(exc), context="playback")) from exc
 
         if not filename.is_file():
             matches = [p for p in dest_dir.glob(f"{stem.name}.*") if p.is_file() and not p.name.endswith(".part")]

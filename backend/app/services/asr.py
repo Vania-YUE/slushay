@@ -185,11 +185,13 @@ def cleanup_audio_file(path: Path | None) -> None:
                 pass
 
 
-def classify_ytdlp_error(raw: str) -> str:
+def classify_ytdlp_error(raw: str, *, context: str = "caption") -> str:
     low = (raw or "").lower()
     if "private video" in low or "is private" in low:
         return "该视频为私有视频，无权访问。"
     if "not a bot" in low or "confirm you’re not a bot" in low or "confirm you're not a bot" in low:
+        if context == "playback":
+            return "当前代理 IP 触发了 YouTube 人机验证（本工具不绕过验证）。请切换代理节点，或在浏览器登录 YouTube 后点「重试 YouTube 嵌入」，也可点「选择本地音视频」离线播放。"
         return "当前代理 IP 触发了 YouTube 人机验证（本工具不绕过验证）。请切换代理节点后点「重试获取字幕」，或点击「粘贴 YouTube 文字记录」/「导入字幕」。"
     if "sign in to confirm" in low or ("age" in low and "confirm" in low):
         return "视频需要登录或年龄验证，当前平台不绕过访问限制。"
@@ -204,6 +206,20 @@ def classify_ytdlp_error(raw: str) -> str:
     if "429" in low or "too many requests" in low:
         return "YouTube 暂时限流，请稍后重试。"
     return f"无法读取该视频信息（{(raw or '').strip()[:120]}）"
+
+
+def get_youtube_cookies_file() -> str:
+    """Return optional user-supplied Netscape cookies.txt path for yt-dlp if configured and present."""
+    raw = (os.environ.get("SLUSHAY_YOUTUBE_COOKIES") or "").strip()
+    if not raw:
+        return ""
+    candidate = Path(raw).expanduser()
+    try:
+        if candidate.is_file():
+            return str(candidate)
+    except OSError:
+        return ""
+    return ""
 
 
 def cleanup_stale_tmp_audio(max_age_sec: int = 7200) -> int:
@@ -223,7 +239,14 @@ def cleanup_stale_tmp_audio(max_age_sec: int = 7200) -> int:
     return removed
 
 
-def download_youtube_audio(yt_id: str, job_id: str, proxy: str = "", *, dest_dir: Path | None = None) -> tuple[Path, dict[str, Any]]:
+def download_youtube_audio(
+    yt_id: str,
+    job_id: str,
+    proxy: str = "",
+    *,
+    dest_dir: Path | None = None,
+    error_context: str = "caption",
+) -> tuple[Path, dict[str, Any]]:
     import yt_dlp
 
     if dest_dir is None:
@@ -242,12 +265,15 @@ def download_youtube_audio(yt_id: str, job_id: str, proxy: str = "", *, dest_dir
     }
     if proxy:
         ydl_opts["proxy"] = proxy
+    cookies_file = get_youtube_cookies_file()
+    if cookies_file:
+        ydl_opts["cookiefile"] = cookies_file
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=True)
             filename = ydl.prepare_filename(info)
     except Exception as exc:
-        raise AudioDownloadError(classify_ytdlp_error(str(exc))) from exc
+        raise AudioDownloadError(classify_ytdlp_error(str(exc), context=error_context)) from exc
 
     audio_path = Path(filename)
     if not audio_path.exists():
