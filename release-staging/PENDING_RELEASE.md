@@ -19,6 +19,7 @@
 ## Fixes / 缺陷修复
 - [2026-12-29] (f32437d) 修复 YouTube 嵌入报错 `101/150/153` 与 B 站视频无法播放：为 YouTube iframe 补齐 `referrerPolicy` 并在嵌入受限时自动切换为本地直连流播放（支持代理与视频→音频自动降级），同时为 B 站实现免登录、免 ffmpeg 的 WBI 直链 MP4 视频播放（bilibili_provider、youtube_provider、catalog、playerAdapter、streamMediaAdapter、WorkbenchView）。
 - [2026-12-29] (87936ad) 增强多机环境兼容性：自动识别 Windows 系统代理（含 SOCKS 规范化）供 YouTube 字幕与直连流使用、在页面首部设置 `strict-origin-when-cross-origin` 减少 YouTube `150/153` 误拦截，并实现 B 站链接粘贴即解析真实标题/UP主/封面与缓存自动回填（youtube、videos、catalog、index.html）。
+- [2026-12-29] (4046072) 修复点击视频进入精听页时加载过慢或长时间卡在加载界面的问题：后端新增 `token_occurrences` 复合索引、跳过所有者冗余连接、直出紧凑 JSON 并开启 `GZipMiddleware`（长视频响应体积缩小约 10 倍）且将学习足迹写入移至后台避免 SQLite 写锁争用；前端实现长字幕动态行高虚拟窗口渲染（千句长课仅挂载可视区约 32 句）、稳定化 `SentenceRow` 回调、延后 IndexedDB 离线缓存写入，并修复骨架屏样式折叠与 `loadData` 并发加载态竞态（db、main、videos、WorkbenchView、SentenceRow、virtualWindow、client、index.css）。
 
 ## Packaging & Notes / 打包与注意事项
 - 发版整理时请合并同类项并删除 `_（暂无）_` 占位行，整理入 `CHANGELOG.md` 后重置本文件。
