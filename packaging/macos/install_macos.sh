@@ -95,12 +95,34 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 if [[ "$VERSION_TAG" == "latest" ]]; then
   BUNDLE_URL="https://github.com/Vania-YUE/slushay/releases/latest/download/slushay-macos-bundle.tar.gz"
+  SUMS_URL="https://github.com/Vania-YUE/slushay/releases/latest/download/SHA256SUMS.txt"
 else
   BUNDLE_URL="https://github.com/Vania-YUE/slushay/releases/download/${VERSION_TAG}/slushay-macos-bundle.tar.gz"
+  SUMS_URL="https://github.com/Vania-YUE/slushay/releases/download/${VERSION_TAG}/SHA256SUMS.txt"
 fi
 
-echo "[2/6] Downloading Slushay app bundle..."
+echo "[2/6] Downloading Slushay app bundle & verifying SHA-256..."
 curl -fL --retry 3 --retry-delay 2 "$BUNDLE_URL" -o "$TMP_DIR/bundle.tar.gz"
+if ! curl -fL --retry 3 --retry-delay 2 "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt"; then
+  echo "Error: Failed to download official SHA256SUMS.txt from $SUMS_URL; aborting installation for security." >&2
+  exit 1
+fi
+
+EXPECTED_SHA="$(awk 'tolower($NF) == "slushay-macos-bundle.tar.gz" || tolower($NF) == "*slushay-macos-bundle.tar.gz" {print tolower($1); exit}' "$TMP_DIR/SHA256SUMS.txt")"
+if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "Error: Could not find a valid SHA-256 entry for slushay-macos-bundle.tar.gz in SHA256SUMS.txt; aborting." >&2
+  exit 1
+fi
+ACTUAL_SHA="$(shasum -a 256 "$TMP_DIR/bundle.tar.gz" | awk '{print tolower($1)}')"
+if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+  echo "Error: SHA-256 verification FAILED for slushay-macos-bundle.tar.gz!" >&2
+  echo "  Expected: $EXPECTED_SHA" >&2
+  echo "  Actual  : $ACTUAL_SHA" >&2
+  echo "Installation aborted to protect your system." >&2
+  exit 1
+fi
+echo "      SHA-256 verified OK ($ACTUAL_SHA)"
+
 mkdir -p "$TMP_DIR/extracted"
 tar -xzf "$TMP_DIR/bundle.tar.gz" -C "$TMP_DIR/extracted"
 
@@ -125,6 +147,14 @@ APP_VERSION="1.0.5"
 if [[ -f "$TMP_DIR/extracted/VERSION" ]]; then
   APP_VERSION="$(tr -d '[:space:]' < "$TMP_DIR/extracted/VERSION")"
 fi
+
+cat > "$APP_ROOT/build_meta.json" <<EOF
+{
+  "version": "${APP_VERSION}",
+  "install_mode": "macos_app",
+  "variant": "${VARIANT}"
+}
+EOF
 
 # 4. Install Python 3.12 + locked dependencies into self-contained .venv inside the .app
 echo "[4/6] Setting up Python 3.12 runtime and dependencies (${VARIANT})..."
@@ -169,9 +199,21 @@ ln -sf "../../.venv/bin/python" "$APP_ROOT/python/bin/python3"
 
 # 5. Compile offline Russian stress & gloss dictionaries for Full variant
 if [[ "$VARIANT" == "Full" ]]; then
+  if [[ -d "$TMP_DIR/extracted/data/dicts" ]]; then
+    mkdir -p "$APP_ROOT/data/dicts"
+    shopt -s nullglob
+    bundled_dbs=("$TMP_DIR/extracted/data/dicts/"*.db)
+    shopt -u nullglob
+    if [[ ${#bundled_dbs[@]} -gt 0 ]]; then
+      cp "${bundled_dbs[@]}" "$APP_ROOT/data/dicts/"
+      echo "      Copied bundled offline dict packs: ${bundled_dbs[*]##*/}"
+    fi
+  fi
   echo "[5/6] Building offline Russian stress & gloss dictionaries (OpenRussian CC BY-SA 4.0)..."
+  echo "      (Note: Full offline dictionaries require network access; in restricted networks you can finish/download Dabruks & FreeDict packs from the top readiness banner inside the app.)"
   if ! "$VENV_PY" "$APP_ROOT/backend/scripts/build_ru_stress_lexicon.py"; then
-    echo "[Слушай] Warning: Could not download OpenRussian right now (network issue). You can build it later by running:"
+    echo "[Слушай] 提示：离线俄语重音词典需联网构建（当前网络拉取失败，不影响启动）。"
+    echo "         启动后可在应用顶部引导条补齐/下载离线词典，或联网后重试："
     echo "         \"$VENV_PY\" \"$APP_ROOT/backend/scripts/build_ru_stress_lexicon.py\""
   fi
 else
@@ -307,6 +349,10 @@ echo "============================================================"
 echo "  ✅ Слушай · Slushay (${APP_VERSION}, ${VARIANT}) installed!"
 echo "  App location : $APP_BUNDLE"
 echo "  Study data   : $USER_DATA_DIR/data/slushay.db"
+echo "  Offline dicts: 如需补齐大俄汉离线词典（Dabruks / FreeDict），启动后可在顶部引导条一键补齐/下载"
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo "  ffmpeg tip   : 未检测到 ffmpeg（部分 B 站/本地音视频转码需要），建议运行: brew install ffmpeg"
+fi
 echo "  To stop      : \"$APP_ROOT/.venv/bin/python\" \"$APP_ROOT/launcher/slushay_server.py\" --stop"
 echo "============================================================"
 

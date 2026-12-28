@@ -162,3 +162,55 @@ def test_windows_update_verifies_sha256_backs_up_db_and_launches_silent(isolated
     assert snap_ok["state"] == "restarting"
     assert len(launched) == 1 and launched[0].exists()
     assert (isolated_update_env.parent / "backups" / "pre-update-v1.0.3.db").is_file()
+
+
+def test_macos_updater_detects_release_without_windows_exe_and_guides_upgrade(
+    isolated_update_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("SLUSHAY_INSTALL_MODE", "macos_app")
+    monkeypatch.setenv("SLUSHAY_APP_VERSION", "1.0.5")
+    release_state = {
+        "tag_name": "v1.0.6",
+        "version": "1.0.6",
+        "name": "Слушай v1.0.6",
+        "body": "## 更新\n- macOS 改进",
+        "notes_summary": "- macOS 改进",
+        "html_url": "https://github.com/Vania-YUE/slushay/releases/tag/v1.0.6",
+        "published_at": "2026-12-28T14:00:00Z",
+        "assets": [
+            {
+                "name": "Slushay-Setup-1.0.6-Full.exe",
+                "browser_download_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.6/Slushay-Setup-1.0.6-Full.exe",
+                "size": 135_000_000,
+            },
+            {
+                "name": "slushay-macos-bundle.tar.gz",
+                "browser_download_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.6/slushay-macos-bundle.tar.gz",
+                "size": 1_200_000,
+            },
+            {
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.6/SHA256SUMS.txt",
+                "size": 320,
+            },
+        ],
+    }
+    monkeypatch.setattr(updater, "fetch_latest_release", lambda force=False: dict(release_state))
+
+    client = TestClient(app)
+    st = client.get("/api/system/update").json()
+    assert st["install_mode"] == "macos_app"
+    assert st["update_available"] is True
+    assert st["latest_version"] == "1.0.6"
+    assert st["can_auto_update"] is False
+    assert st["asset_name"] == "slushay-macos-bundle.tar.gz"
+    assert not st["asset_name"].endswith(".exe")
+    assert "install_macos.sh" in st["manual_update_command"]
+    assert "install_macos.sh" in st["message"]
+
+    # Calling /apply on macOS returns a clear 400 guidance message instead of trying Windows .exe
+    resp = client.post("/api/system/update/apply", json={})
+    assert resp.status_code == 400
+    detail = resp.json().get("detail", "")
+    assert "macOS" in detail and "install_macos.sh" in detail
+

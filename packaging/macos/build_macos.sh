@@ -197,6 +197,14 @@ for doc in LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_LICENSES.md README.md READM
   fi
 done
 
+cat > "$APP_ROOT/build_meta.json" <<EOF
+{
+  "version": "${VERSION}",
+  "install_mode": "macos_app",
+  "variant": "${VARIANT}"
+}
+EOF
+
 # 10. Variant-specific lexicons or marker
 if [[ "$VARIANT" == "Full" ]]; then
   if [[ ! -f "$REPO_ROOT/data/ru_stress_lexicon.db" || ! -f "$REPO_ROOT/data/ru_gloss_lexicon.db" ]]; then
@@ -272,6 +280,34 @@ hdiutil create \
 
 if [[ "$SIGN_ID" != "-" ]]; then
   codesign --force --sign "$SIGN_ID" --timestamp "$DMG_PATH"
+
+  # Optional Apple Notarization + Stapling when Developer ID signing & notary credentials are configured
+  if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
+    echo "[macOS Build] Submitting DMG for Apple Notarization (keychain profile)..."
+    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
+  elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+    echo "[macOS Build] Submitting DMG for Apple Notarization (Apple ID)..."
+    xcrun notarytool submit "$DMG_PATH" \
+      --apple-id "$APPLE_ID" \
+      --password "$APPLE_APP_PASSWORD" \
+      --team-id "$APPLE_TEAM_ID" \
+      --wait
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
+  elif [[ -n "${APPLE_API_KEY_PATH:-}" && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER_ID:-}" ]]; then
+    echo "[macOS Build] Submitting DMG for Apple Notarization (App Store Connect API key)..."
+    xcrun notarytool submit "$DMG_PATH" \
+      --key "$APPLE_API_KEY_PATH" \
+      --key-id "$APPLE_API_KEY_ID" \
+      --issuer "$APPLE_API_ISSUER_ID" \
+      --wait
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
+  else
+    echo "[macOS Build] Developer ID signed (skipping notarization: no APPLE_NOTARY_* credentials configured)."
+  fi
 fi
 
 SHASUM_LINE="$(shasum -a 256 "$DMG_PATH" | awk -v name="$DMG_NAME" '{print $1 "  " name}')"

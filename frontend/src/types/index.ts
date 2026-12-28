@@ -637,9 +637,10 @@ export interface AppUpdateStatus {
   update_available: boolean;
   ignored: boolean;
   ignored_version: string;
-  install_mode: 'windows_installer' | 'git_source' | 'docker' | 'other';
+  install_mode: 'windows_installer' | 'macos_app' | 'git_source' | 'docker' | 'other';
   variant: string;
   can_auto_update: boolean;
+  manual_update_command?: string;
   release_name: string;
   release_notes: string;
   release_url: string;

@@ -1,4 +1,4 @@
-"""Zero-telemetry release checker & safe one-click updater (Windows installer + Git source)."""
+"""Zero-telemetry release checker & safe one-click updater (Windows installer, macOS app, Git source)."""
 from __future__ import annotations
 
 import hashlib
@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import sqlite3
 import subprocess
@@ -106,15 +107,22 @@ def get_runtime_install_info() -> dict[str, Any]:
         and (ROOT_DIR / "launcher" / "slushay_desktop.py").is_file()
         and (ROOT_DIR / "python" / "pythonw.exe").is_file()
     )
+    is_macos_packaged = (
+        sys.platform == "darwin"
+        and (ROOT_DIR / "launcher" / "slushay_server.py").is_file()
+    )
     is_docker = Path("/.dockerenv").exists() or os.environ.get("SLUSHAY_IN_DOCKER") == "1"
     is_git = (ROOT_DIR / ".git").exists()
 
-    if env_override_mode in ("windows_installer", "git_source", "docker", "other"):
+    valid_modes = ("windows_installer", "macos_app", "git_source", "docker", "other")
+    if env_override_mode in valid_modes:
         install_mode = env_override_mode
-    elif meta.get("install_mode") in ("windows_installer", "git_source", "docker", "other"):
+    elif meta.get("install_mode") in valid_modes:
         install_mode = str(meta["install_mode"])
     elif is_windows_packaged:
         install_mode = "windows_installer"
+    elif is_macos_packaged:
+        install_mode = "macos_app"
     elif is_docker:
         install_mode = "docker"
     elif is_git:
@@ -122,7 +130,7 @@ def get_runtime_install_info() -> dict[str, Any]:
     else:
         install_mode = "other"
 
-    if install_mode == "windows_installer":
+    if install_mode in ("windows_installer", "macos_app"):
         variant = str(meta.get("variant") or ("Lite" if (ROOT_DIR / "lite.marker").exists() else "Full"))
         if variant not in ("Full", "Lite"):
             variant = "Full"
@@ -266,6 +274,59 @@ def _pick_windows_asset(assets: list[dict[str, Any]], version: str, variant: str
     return asset_name, download_url, asset_size, sums_url
 
 
+def _macos_install_command(variant: str) -> str:
+    base = f"curl -fsSL https://raw.githubusercontent.com/{GITHUB_REPO}/main/packaging/macos/install_macos.sh | bash"
+    if (variant or "").lower() == "lite":
+        return f"{base} -s -- --lite"
+    return base
+
+
+def _pick_macos_asset(assets: list[dict[str, Any]], version: str, variant: str) -> tuple[str, str, int, str]:
+    """Return (asset_name, download_url, size, sha256sums_url) for macOS (never Windows .exe)."""
+    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    dmg_suffix = f"-macos-{arch}-{variant}.dmg".lower()
+    dmg_hit: tuple[str, str, int] | None = None
+    bundle_hit: tuple[str, str, int] | None = None
+    sums_url = ""
+    mac_sums_url = ""
+
+    for item in assets or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        url = str(item.get("browser_download_url") or "")
+        low = name.lower()
+        if not url.startswith(_ALLOWED_DOWNLOAD_PREFIX):
+            continue
+        if low == "sha256sums.txt":
+            sums_url = url
+        elif low == "sha256sums-macos.txt":
+            mac_sums_url = url
+        elif low.startswith("slushay-") and low.endswith(dmg_suffix):
+            dmg_hit = (name, url, int(item.get("size") or 0))
+        elif low == "slushay-macos-bundle.tar.gz":
+            bundle_hit = (name, url, int(item.get("size") or 0))
+
+    if dmg_hit is not None:
+        asset_name, download_url, asset_size = dmg_hit
+        chosen_sums = mac_sums_url or sums_url
+    elif bundle_hit is not None:
+        asset_name, download_url, asset_size = bundle_hit
+        chosen_sums = sums_url or mac_sums_url
+    elif version:
+        tag = f"v{version}"
+        asset_name = "slushay-macos-bundle.tar.gz"
+        download_url = f"{_ALLOWED_DOWNLOAD_PREFIX}{tag}/{asset_name}"
+        asset_size = 0
+        chosen_sums = sums_url or f"{_ALLOWED_DOWNLOAD_PREFIX}{tag}/SHA256SUMS.txt"
+    else:
+        asset_name, download_url, asset_size, chosen_sums = "", "", 0, ""
+
+    if not chosen_sums and version:
+        chosen_sums = f"{_ALLOWED_DOWNLOAD_PREFIX}v{version}/SHA256SUMS.txt"
+    return asset_name, download_url, asset_size, chosen_sums
+
+
 def fetch_latest_release(*, force: bool = False) -> dict[str, Any] | None:
     """Fetch latest GitHub Release metadata anonymously (API first, redirect fallback on 403/429)."""
     now = time.monotonic()
@@ -357,11 +418,31 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
     asset_url = ""
     asset_size = 0
     sums_url = ""
+    manual_update_command = ""
     if release and info["install_mode"] == "windows_installer":
         asset_name, asset_url, asset_size, sums_url = _pick_windows_asset(
             release.get("assets") or [],
             latest_ver,
             info["variant"],
+        )
+    elif info["install_mode"] == "macos_app":
+        manual_update_command = _macos_install_command(info["variant"])
+        if release:
+            asset_name, asset_url, asset_size, sums_url = _pick_macos_asset(
+                release.get("assets") or [],
+                latest_ver,
+                info["variant"],
+            )
+
+    display_message = job["message"]
+    if (
+        info["install_mode"] == "macos_app"
+        and update_available
+        and job["state"] == "idle"
+        and not display_message
+    ):
+        display_message = (
+            f"macOS 请点「查看新版本」前往 Releases，或在终端重新运行一键安装命令无损升级：{manual_update_command}"
         )
 
     return {
@@ -373,6 +454,7 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
         "install_mode": info["install_mode"],
         "variant": info["variant"],
         "can_auto_update": info["can_auto_update"],
+        "manual_update_command": manual_update_command,
         "release_name": release["name"] if release else "",
         "release_notes": release["notes_summary"] if release else "",
         "release_url": release["html_url"] if release else f"https://github.com/{GITHUB_REPO}/releases",
@@ -383,7 +465,7 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
         "state": job["state"],
         "progress": job["progress"],
         "target_version": job["target_version"],
-        "message": job["message"],
+        "message": display_message,
         "error": job["error"],
         "_asset_url": asset_url,
         "_sums_url": sums_url,
@@ -596,6 +678,11 @@ def start_update(*, force_refresh: bool = False) -> dict[str, Any]:
     if not status["update_available"]:
         raise ValueError("当前已是最新版本，无需更新")
     if not status["can_auto_update"]:
+        if status["install_mode"] == "macos_app":
+            cmd = status.get("manual_update_command") or _macos_install_command(status.get("variant") or "Full")
+            raise ValueError(
+                f"macOS 版暂不支持应用内静默覆盖升级，请打开 GitHub Releases（{status['release_url']}），或在终端重新运行一键安装命令无损升级（保留全部学习数据）：{cmd}"
+            )
         raise ValueError("当前部署方式不支持应用内自更新，请前往 GitHub Release 页面手动升级")
 
     # Clear ignored flag if user explicitly chooses to update now

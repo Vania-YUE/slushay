@@ -116,14 +116,45 @@ jobs:
           tar -czf dist-macos-bundle/slushay-macos-bundle.tar.gz -C "$STAGE" .
           ls -lh dist-macos-bundle/slushay-macos-bundle.tar.gz
 
-      - name: Attach slushay-macos-bundle.tar.gz to GitHub Release
+      - name: Attach slushay-macos-bundle.tar.gz and update SHA256SUMS.txt
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="${{ steps.meta.outputs.tag }}"
+          bundle_path="dist-macos-bundle/slushay-macos-bundle.tar.gz"
+          bundle_name="slushay-macos-bundle.tar.gz"
+          bundle_sha="$(sha256sum "$bundle_path" | awk '{print tolower($1)}')"
+          echo "Computed SHA-256: ${bundle_sha}  ${bundle_name}"
+
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --title "Слушай (Slushay) $tag" --notes "Слушай (Slushay) $tag" || true
           fi
-          gh release upload "$tag" dist-macos-bundle/slushay-macos-bundle.tar.gz --clobber
+
+          # Merge bundle SHA-256 into existing Release SHA256SUMS.txt (preserving Windows .exe hashes)
+          sums_dir="dist-macos-bundle/sums"
+          mkdir -p "$sums_dir"
+          sums_file="$sums_dir/SHA256SUMS.txt"
+          gh release download "$tag" -p "SHA256SUMS.txt" -D "$sums_dir" >/dev/null 2>&1 || true
+
+          python3 - "$sums_file" "$bundle_name" "$bundle_sha" <<'PY'
+          import pathlib, re, sys
+          sums_path = pathlib.Path(sys.argv[1])
+          target_name = sys.argv[2]
+          target_sha = sys.argv[3].lower()
+          entries: dict[str, str] = {}
+          if sums_path.is_file():
+              for line in sums_path.read_text("utf-8", errors="ignore").splitlines():
+                  parts = line.strip().split()
+                  if len(parts) >= 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+                      name = parts[-1].lstrip("*")
+                      entries[name] = parts[0].lower()
+          entries[target_name] = target_sha
+          out_lines = [f"{entries[k]}  {k}" for k in sorted(entries)]
+          sums_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+          PY
+
+          echo "=== Merged SHA256SUMS.txt ==="
+          cat "$sums_file"
+          gh release upload "$tag" "$bundle_path" "$sums_file" --clobber
