@@ -7,8 +7,9 @@ import { StudioTabs, Toast } from './Studio';
 import { ThemeToggleButton } from './ThemeToggleButton';
 import { UpdateHeaderPill } from './UpdateBanner';
 import { RailLiteraryCompanion } from './railCompanion/RailLiteraryCompanion';
+import { Appearance, EditionBand } from '../theme/Appearance';
 import { HorizonPixelFrieze } from './horizonFrieze/HorizonPixelFrieze';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
   Bookmark,
@@ -500,6 +501,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return () => clearTimeout(timer);
   }, [notice]);
 
+  const { edition } = useContext(Appearance);
   const [railPinned, setRailPinned] = useState(() => preferences.getItem('studio_rail_pinned') === '1');
   const [railPeeking, setRailPeeking] = useState(false);
   const railTimerRef = useRef<number | null>(null);
@@ -786,7 +788,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             我的书架
             {items.length > 0 && <span className="tab-count">{items.length}</span>}
           </button>
-          <HorizonPixelFrieze />
+          {edition === 'classic' ? <HorizonPixelFrieze /> : <EditionBand />}
         </nav>
 
         {error && (
@@ -860,7 +862,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {filteredCatalog.length > 0 ? (
               <div className="catalog-grid">
                 {filteredCatalog.map((lesson) => {
-                  const coverSrc = lesson.cover_url ? resolveApiUrl(lesson.cover_url) : '';
+                  const coverUrl = lesson.cover_url || lesson.thumbnail_url;
+                  const coverSrc = coverUrl ? resolveApiUrl(coverUrl) : '';
                   const topicName = langTopics.find((t) => t.slug === lesson.topic_slug)?.name || lesson.topic_slug;
                   return (
                     <article key={lesson.id} className="catalog-card" aria-label={lesson.title}>

@@ -5,6 +5,7 @@ import { api } from './api/client';
 import { LibraryView } from './components/LibraryView';
 import { hasCompletedOnboardingTour, OnboardingTour } from './components/OnboardingTour';
 import { UpdateBanner } from './components/UpdateBanner';
+import { AppearanceProvider } from './theme/Appearance';
 import type { LiteraryTheme } from './splash/literaryThemes';
 
 const WorkbenchView = lazy(() =>
@@ -331,7 +332,7 @@ export function App({ user }: { user: Account }) {
 
 
   return (
-    <>
+    <AppearanceProvider setDark={setDark}>
       {user.role === 'admin' && (
         <UpdateBanner
           status={updateStatus}
@@ -473,6 +474,6 @@ export function App({ user }: { user: Account }) {
         onEnsureShelf={() => setForceShelfSignal((n) => n + 1)}
         onFinish={() => setTourOpen(false)}
       />
-    </>
+    </AppearanceProvider>
   );
 };

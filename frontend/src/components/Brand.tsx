@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from 'react';
+import { Appearance } from '../theme/Appearance';
+import { useContext, useEffect, useId, useState } from 'react';
 import './brand.css';
 
 export interface SignatureStroke {
@@ -69,6 +70,7 @@ export interface BrandProps {
 }
 
 export function Brand({ compact = false, as = 'h1', anchorId, dockHidden = false, dockLanded = false }: BrandProps = {}) {
+  const { edition } = useContext(Appearance);
   const [writing, setWriting] = useState(false);
   const start = () => {
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setWriting(true);
@@ -94,7 +96,10 @@ export function Brand({ compact = false, as = 'h1', anchorId, dockHidden = false
       data-dock-landed={dockLanded || undefined}
       onPointerEnter={event => { if (event.pointerType !== 'touch') start(); }}
       onPointerUp={event => { if (event.pointerType === 'touch') start(); }}>
-      <Signature onFinish={() => setWriting(false)}/>
+      {edition === 'classic' ? <Signature onFinish={() => setWriting(false)}/> :
+        <span className="edition-logo" aria-hidden="true">
+          {Array.from('СЛУШАЙ', (letter, i) => <span key={letter} style={{ animationDelay: i * 165 + 'ms' }}>{letter}</span>)}
+        </span>}
     </Tag>
   );
 }

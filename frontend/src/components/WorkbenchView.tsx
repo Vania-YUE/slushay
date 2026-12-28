@@ -2,6 +2,7 @@ import { preferences, type Account } from '../api/session';
 import { Brand } from './Brand';
 import { CatalogPublishModal } from './CatalogPublishModal';
 import { ModeButtons, Skeleton, Toast } from './Studio';
+import { EditionBand } from '../theme/Appearance';
 import { ThemeToggleButton } from './ThemeToggleButton';
 import { UpdateHeaderPill } from './UpdateBanner';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -2712,6 +2713,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     <div data-focus={focusMode} className="study h-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-page)' }}>
       {playerState === 'ended' ? <Toast key="ended" message="本次播放已完成"/> :
         success && <Toast message={success.text}/>}
+      <EditionBand time={formatMs(currentTimeMs)} />
       {/* Slim Top Bar */}
       <header
         className="h-11 px-4 border-b flex items-center justify-between shrink-0 gap-3"

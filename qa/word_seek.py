@@ -53,6 +53,20 @@ def check():
         page.set_default_timeout(6000)
         page.route("**/*", serve)
         page.goto(f"http://127.0.0.1:18768/#study/{lesson['video']['id']}")
+        appearance = page.get_by_role("button", name="外观与封面")
+        for edition in ("print", "film", "classic"):
+            appearance.click()
+            page.get_by_label("界面主题").select_option(edition)
+            page.keyboard.press("Escape")
+            assert page.locator(".rail").count() == 0
+            assert page.locator(".edition-band").count() == int(edition != "classic")
+            if edition != "classic":
+                page.locator(".edition-logo").hover()
+                page.mouse.move(500, 500)
+                assert page.locator(".edition-logo span").first.evaluate("el => el.getAnimations().length") == 1
+                page.emulate_media(reduced_motion="reduce")
+                assert not page.locator(".edition-track").evaluate("el => el.getAnimations().length")
+                page.emulate_media(reduced_motion="no-preference")
         for width, height in [(1920,1080), (1440,900), (1366,768), (1024,768), (390,844), (360,740)]:
             page.set_viewport_size({"width": width, "height": height})
             bar = page.get_by_role("navigation", name="移动端精听控制")

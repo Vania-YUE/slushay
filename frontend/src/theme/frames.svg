@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 56">
+ <defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#555"/><stop offset=".72" stop-color="#eee"/><stop offset="1" stop-color="#777"/></linearGradient>
+  <pattern id="windows" width="7" height="6" patternUnits="userSpaceOnUse"><rect width="7" height="6" fill="#333"/><path stroke="#aaa" stroke-width="3" d="M2 3h2"/></pattern>
+ </defs>
+ <path fill="url(#sky)" d="M0 0h500v56H0z"/>
+ <!-- Station, winter road, housing estate, harbour, launch -->
+ <circle cx="68" cy="19" r="11" fill="white"/>
+ <path d="M0 19l32 7v18l68-10v22H0M34 28h18v13H34M41 29V18h6v11M10 0h5v45h-5M0 8l65-8H0"/>
+ <path stroke="#ddd" stroke-width="4" stroke-dasharray="5 3" d="M0 30h30"/>
+ <path fill="#eee" d="M100 36l100-6v26H100"/>
+ <path stroke="#222" fill="none" stroke-width="2" d="M113 52l8-53m-5 34l-14-19m17 2l13-16m-6 45l7-48m49 42l-4-40m15 47l-4-48M147 56l12-20-21 20m38 0l-15-20"/>
+ <circle cx="155" cy="24" r="3"/><path d="M150 37l3-11h5l2 11h-3v5h-2v-5z"/>
+ <path fill="url(#windows)" d="M200 0l31 11v45h-31M234 35l15-4v25h-15M260 20l40-18v54h-40"/>
+ <path d="M200 51l100-9v14H200M252 45V18h-5v-2h7v29"/>
+ <path fill="#666" d="M300 40h100v16H300"/><path d="M300 35l76 3-12 7h-64M311 36V22h14v14m5 0V12h6v24m9 0V18h4v18m34 8V14l-20 6 32-14-7 8v30"/>
+ <path stroke="#ddd" d="M341 48h28m-63 4h19m48-2h20"/>
+ <path fill="#222" d="M400 0h100v56H400z"/><circle cx="478" cy="16" r="10" fill="#aaa"/>
+ <path fill="#fff" d="M429 56l15-25 3-17 5-9 1 10-5 17 1 24M408 8h2v2h-2m57 26h2v2h-2"/>
+ <path stroke="#080808" stroke-width="5" d="M0 0v56M100 0v56M200 0v56M300 0v56M400 0v56M500 0v56"/>
+</svg>
