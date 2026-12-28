@@ -229,7 +229,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [error, setError] = useState('');
 
   // Split pane width (default 45% left / 55% right)
-  const [leftPct, setLeftPct] = useState(45);
+  const [leftPct, setLeftPct] = useState(42);
   const draggingSplitRef = useRef(false);
 
   // Player & Sync state
@@ -1057,7 +1057,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!draggingSplitRef.current) return;
-      const pct = (e.clientX / window.innerWidth) * 100;
+      const fromRight = document.documentElement.dataset.edition === 'print';
+      const pct = (fromRight ? 1 - e.clientX / window.innerWidth : e.clientX / window.innerWidth) * 100;
       setLeftPct(Math.max(28, Math.min(65, pct)));
     };
     const onUp = () => {

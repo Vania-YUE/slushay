@@ -1,5 +1,5 @@
-import { createContext, memo, useContext, useId, useLayoutEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowUpRight, AudioLines, Cog, Megaphone, Palette, RadioTower } from 'lucide-react';
+import { createContext, memo, useContext, useId, useLayoutEffect, useState, type ReactNode } from 'react';
+import { Palette } from 'lucide-react';
 import { preferences } from '../api/session';
 import './editions.css';
 
@@ -54,22 +54,28 @@ export function AppearanceButton({ className }: { className: string }) {
   </>;
 }
 
-const motifs = [Cog, RadioTower, Megaphone, AudioLines, ArrowUpRight];
-export const EditionBand = memo(function EditionBand({ time }: { time?: string }) {
+const stills = [
+  ['eye', 'Человек с киноаппаратом · 1929'], ['sky', 'Земля · 1930'],
+  ['sailors', 'Броненосец Потёмкин · 1925'], ['bridge'], ['face'], ['street'],
+  ['field'], ['camera'], ['lion'], ['city'], ['steps'], ['car'],
+];
+
+const ArchiveStrip = memo(function ArchiveStrip() {
+  return <div className="edition-track">
+    {[0, 1].map(copy => <div key={copy}>
+      {stills.map(([name, title]) => <i key={name} style={{
+        backgroundImage: `url("${new URL(`./archive/${name}.webp`, import.meta.url).href}")`,
+      }}>{title && <small>{title}</small>}</i>)}
+    </div>)}
+  </div>;
+});
+
+export function EditionBand({ time }: { time?: string }) {
   const { edition } = useContext(Appearance);
   if (edition === 'classic') return null;
   return <div className="edition-band" aria-hidden="true">
-    {edition === 'print' && <div className="broadcast"><b>СЛУШАЙ</b></div>}
-    <div className="edition-track">
-      {[0, 1].map(copy => <div key={copy}>
-        {edition === 'film' ? Array.from({ length: 12 }, (_, i) =>
-          <i key={i} style={{
-            '--row': Math.floor(i / 3),
-            backgroundPositionX: (i % 3) * 50 + '%',
-          } as CSSProperties} />) :
-          Array.from({ length: 6 }, (_, i) => motifs.map((Icon, j) => <Icon key={i * 5 + j} strokeWidth={2.7} />))}
-      </div>)}
-    </div>
-    {edition === 'film' && <code>{time ? time + ' / 35MM' : '35MM / 24FPS'}</code>}
+    {edition === 'print' ?
+      <div className="broadcast"><b>СЛУШАЙ</b><i /></div> :
+      <><ArchiveStrip /><code>{time ? time + ' / 35MM' : '35MM'}</code></>}
   </div>;
-});
+}

@@ -66,11 +66,22 @@ def check():
                 logo = page.locator(".edition-logo")
                 animations = "el => el.getAnimations({subtree:true}).length"
                 assert logo.evaluate(animations) >= 1
-                if edition == "film":
-                    assert page.locator(".edition-track > div").first.locator("i").count() == 12
                 page.emulate_media(reduced_motion="reduce")
                 page.wait_for_function("!document.querySelector('.edition-logo').getAnimations({subtree:true}).length")
-                assert not page.locator(".edition-track").evaluate("el => el.getAnimations().length")
+                assert not page.locator(".edition-band").evaluate(animations)
+                media = page.get_by_role("region", name="精听播放器").bounding_box()
+                reader = page.get_by_role("region", name="字幕阅读区").bounding_box()
+                assert (media["x"] > reader["x"]) == (edition == "print")
+                handle = page.get_by_title("拖动调整左右分栏比例")
+                handle.hover()
+                page.mouse.down()
+                page.mouse.move(900 if edition == "print" else 600, 450)
+                page.mouse.up()
+                page.wait_for_function("width => Math.abs(document.querySelector('.study-media').clientWidth - width) < 4",
+                                       arg=540 if edition == "print" else 600)
+                if edition == "film":
+                    frames = page.locator(".edition-track > div").first.locator("i")
+                    assert len(set(frames.evaluate_all("els => els.map(el => getComputedStyle(el).backgroundImage)"))) == 12
                 page.emulate_media(reduced_motion="no-preference")
         for width, height in [(1920,1080), (1440,900), (1366,768), (1024,768), (390,844), (360,740)]:
             page.set_viewport_size({"width": width, "height": height})

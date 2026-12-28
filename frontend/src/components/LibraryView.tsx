@@ -1046,6 +1046,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </details>
             )}
 
+            <div className="lesson-shelf">
             {lessons.map((v, idx) => {
               const isOwned = ownedIds.has(v.id);
               const isPublished = v.visibility === 'catalog';
@@ -1173,6 +1174,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </article>
               );
             })}
+
+            </div>
 
             {!filtered.length && search && (
               <p className="blank" role="status">

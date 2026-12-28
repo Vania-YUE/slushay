@@ -561,9 +561,9 @@
 }
 
 /* ===== Workbench v2 ===== */
-.study{overflow-x:clip;--study-media-w:clamp(360px,var(--left,42%),min(46vw,760px))}
+.study{overflow-x:clip}
 @media (min-width:851px){
-  .study .study-media{width:var(--study-media-w)!important;min-width:0}
+  .study .study-media{width:clamp(360px,var(--left,42%),min(46vw,760px))!important;min-width:0}
   .study > header{min-height:48px}
 }
 @media (max-width:1279px){
