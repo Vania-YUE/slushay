@@ -13,7 +13,7 @@
 - [2026-12-29] (`0b63e9e`) 提速应用内自动更新检测：后端 Release 缓存由 5 分钟缩短至 60 秒；前端页面首载/刷新自动穿透缓存、后台轮询由 10 分钟缩短至 2 分钟，并在切回标签页或浏览器窗口（`visibilitychange` / `focus`）满 60 秒时自动静默复查更新（`backend/app/services/updater.py`、`frontend/src/App.tsx`）。
 
 ## Fixes / 缺陷修复
-- _（暂无）_
+- [2026-12-29] (`c74dacd`) 修复 Windows 静默更新卡在 96% 转圈并提示「暂未确认新版启动」的根因：为 `/api/health` 增加非敏感 `instance_id` 隔离本机不同实例（避免 8765 端口被其他实例占用时新版启动器误判退出）、在升级前 `PrepareToInstall` 通过 `--stop --preserve-port` 持久化原监听端口至 `relaunch_port.json` 并在新版启动后无缝回绑、消除旧进程已退出时 `taskkill` 误报中止；同时后端监控安装器提前退出并写入 `.install.log`，前端顶栏按钮改为显示「正在安装 XX%」且超时/失败时自动退出转圈并展示重试入口（`backend/app/main.py`、`backend/app/services/updater.py`、`packaging/windows/slushay_desktop.py`、`packaging/windows/slushay.iss`、`frontend/src/components/UpdateBanner.tsx`、`frontend/src/App.tsx`）。
 
 ## Packaging & Notes / 打包与注意事项
 - 发版整理时请合并同类项并删除 `_（暂无）_` 占位行，整理入 `CHANGELOG.md` 后重置本文件。
