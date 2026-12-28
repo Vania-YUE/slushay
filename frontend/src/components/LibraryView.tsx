@@ -14,6 +14,7 @@ import {
   BookmarkCheck,
   BookMarked,
   BookOpen,
+  CalendarDays,
   Check,
   CloudUpload,
   Compass,
@@ -44,6 +45,7 @@ import type {
   SystemReadinessStatus,
   VideoItem,
 } from '../types';
+import { formatIsoToYmd, useTodayYmd } from '../utils/date';
 import { parseMediaInput } from '../utils/mediaUrl';
 import { formatMs } from '../utils/time';
 
@@ -58,11 +60,9 @@ interface LibraryViewProps {
   catalogTopics: CatalogTopic[];
   catalogLessons: CatalogLesson[];
   activeLanguage: LearningLanguage;
-  libraryFilter: LearningLanguage | 'all';
   languages: LanguageConfig[];
   dark: boolean;
   onSelectLanguage: (lang: LearningLanguage) => void;
-  onChangeLibraryFilter: (filter: LearningLanguage | 'all') => void;
   onToggleDark: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onOpenVideo: (videoId: number) => void;
   onRefresh: () => Promise<void>;
@@ -71,7 +71,7 @@ interface LibraryViewProps {
   forceShelfSignal?: number;
   onStartTour?: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
-  onOpenCorpus: () => void;
+  onOpenCorpus: (tab?: 'items' | 'review' | 'history' | 'notes' | 'search' | 'stats') => void;
 }
 
 const SWITCHER_LANGS: Array<{ code: LearningLanguage; native: string }> = [
@@ -120,10 +120,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   catalogTopics,
   catalogLessons,
   activeLanguage,
-  libraryFilter,
   dark,
   onSelectLanguage,
-  onChangeLibraryFilter,
   onToggleDark,
   onOpenVideo,
   onRefresh,
@@ -203,6 +201,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const lowPrecisionVideos = videos.filter(
     (v) =>
+      v.language_code === activeLanguage &&
       !fixture(v) &&
       v.caption_state === 'ready' &&
       (v.sentence_count || 0) > 0 &&
@@ -243,7 +242,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
-  const sampleLang: LearningLanguage = libraryFilter !== 'all' ? libraryFilter : activeLanguage;
+  const sampleLang: LearningLanguage = activeLanguage;
 
   const [importOptions, setImportOptions] = useState(false);
   const parsedInput = url.trim() ? parseMediaInput(url) : null;
@@ -417,6 +416,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const [search, setSearch] = useState('');
+  const todayYmd = useTodayYmd();
   const [menu, setMenu] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
 
@@ -459,7 +459,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   );
 
   const combinedShelf = useMemo(() => [...videos, ...shelfCatalogItems], [videos, shelfCatalogItems]);
-  const items = combinedShelf.filter((v) => libraryFilter === 'all' || v.language_code === libraryFilter);
+  const items = combinedShelf.filter((v) => v.language_code === activeLanguage || (v.language_code as string) === 'auto');
   const filtered = items.filter((v) =>
     [v.title, v.channel, v.youtube_id, v.source_id || ''].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
   );
@@ -672,7 +672,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             ))}
           </StudioTabs>
           <div className="actions">
-            <button data-tour="corpus-entry" className="mobile-action" aria-label="个人语料库与复习" data-tip="个人语料库与复习" onClick={onOpenCorpus}>
+            <button
+              type="button"
+              className="date-pill"
+              aria-label={`今日日期 ${todayYmd}，查看学习足迹与观看记录`}
+              data-tip="查看学习日历、观看历史与错题记录"
+              onClick={() => onOpenCorpus('history')}
+            >
+              <CalendarDays size={15} />
+              <time dateTime={todayYmd}>{todayYmd}</time>
+            </button>
+            <button data-tour="corpus-entry" className="mobile-action" aria-label="个人语料库与复习" data-tip="个人语料库与复习" onClick={() => onOpenCorpus('items')}>
               <BookMarked size={17} />
               <span>个人语料库</span>
             </button>
@@ -757,7 +767,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           >
             <Library size={16} />
             我的书架
-            {combinedShelf.length > 0 && <span className="tab-count">{combinedShelf.length}</span>}
+            {items.length > 0 && <span className="tab-count">{items.length}</span>}
           </button>
           <HorizonPixelFrieze />
         </nav>
@@ -989,17 +999,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {sampleLang === 'ru' && <Moscow />}
                 我的书架
               </h2>
-              <select
-                aria-label="资料库语种筛选"
-                value={libraryFilter}
-                onChange={(e) => onChangeLibraryFilter(e.target.value as LearningLanguage | 'all')}
-              >
-                {LIBRARY_FILTERS.map(({ code, label }) => (
-                  <option key={code} value={code}>
-                    {code === 'all' ? '全部语言' : label}
-                  </option>
-                ))}
-              </select>
               <label className="finder">
                 <Search size={16} />
                 <input
@@ -1058,7 +1057,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         {displayTitle(v)}
                       </strong>
                       <span className="subline">
-                        {libraryFilter === 'all' && <span>{v.language_code.toUpperCase()}</span>}
                         {isPublished && <span className="badge-catalog">精选</span>}
                         {platformBadge && <span>{platformBadge}</span>}
                         <span className={v.caption_state === 'failed' && !v.sentence_count ? 'needs-retry' : ''}>
@@ -1070,6 +1068,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             {v.duration_ms > 0 ? formatMs(v.duration_ms) : '–'}
                           </span>
                         )}
+                        {(() => {
+                          const watchedDay = formatIsoToYmd(v.updated_at || v.created_at);
+                          return watchedDay ? (
+                            <span className="shelf-date-tag" title={v.last_position_ms > 0 ? `最近观看 ${watchedDay}` : `添加于 ${watchedDay}`}>
+                              {v.last_position_ms > 0 ? `观看 ${watchedDay}` : watchedDay}
+                            </span>
+                          ) : null;
+                        })()}
                       </span>
                       {v.duration_ms > 0 && <progress aria-label="播放进度" value={v.last_position_ms} max={v.duration_ms} />}
                     </span>

@@ -97,6 +97,155 @@ def _guess_text_language(text: str) -> str:
     return "en"
 
 
+_RU_HASHTAG_RE = re.compile(r"#(?:russianlanguage|learnrussian|russianpodcast|russian|русскийязык|русский)\b", re.I)
+_ES_HASHTAG_RE = re.compile(r"#(?:spanishlanguage|learnspanish|spanishpodcast|spanish|español|espanol)\b", re.I)
+_RU_CHANNEL_RE = re.compile(r"\brussian\b|русск", re.I)
+_ES_CHANNEL_RE = re.compile(r"\bspanish\b|español|espanol", re.I)
+_SPOKEN_LEARNING_CTX_RE = re.compile(
+    r"\b(?:conversation|conversations|dialogue|dialogues|dialog|podcast|radio|listening|"
+    r"story|stories|vlog|interview|speech|learn|learning|comprehensible|easy|slow|real|"
+    r"native|everyday|daily|beginner|intermediate|advanced|lesson|lessons|episode|ep\.?|"
+    r"a1|a2|b1|b2|c1|c2|with\s+[a-z]{2,})\b",
+    re.I,
+)
+
+
+def _infer_spoken_lang_from_meta(
+    title: str = "",
+    channel: str = "",
+    description: str = "",
+    available_langs: list[str] | set[str] | None = None,
+) -> str:
+    """Infer spoken language ('ru', 'es', 'en') from title, channel, and description.
+    Handles language-learning channels that write English titles for Russian/Spanish
+    spoken videos while providing multi-language manual subtitles."""
+    avail = set(available_langs) if available_langs else {"ru", "es", "en"}
+    title_s = (title or "").strip()
+    channel_s = (channel or "").strip()
+    desc_s = (description or "").strip()
+
+    # 1. Explicit script / language in title
+    title_guess = _guess_text_language(title_s)
+    if title_guess in ("ru", "es") and title_guess in avail:
+        return title_guess
+
+    # 2. Substantial non-English script / language in video description
+    if "ru" in avail and desc_s:
+        ru_desc_cnt = len(re.findall(r"[А-Яа-яЁё]", desc_s))
+        if ru_desc_cnt >= 15:
+            return "ru"
+    if "es" in avail and desc_s:
+        if _guess_text_language(desc_s) == "es":
+            return "es"
+
+    # 3. Explicit spoken-content / language-learning metadata cues (when multi-track includes ru/es)
+    ru_cue = False
+    es_cue = False
+    meta_blob = f"{title_s}\n{desc_s}"
+    if "ru" in avail:
+        if (
+            _RU_CHANNEL_RE.search(channel_s)
+            or _RU_HASHTAG_RE.search(meta_blob)
+            or (re.search(r"\brussian\b", title_s, re.I) and _SPOKEN_LEARNING_CTX_RE.search(title_s))
+        ):
+            ru_cue = True
+    if "es" in avail:
+        if (
+            _ES_CHANNEL_RE.search(channel_s)
+            or _ES_HASHTAG_RE.search(meta_blob)
+            or (re.search(r"\b(?:spanish|español|espanol)\b", title_s, re.I) and _SPOKEN_LEARNING_CTX_RE.search(title_s))
+        ):
+            es_cue = True
+
+    if ru_cue and not es_cue:
+        return "ru"
+    if es_cue and not ru_cue:
+        return "es"
+    return ""
+
+
+def _match_panel_track_label(label: str) -> list | None:
+    """Parse a transcript language menu label into [lang_code, is_auto, False] or None."""
+    clean = (label or "").strip()
+    if not clean or re.search(r"перевод|traducido|translated|auto-translate", clean, re.I):
+        return None
+    auto = bool(re.search(r"автоматическ|auto.generated|automátic|自动生成", clean, re.I))
+    patterns = (
+        ("ru", r"^(?:русский|russian|俄语|俄文)(?:\b|\s|\(|$)"),
+        ("es", r"^(?:español|spanish|испанский|西班牙语)(?:\b|\s|\(|$)"),
+        ("en", r"^(?:english|английский|inglés|英语|英文)(?:\b|\s|\(|$)"),
+    )
+    for code, pat in patterns:
+        if re.search(pat, clean, re.I):
+            return [code, auto, False]
+    return None
+
+
+def extract_panel_tracks_from_json(payload: dict) -> tuple[list[list], str]:
+    """Extract available supported transcript tracks and the active display label
+    from YouTube's modern transcriptSettingsViewModel get_panel JSON payload."""
+    tracks: list[list] = []
+    seen: set[tuple[str, bool]] = set()
+    selected_label = ""
+
+    def _walk(obj) -> None:
+        nonlocal selected_label
+        if isinstance(obj, dict):
+            ep = obj.get("transcriptSettingsEntityPayload")
+            if isinstance(ep, dict):
+                disp = str(ep.get("selectedLanguageDisplayName") or "").strip()
+                if disp and not selected_label:
+                    selected_label = disp
+            tsvm = obj.get("transcriptSettingsViewModel")
+            if isinstance(tsvm, dict):
+                for s_item in (tsvm.get("settingsItems") or []):
+                    if not isinstance(s_item, dict):
+                        continue
+                    lm = s_item.get("listItemViewModel")
+                    if not isinstance(lm, dict):
+                        continue
+                    sel_txt = str(((lm.get("selectionText") or {}).get("content")) or "").strip()
+                    if sel_txt and not selected_label:
+                        selected_label = sel_txt
+                    nested = (
+                        (((lm.get("rendererContext") or {}).get("commandContext") or {}).get("onTap") or {})
+                        .get("innertubeCommand", {})
+                        .get("showSheetCommand", {})
+                        .get("panelLoadingStrategy", {})
+                        .get("inlineContent", {})
+                        .get("sheetViewModel", {})
+                        .get("content", {})
+                        .get("listViewModel", {})
+                        .get("listItems")
+                        or []
+                    )
+                    for opt in nested:
+                        if not isinstance(opt, dict):
+                            continue
+                        olm = opt.get("listItemViewModel")
+                        if not isinstance(olm, dict):
+                            continue
+                        title = str(((olm.get("title") or {}).get("content")) or "").strip()
+                        if not title:
+                            continue
+                        if olm.get("isSelected"):
+                            selected_label = title
+                        parsed = _match_panel_track_label(title)
+                        if parsed is not None:
+                            key = (parsed[0], bool(parsed[1]))
+                            if key not in seen:
+                                seen.add(key)
+                                tracks.append(parsed)
+            for v in obj.values():
+                _walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                _walk(v)
+
+    _walk(payload)
+    return tracks, selected_label
+
+
 def extract_panel_segments_from_json(payload: dict) -> list[tuple[int, int | None, str]]:
     """Extract exact millisecond segments (start_ms, end_ms_or_None, text) from YouTube's
     public get_panel / get_transcript JSON response without making any extra requests."""
@@ -273,14 +422,14 @@ def panel_cues(rows: list[list[str]], duration: int, lang: str) -> list[ParsedCu
 def identify_panel_track(tracks: list, label: str, lang: str) -> list:
     """Only report manual/automatic provenance if the active track is unambiguous."""
     prefixes = {
-        "ru": r"^(русский|russian)",
-        "es": r"^(español|spanish)",
-        "en": r"^(english|английский|inglés)",
+        "ru": r"^(русский|russian|俄语|俄文)",
+        "es": r"^(español|spanish|испанский|西班牙语)",
+        "en": r"^(english|английский|inglés|英语|英文)",
     }
-    prefix = prefixes.get(lang, r"^(русский|russian)")
-    if not re.search(prefix + r"\b", label.strip(), re.I) or re.search(r"перевод|traducido|translated", label, re.I):
+    prefix = prefixes.get(lang, r"^(русский|russian|俄语|俄文)")
+    if not re.search(prefix + r"(?:\b|\s|\(|$)", label.strip(), re.I) or re.search(r"перевод|traducido|translated", label, re.I):
         raise PanelInvalid("文字记录当前显示其他语言")
-    auto = bool(re.search(r"автоматическ|auto.generated|automátic", label, re.I))
+    auto = bool(re.search(r"автоматическ|auto.generated|automátic|自动生成", label, re.I))
     matched = [t for t in tracks if t[1] == auto]
     if len(matched) == 1:
         return matched
@@ -779,10 +928,27 @@ def read_panel(video_id: str, lang: str, cancelled, proxy: str = ""):
         return result.result()
 
 
-def _detect_auto_lang(metadata: list, title: str = "", sample_text: str = "") -> str:
-    """Detect the video's true spoken language from public caption metadata + title/text cues.
-    Handles YouTube auto-dubbed videos that expose multiple ASR tracks (e.g. en + ru)."""
+def _detect_auto_lang(
+    metadata: list,
+    title: str = "",
+    sample_text: str = "",
+    channel: str = "",
+    description: str = "",
+    audio_lang: str = "",
+) -> str:
+    """Detect the video's true spoken language from public caption metadata + title/channel/description cues.
+    Handles YouTube auto-dubbed videos that expose multiple ASR tracks (e.g. en + ru)
+    and language-learning channels with English titles and multi-language manual subtitles."""
     supported = ("en", "ru", "es")
+    audio_base = (audio_lang or "").lower().replace("_", "-").split("-")[0]
+    all_codes: list[str] = []
+    for t in metadata:
+        if not t[2]:
+            code = t[0].lower().replace("_", "-").split("-")[0]
+            if code in supported and code not in all_codes:
+                all_codes.append(code)
+    if audio_base in supported and (not all_codes or audio_base in all_codes):
+        return audio_base
     asr_codes: list[str] = []
     for t in metadata:
         if t[1] and not t[2]:
@@ -796,6 +962,9 @@ def _detect_auto_lang(metadata: list, title: str = "", sample_text: str = "") ->
     if len(asr_codes) == 1:
         return asr_codes[0]
     if len(asr_codes) > 1:
+        meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description, available_langs=asr_codes)
+        if meta_guess in asr_codes:
+            return meta_guess
         guessed_title = _guess_text_language(title)
         if guessed_title in asr_codes:
             return guessed_title
@@ -809,12 +978,18 @@ def _detect_auto_lang(metadata: list, title: str = "", sample_text: str = "") ->
     if len(manual_codes) == 1:
         return manual_codes[0]
     if manual_codes:
+        meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description, available_langs=manual_codes)
+        if meta_guess in manual_codes:
+            return meta_guess
         guessed_title = _guess_text_language(title)
         if guessed_title in manual_codes:
             return guessed_title
         for code in ("en", "ru", "es"):
             if code in manual_codes:
                 return code
+    meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description)
+    if meta_guess in supported:
+        return meta_guess
     guessed = _guess_text_language(sample_text or title)
     if guessed in supported:
         return guessed
@@ -826,10 +1001,23 @@ def _resolve_panel_auto_lang(
     current_lang: str,
     title: str = "",
     sample_text: str = "",
+    channel: str = "",
+    description: str = "",
+    audio_lang: str = "",
 ) -> str:
     """Resolve effective language in auto mode without letting an hl=en default panel
-    override an unambiguous non-English spoken language from track metadata."""
+    override an unambiguous non-English spoken language from track or video metadata."""
     supported = ("en", "ru", "es")
+    audio_base = (audio_lang or "").lower().replace("_", "-").split("-")[0]
+    all_codes: list[str] = []
+    for t in raw_tracks:
+        if not t[2]:
+            code = t[0].lower().replace("_", "-").split("-")[0]
+            if code in supported and code not in all_codes:
+                all_codes.append(code)
+    if audio_base in supported and (not all_codes or audio_base in all_codes):
+        return audio_base
+
     asr_codes: list[str] = []
     for t in raw_tracks:
         if t[1] and not t[2]:
@@ -844,8 +1032,11 @@ def _resolve_panel_auto_lang(
     guessed_title = _guess_text_language(title) if title else ""
 
     if len(asr_codes) > 1:
-        # Multi-ASR (auto-dubbed): prefer non-English Cyrillic/Spanish title when present,
-        # otherwise accept sample_text only if it belongs to one of the ASR tracks.
+        # Multi-ASR (auto-dubbed): prefer non-English metadata signal (Cyrillic/Spanish title,
+        # description, or language-learning channel cues) before hl=en default sample_text.
+        meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description, available_langs=asr_codes)
+        if meta_guess in ("ru", "es") and meta_guess in asr_codes:
+            return meta_guess
         if guessed_title in ("ru", "es") and guessed_title in asr_codes:
             return guessed_title
         if guessed_sample in asr_codes:
@@ -861,6 +1052,9 @@ def _resolve_panel_auto_lang(
                 code = t[0].lower().replace("_", "-").split("-")[0]
                 if code in supported and code not in manual_codes:
                     manual_codes.append(code)
+        meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description, available_langs=manual_codes)
+        if meta_guess in ("ru", "es") and meta_guess in manual_codes:
+            return meta_guess
         if guessed_title in ("ru", "es") and guessed_title in manual_codes:
             return guessed_title
         if current_lang in manual_codes and guessed_title == current_lang:
@@ -869,15 +1063,32 @@ def _resolve_panel_auto_lang(
             return guessed_sample
         if current_lang in supported:
             return current_lang
-        return _detect_auto_lang(raw_tracks, title=title, sample_text=sample_text)
+        return _detect_auto_lang(
+            raw_tracks,
+            title=title,
+            sample_text=sample_text,
+            channel=channel,
+            description=description,
+            audio_lang=audio_lang,
+        )
 
+    meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description)
+    if meta_guess in ("ru", "es"):
+        return meta_guess
     if guessed_title in ("ru", "es") and guessed_sample == "en":
         return guessed_title
     if guessed_sample in supported:
         return guessed_sample
     if current_lang in supported:
         return current_lang
-    return _detect_auto_lang(raw_tracks, title=title, sample_text=sample_text)
+    return _detect_auto_lang(
+        raw_tracks,
+        title=title,
+        sample_text=sample_text,
+        channel=channel,
+        description=description,
+        audio_lang=audio_lang,
+    )
 
 
 def _unlabelled_track(metadata, lang):
@@ -1076,6 +1287,157 @@ def _select_language_cdp(page: _CdpPage, tracks: list, label: str, lang: str, ca
     return current
 
 
+def _select_language_modern_cdp(
+    page: _CdpPage,
+    tracks: list,
+    current_label: str,
+    lang: str,
+    cancelled,
+) -> list:
+    """Switch transcript language via YouTube's modern Transcript settings -> Language sheet."""
+    try:
+        current = identify_panel_track(tracks, current_label, lang) if current_label else []
+    except PanelInvalid:
+        current = []
+    if current and not (current[0][1] and any(not t[1] for t in tracks)):
+        return current
+
+    def _close_sheet() -> None:
+        try:
+            page.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27})
+            page.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27})
+        except Exception:
+            pass
+
+    opened_settings = page.eval_js(
+        f"""(() => {{
+            {_JS_VIS_HELPER}
+            const btn = Array.from(document.querySelectorAll(
+                'ytd-engagement-panel-section-list-renderer button, button'
+            )).find(b => {{
+                if (!isVis(b)) return false;
+                const aria = (b.getAttribute('aria-label') || '').trim();
+                return /^(Transcript settings|Настройки текста видео|Configuración de la transcripción|字幕设置|文字记录设置)$/i.test(aria);
+            }});
+            if (!btn) return false;
+            btn.click();
+            return true;
+        }})()"""
+    )
+    if not opened_settings:
+        if current:
+            return current
+        raise PanelInvalid("未找到原文文字记录选项")
+
+    # Wait for settings sheet and click the Language row
+    lang_row_clicked = False
+    until = time.monotonic() + 3.5
+    while time.monotonic() < until:
+        if cancelled():
+            raise InterruptedError
+        page.drain(0.2)
+        lang_row_clicked = bool(
+            page.eval_js(
+                f"""(() => {{
+                    {_JS_VIS_HELPER}
+                    const items = Array.from(document.querySelectorAll(
+                        'yt-list-item-view-model, [role=menuitem], [role=button]'
+                    )).filter(isVis);
+                    const row = items.find(el => /^(Language|Язык|Idioma|语言)(\\s|\\n|$)/i.test((el.innerText || '').trim()));
+                    if (!row) return false;
+                    row.click();
+                    return true;
+                }})()"""
+            )
+        )
+        if lang_row_clicked:
+            break
+    if not lang_row_clicked:
+        _close_sheet()
+        if current:
+            return current
+        raise PanelInvalid("未找到文字记录语言设置项")
+
+    # Wait for language list items to appear
+    menu_items: list[str] = []
+    until = time.monotonic() + 3.5
+    while time.monotonic() < until:
+        if cancelled():
+            raise InterruptedError
+        page.drain(0.2)
+        menu_items = page.eval_js(
+            f"""(() => {{
+                {_JS_VIS_HELPER}
+                const els = Array.from(document.querySelectorAll(
+                    'yt-list-item-view-model, [role=menuitemradio], [role=option], [role=menuitem]'
+                )).filter(isVis);
+                return els.map(el => (el.innerText || el.textContent || '').trim().split(/\\n+/)[0].trim());
+            }})()"""
+        ) or []
+        if menu_items and not all(re.match(r"^(Date|Views|Likes|Language|Show insights|Язык|Idioma|语言)$", m, re.I) for m in menu_items):
+            break
+
+    options = []
+    for i, name in enumerate(menu_items):
+        try:
+            selected = identify_panel_track(tracks, str(name), lang)
+        except PanelInvalid:
+            continue
+        options.append((bool(selected[0][1]), i, selected))
+
+    if not options:
+        _close_sheet()
+        if current:
+            return current
+        raise PanelInvalid("未找到原文文字记录选项")
+
+    _, choice, target = min(options)
+    if current == target:
+        _close_sheet()
+        return current
+
+    before_texts = page.eval_js(
+        f"""(() => {{
+            {_JS_VIS_HELPER}
+            return Array.from(document.querySelectorAll(
+                'transcript-segment-view-model, ytd-transcript-segment-renderer'
+            )).filter(isVis).map(el => el.textContent || '');
+        }})()"""
+    ) or []
+    prev_payloads = len(page.panel_json_payloads)
+    page.eval_js(
+        f"""(() => {{
+            {_JS_VIS_HELPER}
+            const els = Array.from(document.querySelectorAll(
+                'yt-list-item-view-model, [role=menuitemradio], [role=option], [role=menuitem]'
+            )).filter(isVis);
+            const el = els[{choice}];
+            if (el) el.click();
+            return !!el;
+        }})()"""
+    )
+    until_sw = time.monotonic() + 7.0
+    switched = False
+    while time.monotonic() < until_sw:
+        if cancelled():
+            raise InterruptedError
+        page.drain(0.25)
+        after_texts = page.eval_js(
+            f"""(() => {{
+                {_JS_VIS_HELPER}
+                return Array.from(document.querySelectorAll(
+                    'transcript-segment-view-model, ytd-transcript-segment-renderer'
+                )).filter(isVis).map(el => el.textContent || '');
+            }})()"""
+        ) or []
+        if len(page.panel_json_payloads) > prev_payloads or (after_texts and after_texts != before_texts):
+            switched = True
+            break
+    if not switched:
+        raise PanelInvalid("等待新的文字记录超时")
+    return target
+
+
 def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
     # A single ordinary watch page is enough. Do not play the video just to read text.
     hl = "en" if lang == "auto" else lang
@@ -1110,10 +1472,18 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
             document.querySelector('#owner #channel-name a, ytd-channel-name a')?.textContent || ''
         ).trim();
         const isoDur = document.querySelector('meta[itemprop="duration"]')?.getAttribute('content') || '';
+        const micro = p?.microformat?.playerMicroformatRenderer;
+        const fmts = p?.streamingData?.adaptiveFormats || [];
+        const origAudio = fmts.find(f => f?.audioTrack?.audioIsDefault && !f?.audioTrack?.isAutoDubbed)
+          || fmts.find(f => f?.audioTrack && !f?.audioTrack?.isAutoDubbed);
+        const audioTrackId = String(origAudio?.audioTrack?.id || '').split('.')[0] || '';
+        const audioLang = (micro?.defaultAudioLanguage || v?.defaultAudioLanguage || audioTrackId || '').trim();
         return {
           id: v?.videoId || null,
           title: (v?.title || domTitle || '').trim(),
           channel: (v?.author || domChannel || '').trim(),
+          description: (v?.shortDescription || '').slice(0, 1200).trim(),
+          audioLang,
           seconds: v?.lengthSeconds || null,
           isoDur,
           status: p?.playabilityStatus?.status || '',
@@ -1135,12 +1505,28 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
     effective_lang = ""
     tracks: list = []
     if raw_tracks:
-        effective_lang = _detect_auto_lang(raw_tracks, title=meta.get("title") or "") if lang == "auto" else lang
+        effective_lang = (
+            _detect_auto_lang(
+                raw_tracks,
+                title=meta.get("title") or "",
+                channel=meta.get("channel") or "",
+                description=meta.get("description") or "",
+                audio_lang=meta.get("audioLang") or "",
+            )
+            if lang == "auto"
+            else lang
+        )
         tracks = [t for t in raw_tracks if not t[2] and t[0].lower().replace("_", "-").split("-")[0] == effective_lang]
         if not tracks and not player_login_gate:
             if lang != "auto":
                 try:
-                    actual_lang = _detect_auto_lang(raw_tracks, title=meta.get("title") or "")
+                    actual_lang = _detect_auto_lang(
+                        raw_tracks,
+                        title=meta.get("title") or "",
+                        channel=meta.get("channel") or "",
+                        description=meta.get("description") or "",
+                        audio_lang=meta.get("audioLang") or "",
+                    )
                 except PanelInvalid:
                     actual_lang = ""
                 if actual_lang in ("ru", "en", "es") and actual_lang != lang:
@@ -1229,15 +1615,17 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
             raise PanelRestricted("LOGIN_REQUIRED")
         raise PanelInvalid("文字记录面板未加载出内容")
 
-    # Refresh DOM title/channel if initial meta lacked them (e.g. LOGIN_REQUIRED watch page)
-    if not meta.get("title") or not meta.get("channel"):
+    # Refresh DOM title/channel/description if initial meta lacked them (e.g. LOGIN_REQUIRED watch page)
+    if not meta.get("title") or not meta.get("channel") or not meta.get("description"):
         extra = page.eval_js("""(() => ({
-            title: (document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title yt-formatted-string')?.textContent || document.title || '').replace(/\\s*-\\s*YouTube\\s*$/, '').trim(),
-            channel: (document.querySelector('#owner #channel-name a, ytd-channel-name a')?.textContent || '').trim(),
+            title: (document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title yt-formatted-string, h1.ytd-watch-metadata')?.textContent || document.title || '').replace(/\\s*-\\s*YouTube\\s*$/, '').trim(),
+            channel: (document.querySelector('#owner #channel-name a, ytd-channel-name a, #channel-name #text')?.textContent || '').trim(),
+            description: (document.querySelector('#description-inline-expander, ytd-text-inline-expander')?.innerText || '').slice(0, 1200).trim(),
             isoDur: document.querySelector('meta[itemprop="duration"]')?.getAttribute('content') || '',
         }))()""") or {}
         meta["title"] = meta.get("title") or extra.get("title") or ""
         meta["channel"] = meta.get("channel") or extra.get("channel") or ""
+        meta["description"] = meta.get("description") or extra.get("description") or ""
         meta["isoDur"] = meta.get("isoDur") or extra.get("isoDur") or ""
 
     def _extract_rows() -> list[list[str]]:
@@ -1267,7 +1655,21 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
             }})()"""
         ) or []
 
-    # For lang='auto', disambiguate multi-ASR/auto-dubbed or empty-metadata pages
+    # Hydrate available tracks and active track label from modern transcriptSettingsViewModel JSON
+    # (critical when ytInitialPlayerResponse was LOGIN_REQUIRED and raw_tracks is empty).
+    page.drain(0.25)
+    panel_tracks: list[list] = []
+    panel_selected_label = ""
+    for payload in reversed(page.panel_json_payloads):
+        p_tracks, p_sel = extract_panel_tracks_from_json(payload)
+        if p_tracks or p_sel:
+            panel_tracks = p_tracks
+            panel_selected_label = p_sel
+            break
+    if not raw_tracks and panel_tracks:
+        raw_tracks = panel_tracks
+
+    # For lang='auto', disambiguate multi-ASR/auto-dubbed or multi-language manual pages
     # without letting an hl=en default translated subtitle override a known spoken language.
     if lang == "auto":
         sample_rows = _extract_rows()[:30]
@@ -1277,6 +1679,9 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
             effective_lang,
             title=meta.get("title") or "",
             sample_text=sample_text,
+            channel=meta.get("channel") or "",
+            description=meta.get("description") or "",
+            audio_lang=meta.get("audioLang") or "",
         )
         if raw_tracks:
             matched = [
@@ -1285,6 +1690,26 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
             ]
             if matched:
                 tracks = matched
+    elif raw_tracks and not tracks:
+        matched = [
+            t for t in raw_tracks
+            if not t[2] and t[0].lower().replace("_", "-").split("-")[0] == effective_lang
+        ]
+        if matched:
+            tracks = matched
+        else:
+            try:
+                actual_lang = _detect_auto_lang(
+                    raw_tracks,
+                    title=meta.get("title") or "",
+                    channel=meta.get("channel") or "",
+                    description=meta.get("description") or "",
+                    audio_lang=meta.get("audioLang") or "",
+                )
+            except PanelInvalid:
+                actual_lang = ""
+            if actual_lang in ("ru", "en", "es") and actual_lang != effective_lang:
+                raise PanelLanguageMismatch(actual_lang)
 
     if len(raw_tracks) > 1 or (not raw_tracks and effective_lang):
         menu_label = page.eval_js(
@@ -1297,9 +1722,11 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
                 return (menu.innerText || '').trim() || menu.getAttribute('aria-label') || '';
             }})()"""
         )
+        menu_tracks = tracks or [[effective_lang, False, False], [effective_lang, True, False]]
         if menu_label is not None:
-            menu_tracks = tracks or [[effective_lang, False, False], [effective_lang, True, False]]
             tracks = _select_language_cdp(page, menu_tracks, str(menu_label), effective_lang, cancelled)
+        elif panel_selected_label or panel_tracks:
+            tracks = _select_language_modern_cdp(page, menu_tracks, panel_selected_label, effective_lang, cancelled)
         elif len(raw_tracks) > 1 and (len(tracks) != 1 or effective_lang == "es"):
             tracks = [_unlabelled_track(raw_tracks, effective_lang)]
 

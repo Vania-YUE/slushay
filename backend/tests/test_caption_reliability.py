@@ -629,3 +629,155 @@ def test_delete_video_has_fk_indexes_and_cancels_active_job(isolated_db: Path):
         assert conn.execute("SELECT 1 FROM videos WHERE id = ?", (vid,)).fetchone() is None
         assert conn.execute("SELECT 1 FROM sentences WHERE video_id = ?", (vid,)).fetchone() is None
         assert conn.execute("SELECT 1 FROM token_occurrences WHERE video_id = ?", (vid,)).fetchone() is None
+
+
+def test_panel_auto_lang_detects_english_titled_russian_and_spanish_learning_videos():
+    from app.services import youtube_panel as yp
+
+    multi_manual = [["en", False, False], ["ru", False, False], ["es", False, False]]
+
+    # English-titled Russian conversation with Russian description & Russian channel must resolve to 'ru'
+    # even when hl=en defaulted the transcript panel to English translated captions.
+    assert yp._resolve_panel_auto_lang(
+        multi_manual,
+        current_lang="",
+        title="B2-C1 | Real Russian Conversation. Winter Festival | Ep. 42",
+        channel="Russian Radio Show",
+        description="#russianlanguage #русскийязык Слушай живую русскую речь и запоминай выражения.",
+        sample_text="Hello everyone, we are at the winter festival today.",
+    ) == "ru"
+
+    # Even without description, Russian learning title + channel disambiguates multi-track manual subs.
+    assert yp._resolve_panel_auto_lang(
+        multi_manual,
+        current_lang="",
+        title="B1 Real Russian Dialogue at a Cafe",
+        channel="Russian With Hosts",
+        sample_text="Today we ordered coffee in Moscow.",
+    ) == "ru"
+
+    # Spanish-learning video with English title & Spanish channel/description resolves to 'es'.
+    assert yp._resolve_panel_auto_lang(
+        [["en", False, False], ["es", False, False]],
+        current_lang="",
+        title="Intermediate Spanish Podcast: Everyday Morning Routine",
+        channel="Easy Spanish",
+        description="Escucha español real cada día con subtítulos.",
+        sample_text="Good morning everyone, welcome back to the show.",
+    ) == "es"
+
+    # Genuine English documentary about Russian history must NOT be misclassified as Russian.
+    assert yp._resolve_panel_auto_lang(
+        [["en", False, False], ["ru", False, False]],
+        current_lang="",
+        title="Why Russian History Changed Europe Forever",
+        channel="World History Explained",
+        description="In this documentary we examine centuries of European diplomacy and trade.",
+        sample_text="In the nineteenth century, European powers reshaped the continent.",
+    ) == "en"
+
+    # Authoritative YouTube audio_lang overrides English default transcript sample.
+    assert yp._resolve_panel_auto_lang(
+        [["en", False, False], ["ru", False, False]],
+        current_lang="",
+        title="Evening Walk Downtown",
+        channel="City Walks",
+        audio_lang="ru-RU",
+        sample_text="Look at the lights along the river tonight.",
+    ) == "ru"
+
+
+def test_extract_panel_tracks_from_modern_transcript_settings_json():
+    from app.services import youtube_panel as yp
+
+    payload = {
+        "content": {
+            "engagementPanelSectionListRenderer": {
+                "header": {
+                    "engagementPanelTitleHeaderRenderer": {
+                        "actionButton": {
+                            "buttonRenderer": {
+                                "command": {
+                                    "showSheetCommand": {
+                                        "panelLoadingStrategy": {
+                                            "inlineContent": {
+                                                "sheetViewModel": {
+                                                    "content": {
+                                                        "transcriptSettingsViewModel": {
+                                                            "settingsItems": [
+                                                                {
+                                                                    "listItemViewModel": {
+                                                                        "selectionText": {"content": "English"},
+                                                                        "rendererContext": {
+                                                                            "commandContext": {
+                                                                                "onTap": {
+                                                                                    "innertubeCommand": {
+                                                                                        "showSheetCommand": {
+                                                                                            "panelLoadingStrategy": {
+                                                                                                "inlineContent": {
+                                                                                                    "sheetViewModel": {
+                                                                                                        "content": {
+                                                                                                            "listViewModel": {
+                                                                                                                "listItems": [
+                                                                                                                    {"listItemViewModel": {"title": {"content": "Arabic"}}},
+                                                                                                                    {"listItemViewModel": {"title": {"content": "English"}, "isSelected": True}},
+                                                                                                                    {"listItemViewModel": {"title": {"content": "Russian"}}},
+                                                                                                                    {"listItemViewModel": {"title": {"content": "Spanish (auto-generated)"}}},
+                                                                                                                ]
+                                                                                                            }
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        },
+                                                                    }
+                                                                }
+                                                            ]
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tracks, selected = yp.extract_panel_tracks_from_json(payload)
+    assert selected == "English"
+    assert tracks == [
+        ["en", False, False],
+        ["ru", False, False],
+        ["es", True, False],
+    ]
+
+
+def test_caption_cache_auto_self_heals_english_titled_russian_poison(isolated_db: Path):
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO main.caption_cache (
+                   youtube_id, language_code, track_lang, is_generated, extractor_level,
+                   title, channel, duration_ms, raw_cues_json, words_json,
+                   aux_zh_json, aux_en_json, created_at, updated_at
+               ) VALUES (?, 'en', 'en', 0, 'youtube_panel', ?, ?, 60000, ?, '[]', '[]', '[]', ?, ?)""",
+            (
+                "ruEngTitle1",
+                "B2-C1 | Real Russian Conversation. City Walk | Ep. 10",
+                "Russian Radio Show",
+                '[[0, 0, 5000, "We are walking in the city center.", 1]]',
+                now,
+                now,
+            ),
+        )
+        assert yt.load_caption_cache(conn, "ruEngTitle1", "auto", "job_heal") is None
+        explicit = yt.load_caption_cache(conn, "ruEngTitle1", "en", "job_explicit")
+        assert explicit is not None and explicit.course_lang == "en"

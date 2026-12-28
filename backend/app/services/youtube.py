@@ -655,8 +655,13 @@ def _lang_label(lang: str) -> str:
     return _LANG_LABELS.get(lang or "", "原语言")
 
 
-def _detect_auto_lang_from_yta(tracks: list[Any], title: str = "") -> str:
-    """Detect spoken language from YouTube transcript tracks (ASR track first, disambiguated by title)."""
+def _detect_auto_lang_from_yta(
+    tracks: list[Any],
+    title: str = "",
+    channel: str = "",
+    description: str = "",
+) -> str:
+    """Detect spoken language from YouTube transcript tracks (ASR track first, disambiguated by metadata)."""
     asr_codes: list[str] = []
     for t in tracks:
         if getattr(t, "is_generated", False):
@@ -666,6 +671,11 @@ def _detect_auto_lang_from_yta(tracks: list[Any], title: str = "") -> str:
     if len(asr_codes) == 1:
         return asr_codes[0]
     if len(asr_codes) > 1:
+        meta_guess = youtube_panel._infer_spoken_lang_from_meta(
+            title, channel=channel, description=description, available_langs=asr_codes
+        )
+        if meta_guess in asr_codes:
+            return meta_guess
         guessed = youtube_panel._guess_text_language(title)
         if guessed in asr_codes:
             return guessed
@@ -678,6 +688,11 @@ def _detect_auto_lang_from_yta(tracks: list[Any], title: str = "") -> str:
     if len(manual_codes) == 1:
         return manual_codes[0]
     if manual_codes:
+        meta_guess = youtube_panel._infer_spoken_lang_from_meta(
+            title, channel=channel, description=description, available_langs=manual_codes
+        )
+        if meta_guess in manual_codes:
+            return meta_guess
         guessed = youtube_panel._guess_text_language(title)
         if guessed in manual_codes:
             return guessed
@@ -685,9 +700,14 @@ def _detect_auto_lang_from_yta(tracks: list[Any], title: str = "") -> str:
     return ""
 
 
-def _detect_any_spoken_lang_from_yta(tracks: list[Any], title: str = "") -> str:
+def _detect_any_spoken_lang_from_yta(
+    tracks: list[Any],
+    title: str = "",
+    channel: str = "",
+    description: str = "",
+) -> str:
     """Detect the video's spoken language from YTA tracks (including languages outside SUPPORTED_LANGS)."""
-    supported = _detect_auto_lang_from_yta(tracks, title=title)
+    supported = _detect_auto_lang_from_yta(tracks, title=title, channel=channel, description=description)
     if supported:
         return supported
     for t in tracks:
@@ -708,6 +728,8 @@ def _detect_auto_lang_from_ytdlp(info: dict[str, Any]) -> str:
     if meta_lang in SUPPORTED_LANGS:
         return meta_lang
     title = str(info.get("title") or "")
+    channel = str(info.get("channel") or info.get("uploader") or "")
+    description = str(info.get("description") or "")
     auto_map = info.get("automatic_captions") or {}
     if isinstance(auto_map, dict):
         # 1) Prefer explicit *-orig keys (YouTube's ground-truth original ASR track)
@@ -720,6 +742,11 @@ def _detect_auto_lang_from_ytdlp(info: dict[str, Any]) -> str:
         if len(strict_orig) == 1:
             return strict_orig[0]
         if len(strict_orig) > 1:
+            meta_guess = youtube_panel._infer_spoken_lang_from_meta(
+                title, channel=channel, description=description, available_langs=strict_orig
+            )
+            if meta_guess in strict_orig:
+                return meta_guess
             guessed = youtube_panel._guess_text_language(title)
             if guessed in strict_orig:
                 return guessed
@@ -734,6 +761,11 @@ def _detect_auto_lang_from_ytdlp(info: dict[str, Any]) -> str:
         if len(orig_codes) == 1:
             return orig_codes[0]
         if len(orig_codes) > 1:
+            meta_guess = youtube_panel._infer_spoken_lang_from_meta(
+                title, channel=channel, description=description, available_langs=orig_codes
+            )
+            if meta_guess in orig_codes:
+                return meta_guess
             guessed = youtube_panel._guess_text_language(title)
             if guessed in orig_codes:
                 return guessed
@@ -746,6 +778,11 @@ def _detect_auto_lang_from_ytdlp(info: dict[str, Any]) -> str:
     if isinstance(sub_map, dict):
         sub_codes = [base(str(k)) for k in sub_map if base(str(k)) in SUPPORTED_LANGS]
         if sub_codes:
+            meta_guess = youtube_panel._infer_spoken_lang_from_meta(
+                title, channel=channel, description=description, available_langs=sub_codes
+            )
+            if meta_guess in sub_codes:
+                return meta_guess
             guessed = youtube_panel._guess_text_language(title)
             if guessed in sub_codes:
                 return guessed
@@ -1868,7 +1905,7 @@ def _probe_auto_lang_from_yta(
             tracks = list(YouTubeTranscriptApi(http_client=session).list(yt_id))
             if session.actual_id and session.actual_id != yt_id:
                 return "", {}
-            detected = _detect_auto_lang_from_yta(tracks, title=session.title)
+            detected = _detect_auto_lang_from_yta(tracks, title=session.title, channel=session.channel or "")
             meta = {
                 "title": session.title or "",
                 "channel": session.channel or "",
@@ -2050,8 +2087,8 @@ def retrieve(yt: str, lang: str):
             title = session.title or title
             channel = session.channel or channel
 
-            detected_spoken_lang = _detect_any_spoken_lang_from_yta(tracks, title=title)
-            p1_lang = _detect_auto_lang_from_yta(tracks, title=title) if lang == "auto" else lang
+            detected_spoken_lang = _detect_any_spoken_lang_from_yta(tracks, title=title, channel=channel)
+            p1_lang = _detect_auto_lang_from_yta(tracks, title=title, channel=channel) if lang == "auto" else lang
             p1_lang_label = _lang_label(p1_lang or lang)
             ordered_candidates = select_original_language_track(tracks, p1_lang, yt) if p1_lang else []
             manual_cnt = sum(1 for t, _ in ordered_candidates if not t.is_generated)
@@ -2521,9 +2558,15 @@ def load_caption_cache(
         return None
     if not row:
         return None
-    # Self-heal legacy poisoned cache rows where an hl=en panel cached English captions for a Russian-titled video.
-    if lang == "auto" and row["language_code"] == "en" and is_russian_track(row["title"] or ""):
-        return None
+    # Self-heal legacy poisoned cache rows where an hl=en panel cached English captions for a Russian/Spanish video.
+    if lang == "auto" and row["language_code"] == "en":
+        inferred_cached = youtube_panel._infer_spoken_lang_from_meta(
+            row["title"] or "",
+            channel=row["channel"] or "",
+            available_langs=["en", "ru", "es"],
+        )
+        if inferred_cached in ("ru", "es") or is_russian_track(row["title"] or ""):
+            return None
     raw_cues = _deserialize_cues(row["raw_cues_json"])
     if not raw_cues:
         return None

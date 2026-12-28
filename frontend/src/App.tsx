@@ -51,11 +51,6 @@ function parseLearningLanguage(value: string | null): LearningLanguage {
   return value === 'en' || value === 'es' || value === 'ru' ? value : 'ru';
 }
 
-function parseLibraryFilter(value: string | null, fallback: LearningLanguage | 'all'): LearningLanguage | 'all' {
-  if (value === 'all' || value === 'ru' || value === 'en' || value === 'es') return value;
-  return fallback;
-}
-
 export function App({ user }: { user: Account }) {
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [catalogTopics, setCatalogTopics] = useState<CatalogTopic[]>([]);
@@ -63,9 +58,6 @@ export function App({ user }: { user: Account }) {
   const [languages, setLanguages] = useState<LanguageConfig[]>([]);
   const [activeLanguage, setActiveLanguage] = useState<LearningLanguage>(() =>
     parseLearningLanguage(preferences.getItem('slushay_lang')),
-  );
-  const [libraryFilter, setLibraryFilter] = useState<LearningLanguage | 'all'>(() =>
-    parseLibraryFilter(preferences.getItem('slushay_library_filter'), 'all'),
   );
 
   const [activeVideoId, setActiveVideoId] = useState<number | null>(routeVideo);
@@ -77,6 +69,7 @@ export function App({ user }: { user: Account }) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [readiness, setReadiness] = useState<SystemReadinessStatus | null>(null);
   const [showCorpus, setShowCorpus] = useState(false);
+  const [corpusInitialTab, setCorpusInitialTab] = useState<'items' | 'review' | 'history' | 'notes' | 'search' | 'stats'>('items');
   const [tourOpen, setTourOpen] = useState(false);
   const [forceShelfSignal, setForceShelfSignal] = useState(0);
   const tourAutoCheckedRef = React.useRef(false);
@@ -142,10 +135,6 @@ export function App({ user }: { user: Account }) {
   useEffect(() => {
     preferences.setItem('slushay_lang', activeLanguage);
   }, [activeLanguage]);
-
-  useEffect(() => {
-    preferences.setItem('slushay_library_filter', libraryFilter);
-  }, [libraryFilter]);
 
   const refreshLanguages = useCallback(async () => {
     try {
@@ -242,10 +231,11 @@ export function App({ user }: { user: Account }) {
     };
   }, [user.role]);
 
-  const handleSelectLanguage = (lang: LearningLanguage) => {
-    setActiveLanguage(lang);
-    setLibraryFilter(lang);
-  };
+  const handleSelectLanguage = useCallback((lang: LearningLanguage) => {
+    if (lang === 'ru' || lang === 'en' || lang === 'es') {
+      setActiveLanguage(lang);
+    }
+  }, []);
 
   useEffect(() => {
     return subscribeIncomingShares((text) => {
@@ -276,7 +266,7 @@ export function App({ user }: { user: Account }) {
 
   const handleOpenVideo = (id: number, seekMs?: number) => {
     const target = videos.find((v) => v.id === id) || catalogLessons.find((v) => v.id === id);
-    if (target?.language_code) {
+    if (target?.language_code === 'ru' || target?.language_code === 'en' || target?.language_code === 'es') {
       setActiveLanguage(target.language_code);
     }
     if (shouldPlayVideoSplash(splashEnabled)) {
@@ -312,11 +302,9 @@ export function App({ user }: { user: Account }) {
           catalogTopics={catalogTopics}
           catalogLessons={catalogLessons}
           activeLanguage={activeLanguage}
-          libraryFilter={libraryFilter}
           languages={languages}
           dark={dark}
           onSelectLanguage={handleSelectLanguage}
-          onChangeLibraryFilter={setLibraryFilter}
           onToggleDark={handleToggleDark}
           onOpenVideo={(id) => handleOpenVideo(id)}
           onRefresh={refreshVideos}
@@ -325,7 +313,10 @@ export function App({ user }: { user: Account }) {
           forceShelfSignal={forceShelfSignal}
           onStartTour={handleStartTour}
           onOpenSettings={(tab?: SettingsTab) => setSettingsTab(tab || 'account')}
-          onOpenCorpus={() => setShowCorpus(true)}
+          onOpenCorpus={(tab?: 'items' | 'review' | 'history' | 'notes' | 'search' | 'stats') => {
+            setCorpusInitialTab(tab || 'items');
+            setShowCorpus(true);
+          }}
         />
       ) : (
         <Suspense fallback={<Skeleton />}>
@@ -343,10 +334,9 @@ export function App({ user }: { user: Account }) {
             splashLanded={splashBrandLanded}
             readiness={readiness}
             onReadinessChange={setReadiness}
-            onSyncLanguage={setActiveLanguage}
+            onSyncLanguage={handleSelectLanguage}
             onToggleDark={handleToggleDark}
             onBack={() => {
-              if(libraryFilter !== 'all') setLibraryFilter(activeLanguage);
               history.replaceState(null,'',location.pathname);
               setActiveSplash(null);
               setSplashBrandHidden(false);
@@ -355,7 +345,10 @@ export function App({ user }: { user: Account }) {
               refreshVideos();
             }}
             onOpenSettings={(tab?: SettingsTab) => setSettingsTab(tab || 'account')}
-            onOpenCorpus={() => setShowCorpus(true)}
+            onOpenCorpus={(tab?: 'items' | 'review' | 'history' | 'notes' | 'search' | 'stats') => {
+              setCorpusInitialTab(tab || 'items');
+              setShowCorpus(true);
+            }}
           />
         </Suspense>
       )}
@@ -417,6 +410,7 @@ export function App({ user }: { user: Account }) {
       {showCorpus && (
         <Suspense fallback={null}>
           <CorpusDrawer
+            initialTab={corpusInitialTab}
             activeLanguage={activeLanguage}
             currentVideoId={activeVideoId ?? undefined}
             onChangeLanguage={handleSelectLanguage}

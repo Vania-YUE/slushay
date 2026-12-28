@@ -10,6 +10,7 @@ import { StreamMediaAdapter, type StreamMediaMode } from '../media/streamMediaAd
 import {
   StickyNote, RotateCw, SlidersHorizontal, X, MonitorPlay, BookOpenText, ArrowLeft,
   BookMarked,
+  CalendarDays,
   CloudUpload,
   Headphones,
   SkipBack,
@@ -66,6 +67,7 @@ import type {
   UpgradePreviewResponse,
   VideoItem,
 } from '../types';
+import { useTodayYmd } from '../utils/date';
 import { formatMs, formatMsPrecise } from '../utils/time';
 import { ReadinessBanner } from './ReadinessBanner';
 import { SubtitleImportModal, type ImportModalTab } from './SubtitleImportModal';
@@ -90,7 +92,7 @@ interface WorkbenchViewProps {
   onToggleDark: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onBack: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
-  onOpenCorpus: () => void;
+  onOpenCorpus: (tab?: 'items' | 'review' | 'history' | 'notes' | 'search' | 'stats') => void;
 }
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -207,6 +209,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onOpenSettings,
   onOpenCorpus,
 }) => {
+  const todayYmd = useTodayYmd();
   const [video, setVideo] = useState<VideoItem | null>(null);
   const [sentences, setSentences] = useState<SentenceItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1571,7 +1574,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     );
   }, [sentences, searchText, notesOnly]);
 
-  const videoLang: LearningLanguage = video?.language_code || activeLanguage;
+  const rawVideoLang = video?.language_code as string | undefined;
+  const videoLang: LearningLanguage =
+    rawVideoLang === 'ru' || rawVideoLang === 'en' || rawVideoLang === 'es' ? rawVideoLang : activeLanguage;
   const videoLangMeta = LANG_META[videoLang] || LANG_META.ru;
   const isEnglish = videoLang === 'en';
   const langCaps = languages.find((l) => l.language_code === videoLang)?.capabilities;
@@ -2637,6 +2642,22 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            aria-label={`今日日期 ${todayYmd}，查看学习足迹与观看记录`}
+            data-tip="查看学习日历、观看历史与错题记录"
+            onClick={() => onOpenCorpus('history')}
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-mono font-semibold cursor-pointer hover:opacity-90"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-page)',
+              color: 'var(--text-primary)',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            <CalendarDays size={13} style={{ color: 'var(--accent)' }} />
+            <time dateTime={todayYmd}>{todayYmd}</time>
+          </button>
           <ModeButtons focus={focusMode} toggle={()=>setFocusMode(v=>!v)}/>
           {isAdmin && !isReadOnlyContent && video.channel !== 'Слушай Built-in Fixture' && (
             <button
@@ -2659,7 +2680,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           </button>
           <button
             data-tour="corpus-entry"
-            aria-label="语料库" data-tip="语料库" onClick={onOpenCorpus}
+            aria-label="语料库" data-tip="语料库" onClick={() => onOpenCorpus('items')}
             className="px-2.5 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
