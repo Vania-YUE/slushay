@@ -534,10 +534,19 @@ def run_tray_loop(
     return True
 
 
+def _default_launch_port() -> int:
+    raw = (os.environ.get("SLUSHAY_RELAUNCH_PORT") or "").strip()
+    if raw.isdigit():
+        val = int(raw)
+        if 1024 <= val <= 65535:
+            return val
+    return DEFAULT_PORT
+
+
 def main() -> int:
     ensure_stdio_streams()
     parser = argparse.ArgumentParser(description="Slushay Windows Desktop Launcher")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--port", type=int, default=_default_launch_port())
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--no-tray", action="store_true")
     parser.add_argument("--stop", action="store_true")
@@ -583,6 +592,7 @@ def main() -> int:
             return 0
 
         port = pick_port(args.port)
+        os.environ["SLUSHAY_RELAUNCH_PORT"] = str(port)
         ensure_port_allowed_in_cors(port)
         url = f"http://127.0.0.1:{port}/"
         backend_dir = install_dir / "backend"

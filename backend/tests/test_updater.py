@@ -223,3 +223,18 @@ def test_windows_build_version_survives_powershell_bom(tmp_path, monkeypatch):
         '{"version":"8.2.1","install_mode":"windows_installer","variant":"Lite"}', encoding="utf-8-sig"
     )
     assert updater.get_current_version() == "8.2.1"
+
+
+def test_windows_installer_uses_verysilent_and_no_duplicate_browser_tab():
+    cmd = updater._windows_installer_cmd(Path("C:/tmp/Slushay-Setup-1.0.9-Full.exe"))
+    assert "/VERYSILENT" in cmd
+    assert "/SILENT" not in cmd
+    assert "/SUPPRESSMSGBOXES" in cmd
+    assert "/NORESTART" in cmd
+
+    iss_path = Path(__file__).resolve().parents[2] / "packaging" / "windows" / "slushay.iss"
+    iss_lines = iss_path.read_text(encoding="utf-8").splitlines()
+    silent_run_lines = [line for line in iss_lines if "skipifnotsilent" in line]
+    interactive_run_lines = [line for line in iss_lines if "skipifsilent" in line]
+    assert silent_run_lines and all("--no-browser" in line for line in silent_run_lines)
+    assert interactive_run_lines and all("--no-browser" not in line for line in interactive_run_lines)

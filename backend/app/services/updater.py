@@ -515,14 +515,19 @@ def _backup_sqlite_before_update(target_version: str) -> Path | None:
     return dest
 
 
-def _launch_windows_installer(installer_path: Path) -> None:
-    cmd = [
+def _windows_installer_cmd(installer_path: Path) -> list[str]:
+    """Use /VERYSILENT so Inno Setup never pops up its legacy progress window; progress is shown in Slushay UI."""
+    return [
         str(installer_path),
-        "/SILENT",
+        "/VERYSILENT",
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
         "/SP-",
     ]
+
+
+def _launch_windows_installer(installer_path: Path) -> None:
+    cmd = _windows_installer_cmd(installer_path)
     kwargs: dict[str, Any] = {
         "cwd": str(installer_path.parent),
         "stdout": subprocess.DEVNULL,
@@ -597,10 +602,10 @@ def _run_windows_installer_update(status: dict[str, Any]) -> None:
             final_path.unlink(missing_ok=True)
         part_path.replace(final_path)
 
-        _set_job_state("installing", 92, message="正在备份本地学习数据库…")
+        _set_job_state("installing", 90, message="正在备份本地学习数据库…")
         _backup_sqlite_before_update(target_ver)
 
-        _set_job_state("restarting", 96, message=f"校验通过，正在静默升级至 v{target_ver} 并自动重启…")
+        _set_job_state("restarting", 92, message=f"校验通过，正在后台静默安装 v{target_ver}…")
         _launch_windows_installer(final_path)
     except Exception as exc:
         part_path.unlink(missing_ok=True)

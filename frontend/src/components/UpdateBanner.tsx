@@ -20,6 +20,36 @@ export interface UpdateHeaderPillProps {
 }
 
 const ACTIVE_STATES = new Set(['downloading', 'verifying', 'installing', 'restarting']);
+const UPDATE_SYNC_CHANNEL = 'slushay-app-update';
+
+export interface RestartingFeedback {
+  progress: number;
+  message: string;
+}
+
+export function computeRestartingFeedback(
+  elapsedMs: number,
+  serverOffline: boolean,
+  baseProgress: number,
+  targetVersion: string,
+): RestartingFeedback {
+  const safeBase = Math.max(92, Math.min(98, Math.round(baseProgress || 92)));
+  const verLabel = targetVersion ? `v${targetVersion}` : '新版本';
+  if (!serverOffline) {
+    const bump = Math.min(3, Math.floor(Math.max(0, elapsedMs) / 4000));
+    const progress = Math.min(95, Math.max(safeBase, 92 + bump));
+    return {
+      progress,
+      message: `正在后台静默安装 ${verLabel}（无需操作，完成后自动刷新）…`,
+    };
+  }
+  const bump = Math.min(2, Math.floor(Math.max(0, elapsedMs) / 5000));
+  const progress = Math.min(98, Math.max(safeBase, 96 + bump));
+  return {
+    progress,
+    message: `正在替换程序文件并启动 ${verLabel}…`,
+  };
+}
 
 function extractReleaseHighlight(notes: string): string {
   if (!notes) return '';
@@ -46,6 +76,29 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   const [reloading, setReloading] = useState(false);
   const [localError, setLocalError] = useState('');
   const barRef = useRef<HTMLElement | null>(null);
+  const statusRef = useRef<AppUpdateStatus | null>(status);
+  const tabIdRef = useRef<string>(`tab-${Math.random().toString(36).slice(2, 10)}`);
+  statusRef.current = status;
+
+  // Synchronize any other open Slushay tabs once an in-place upgrade completes so no stale tab lingers
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(UPDATE_SYNC_CHANNEL);
+    ch.onmessage = (ev: MessageEvent<{ type?: string; senderId?: string }>) => {
+      if (ev.data?.type !== 'upgraded' || ev.data.senderId === tabIdRef.current) return;
+      try {
+        window.close();
+      } catch {
+        // Browsers block script-closing user-opened tabs; reload in place so no stale version stays open.
+      }
+      window.setTimeout(() => {
+        if (!window.closed) {
+          window.location.reload();
+        }
+      }, 120);
+    };
+    return () => ch.close();
+  }, []);
 
   const isActive = Boolean(status && ACTIVE_STATES.has(status.state));
   const isRestarting = status?.state === 'restarting';
@@ -79,14 +132,28 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
     return () => window.clearInterval(timer);
   }, [status?.state, onStatusChange]);
 
-  // Wait for silent upgrade to stop old server & bring up the new version, then reload cleanly
+  // Wait for silent (/VERYSILENT) upgrade to replace files & relaunch backend (--no-browser), then reload this tab in place
   useEffect(() => {
     if (!isRestarting) return;
     let cancelled = false;
     const startedAt = Date.now();
+    let offlineSince: number | null = null;
+
+    const pushProgress = (nextProgress: number, nextMessage: string) => {
+      const curr = statusRef.current;
+      if (!curr || curr.state !== 'restarting') return;
+      if (curr.progress === nextProgress && curr.message === nextMessage) return;
+      onStatusChange({
+        ...curr,
+        progress: Math.max(curr.progress, nextProgress),
+        message: nextMessage,
+      });
+    };
+
     const timer = window.setInterval(async () => {
       if (cancelled) return;
-      if (Date.now() - startedAt > 300000) {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed > 300000) {
         window.clearInterval(timer);
         setLocalError('暂未确认新版启动，请从桌面打开 Слушай 并检查版本。');
         return;
@@ -98,18 +165,45 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
         const upgraded = Boolean(targetVersion && data.version === targetVersion);
         if (!cancelled && data.status === 'ok' && upgraded) {
           setReloading(true);
+          pushProgress(100, `已升级至 v${targetVersion}，正在原地刷新…`);
           window.clearInterval(timer);
-          window.setTimeout(() => window.location.reload(), 600);
+          try {
+            if (typeof BroadcastChannel !== 'undefined') {
+              const ch = new BroadcastChannel(UPDATE_SYNC_CHANNEL);
+              ch.postMessage({ type: 'upgraded', version: targetVersion, senderId: tabIdRef.current });
+              ch.close();
+            }
+          } catch {
+            // ignore channel errors
+          }
+          window.setTimeout(() => window.location.reload(), 450);
+          return;
         }
+        // Old server still shutting down while Inno Setup unpacks in background
+        const fb = computeRestartingFeedback(
+          elapsed,
+          false,
+          statusRef.current?.progress ?? 92,
+          targetVersion,
+        );
+        pushProgress(fb.progress, fb.message);
       } catch {
-        // Expected while the installer replaces the backend.
+        // Expected while /VERYSILENT replaces files and starts the new backend
+        if (offlineSince === null) offlineSince = Date.now();
+        const fb = computeRestartingFeedback(
+          Date.now() - offlineSince,
+          true,
+          statusRef.current?.progress ?? 96,
+          targetVersion,
+        );
+        pushProgress(fb.progress, fb.message);
       }
     }, 1200);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isRestarting, targetVersion]);
+  }, [isRestarting, targetVersion, onStatusChange]);
 
   // Keep --update-topbar-h synced so fixed sidebar rail and 100dvh workbench never overlap or clip
   useLayoutEffect(() => {
@@ -354,7 +448,11 @@ export const UpdateHeaderPill: React.FC<UpdateHeaderPillProps> = ({
   if (status.state === 'done') {
     label = '重启以更新';
   } else if (status.state === 'restarting') {
-    label = '正在重启…';
+    label = status.progress >= 100 ? '正在刷新…' : `安装中 ${status.progress}%`;
+  } else if (status.state === 'verifying') {
+    label = `校验中 ${status.progress}%`;
+  } else if (status.state === 'installing') {
+    label = `准备安装 ${status.progress}%`;
   } else if (isActive) {
     label = `更新中 ${status.progress}%`;
   } else if (busy) {

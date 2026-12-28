@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isUpdateVisible } from '../UpdateBanner';
+import { computeRestartingFeedback, isUpdateVisible } from '../UpdateBanner';
 import type { AppUpdateStatus } from '../../types';
 
 function makeStatus(overrides: Partial<AppUpdateStatus> = {}): AppUpdateStatus {
@@ -43,5 +43,20 @@ describe('UpdateBanner & UpdateHeaderPill visibility', () => {
     for (const state of ['downloading', 'verifying', 'installing', 'restarting', 'done'] as const) {
       expect(isUpdateVisible(makeStatus({ update_available: false, state }))).toBe(true);
     }
+  });
+
+  it('advances in-app silent installation progress monotonically without popping up OS wizard', () => {
+    const s1 = computeRestartingFeedback(0, false, 92, '1.0.10');
+    const s2 = computeRestartingFeedback(9000, false, s1.progress, '1.0.10');
+    const s3 = computeRestartingFeedback(1000, true, s2.progress, '1.0.10');
+    const s4 = computeRestartingFeedback(12000, true, s3.progress, '1.0.10');
+
+    expect(s1.progress).toBe(92);
+    expect(s2.progress).toBeGreaterThan(s1.progress);
+    expect(s2.progress).toBeLessThanOrEqual(95);
+    expect(s3.progress).toBeGreaterThanOrEqual(96);
+    expect(s4.progress).toBeLessThanOrEqual(98);
+    expect(s1.message).toContain('后台静默安装');
+    expect(s3.message).toContain('替换程序文件');
   });
 });
