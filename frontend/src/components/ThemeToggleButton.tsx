@@ -20,6 +20,7 @@ export function ThemeToggleButton({
   className = '',
 }: ThemeToggleButtonProps) {
   const { edition, choose } = React.useContext(Appearance);
+  if (edition === 'film') return <AppearanceButton className={className} />;
   const tooltip = tip ?? (dark ? '切换到浅色模式' : '切换到深色模式');
   return (
     <>

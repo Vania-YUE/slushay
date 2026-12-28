@@ -59,6 +59,7 @@ def check():
             page.get_by_label("界面主题").select_option(edition)
             page.keyboard.press("Escape")
             assert page.locator(".rail").count() == 0
+            assert page.locator("button.theme-toggle").count() == int(edition != "film")
             assert page.locator(".edition-band").count() == int(edition != "classic")
             if edition != "classic":
                 page.locator(".edition-logo").hover()
@@ -90,8 +91,16 @@ def check():
                 page.wait_for_function("width => Math.abs(document.querySelector('.study-media').clientWidth - width) < 4",
                                        arg=540 if edition == "print" else 600)
                 if edition == "film":
-                    frames = page.locator(".edition-track > div").first.locator("i")
+                    frames = page.locator(".edition-track > div").first.locator("button")
                     assert len(set(frames.evaluate_all("els => els.map(el => getComputedStyle(el).backgroundImage)"))) == 12
+                    for frame in frames.all():
+                        frame.click()
+                        page.wait_for_function("""() => {
+                          const player = document.querySelector('.edition-track video')
+                          return player?.muted && player.currentTime > 0 && player.videoWidth > 0
+                        }""")
+                        frame.click()
+                        assert page.locator(".edition-track video").count() == 0
                 page.emulate_media(reduced_motion="no-preference")
         for width, height in [(1920,1080), (1440,900), (1366,768), (1024,768), (390,844), (360,740)]:
             page.set_viewport_size({"width": width, "height": height})

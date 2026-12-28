@@ -104,13 +104,29 @@ html[data-edition="film"] .shelf .import-bar .primary:enabled:hover { background
   content:''; position:absolute; inset:3px 0 auto; height:6px; background:var(--holes);
 }
 [data-edition="film"] .edition-band::after { top:auto; bottom:3px }
-.edition-track i {
-  display:flex; align-items:end; height:100%; aspect-ratio:1.46; background:center/cover no-repeat;
+html[data-edition="film"] .edition-band .edition-track button {
+  display:flex; align-items:end; justify-content:start; height:100%; aspect-ratio:1.46;
+  padding:0; border-radius:0; min-width:0; cursor:pointer; background-position:center; background-size:cover;
   border-inline:3px solid black; position:relative;
 }
 .edition-track small { padding:12px 8px 5px; background:linear-gradient(transparent,#000d); width:100%; color:white; font:11px var(--font-mono) }
 .study .edition-track small { display:none }
-.study .edition-track i { min-width:9vw }
+html[data-edition="film"] .study .edition-band .edition-track button { min-width:9vw }
+[data-edition="film"] .edition-band { pointer-events:auto }
+.edition-track button video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none }
+.edition-track button:is(:hover,:focus-visible) { outline:2px solid #fff; outline-offset:-4px }
+.edition-track button:not([aria-pressed=true]):is(:hover,:focus-visible)::after {
+  content:''; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  background:#fff; width:14px; height:16px; clip-path:polygon(0 0,100% 50%,0 100%);
+}
+.edition-track small { text-align:left; white-space:normal; overflow-wrap:anywhere }
+.edition-band code { pointer-events:none }
+.edition-track[data-playing=true] > div { animation-play-state:paused!important }
+.edition-track:has(:focus-visible) > div { animation:none!important }
+@media(prefers-reduced-motion:reduce) {
+  [data-edition="film"] .edition-band { overflow-x:auto; scrollbar-width:thin }
+  .edition-track > div:nth-child(2) { display:none }
+}
 .edition-band code { position:absolute; right:0; bottom:13px; background:#080808; color:#eee; padding:3px 9px; font:12px/1.4 var(--font-mono) }
 [data-edition="film"] .study .edition-band { padding-block:8px }
 [data-edition="film"] .study .edition-band::before, [data-edition="film"] .study .edition-band::after { height:3px }
@@ -318,7 +334,7 @@ html[data-edition="film"] .shelf .import-bar .primary:enabled:hover { background
   .edition-track small { display:none }
 }
 @media(prefers-reduced-motion:no-preference) {
-  [data-edition="film"] .home-tabs .edition-band { pointer-events:auto }
+
   [data-edition="print"] .lesson-shelf article { transition:box-shadow .2s,transform .2s }
   [data-edition="print"] .lesson-shelf article:is(:hover,:focus-within) { transform:translate(-2px,-3px) }
   [data-edition="film"] .edition-band:hover .edition-track > div { animation-play-state:paused }
@@ -333,21 +349,28 @@ html[data-edition="print"] .edition-band .sound-poster {
   color:var(--stock); cursor:pointer; border-radius:0;
 }
 .sound-poster:focus-visible { outline:3px dashed var(--stock); outline-offset:-5px }
-.sound-poster::before,.sound-poster::after { content:''; position:absolute; inset:0; pointer-events:none }
 .sound-poster::before {
-  background:var(--red); clip-path:polygon(0 0,65% 0,56% 100%,0 100%);
-}
-.sound-poster::after {
-  background:repeating-linear-gradient(118deg,var(--ink) 0 1.2cqw,transparent 1.2cqw 2cqw);
-  clip-path:polygon(0 0,9% 0,3% 100%,0 100%);
+  content:''; position:absolute; inset:0; pointer-events:none; background:var(--red);
+  clip-path:polygon(0 0,75% 0,80% 100%,0 100%);
 }
 .sound-poster b {
-  position:absolute; left:24%; top:50%; transform:translateY(-52%) rotate(-4deg);
-  font:900 min(71cqh,7cqw)/1 'Arial Black',sans-serif; letter-spacing:-.065em;
+  position:absolute; left:50%; top:50%; transform:translate(-50%,-52%) rotate(-4deg);
+  font:900 min(70cqh,7cqw)/1 'Arial Black',sans-serif; letter-spacing:-.065em;
   text-shadow:.04em .055em var(--ink);
 }
+.herald { position:absolute; top:0; height:100%; width:21%; display:block }
+.herald.west { left:0 }
+.herald.east { right:0; transform:scaleX(-1) }
+.herald svg { display:block; width:100%; height:100% }
+.herald span {
+  position:absolute; z-index:2; left:92%; top:38%; padding:.18em .4em;
+  font:900 min(15cqh,1.65cqw)/1 'Arial Black',sans-serif;
+  background:var(--ink); color:var(--stock); transform:rotate(-8deg);
+}
+.herald.east span { transform:scaleX(-1) rotate(8deg) }
+.sound-poster[aria-pressed=true] .herald span { background:var(--red) }
 .record-disc {
-  position:absolute; top:50%; left:14%; width:min(152cqh,17cqw); aspect-ratio:1; border-radius:50%;
+  position:absolute; top:82%; left:26%; width:min(60cqh,7cqw); aspect-ratio:1; border-radius:50%;
   transform:translate(-50%,-50%); box-shadow:0 0 0 .42cqw var(--stock);
   background:radial-gradient(circle,var(--ink) 0 4%,var(--stock) 4% 8%,var(--red) 8% 25%,transparent 26%),
     conic-gradient(from 36deg,transparent 20deg,#fff5 30deg,transparent 52deg 200deg,#fff5 210deg,transparent 232deg),
@@ -357,35 +380,30 @@ html[data-edition="print"] .edition-band .sound-poster {
   content:''; position:absolute; inset:5%; border:2px solid var(--stock); border-left-color:transparent;
   border-bottom-color:transparent; border-radius:50%;
 }
-.signal-bars { position:absolute; left:61%; top:7%; width:15%; height:86%; display:flex; gap:4%; align-items:center; transform:skew(-14deg) }
+.signal-bars { position:absolute; left:69%; top:63%; width:9%; height:34%; display:flex; gap:4%; align-items:center; transform:skew(-14deg) }
 .signal-bars i { flex:1; height:75%; background:var(--ink); transform:scaleY(.6) }
 .signal-bars i:nth-child(3n) { background:var(--red); height:100%; transform:none }
 .signal-bars i:nth-child(4n) { height:38% }
-.red-wedge { position:absolute; inset:0 0 0 77%; background:var(--ink); clip-path:polygon(18% 0,100% 0,100% 100%,0 100%) }
-.red-wedge::before {
-  content:''; position:absolute; width:min(122cqh,14cqw); aspect-ratio:1; border-radius:50%; background:var(--stock);
-  top:50%; left:46%; transform:translate(-50%,-50%);
-}
-.red-wedge::after { content:''; position:absolute; inset:0; background:var(--red); clip-path:polygon(30% 63%,100% 0,100% 82%) }
-.sound-poster[aria-pressed=true]::before { background:var(--ink); clip-path:polygon(0 0,56% 0,64% 100%,0 100%) }
-.sound-poster[aria-pressed=true] b { transform:translateY(-50%) rotate(4deg); text-shadow:-.045em .065em var(--red) }
-.sound-poster[aria-pressed=true] .record-disc { left:83%; box-shadow:0 0 0 .5cqw var(--red) }
-.sound-poster[aria-pressed=true] .signal-bars { left:6%; transform:skew(12deg) }
+.sound-poster[aria-pressed=true]::before { background:var(--ink); clip-path:polygon(20% 0,100% 0,100% 100%,25% 100%) }
+.sound-poster[aria-pressed=true] b { transform:translate(-50%,-50%) rotate(4deg); text-shadow:-.045em .065em var(--red) }
+.sound-poster[aria-pressed=true] .record-disc { left:74%; box-shadow:0 0 0 .5cqw var(--red) }
+.sound-poster[aria-pressed=true] .signal-bars { left:22%; transform:skew(12deg) }
 .sound-poster[aria-pressed=true] .signal-bars i { background:var(--stock) }
 .sound-poster[aria-pressed=true] .signal-bars i:nth-child(odd) { background:var(--red) }
-.sound-poster[aria-pressed=true] .red-wedge { left:64%; width:10%; background:var(--red); transform:rotate(180deg) }
-.sound-poster[aria-pressed=true] .red-wedge::after { background:var(--ink) }
-.sound-poster[aria-pressed=true]::after { transform:rotate(180deg); background-color:var(--red) }
 @media (prefers-reduced-motion:no-preference) {
-  .sound-poster :is(b,.record-disc,.signal-bars,.red-wedge),.sound-poster::before {
-    transition:left .55s cubic-bezier(.2,.85,.25,1.1),transform .46s,translate .16s ease-out,width .48s,clip-path .5s;
+  .sound-poster :is(b,.record-disc,.signal-bars),.sound-poster::before {
+    transition:left .55s cubic-bezier(.2,.85,.25,1.1),transform .46s,translate .16s ease-out,clip-path .5s;
   }
+  .herald span { animation:proclaim 3s ease-out infinite }
+  .herald.east span { animation-delay:-1.5s }
+  .herald svg { transform-origin:25% 80%; transition:transform .35s }
+  .sound-poster:hover .herald svg { transform:rotate(-5deg) scale(1.08) }
+  .sound-poster:active .herald svg { transform:rotate(6deg) }
   .sound-poster .record-disc { animation:spin-disc 10s linear infinite }
   .sound-poster .signal-bars i { animation:meter .84s ease-in-out infinite alternate }
   .sound-poster:is(:hover,:focus-visible) .signal-bars i { animation-duration:.33s }
   .sound-poster:is(:hover,:focus-visible) .record-disc { translate:calc(var(--pan,0) * 6cqw) calc(var(--rise,0) * 24cqh); scale:1.12 }
   .sound-poster:hover b { translate:calc(var(--pan,0) * -4cqw) calc(var(--rise,0) * -14cqh) }
-  .sound-poster:hover .red-wedge { translate:calc(var(--pan,0) * -5cqw) 0 }
   .sound-poster:active b { scale:.9 }
   [data-edition="film"] :is(.actions,.study > header,.study-play,.study-tools,.rail,.home-tabs) button:enabled:is(:hover,:focus-visible) > svg:not(.theme-icon) {
     animation:reel-hop .52s cubic-bezier(.2,.8,.3,1) both;
@@ -403,3 +421,9 @@ html[data-edition="print"] .edition-band .sound-poster {
 }
 @keyframes meter { from { transform:scaleY(.22) } to { transform:scaleY(1) } }
 @keyframes spin-disc { to { transform:translate(-50%,-50%) rotate(360deg) } }
+@keyframes proclaim {
+  0%,100% { opacity:0; translate:-40% 0; scale:.28 }
+  18% { opacity:1; translate:0 -25%; scale:1 }
+  57% { opacity:1; translate:38% -78%; scale:1.22 }
+  73%,99% { opacity:0; translate:58% -122%; scale:1.32 }
+}
