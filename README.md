@@ -163,9 +163,9 @@
 
 | 安装包版本 · Edition | 体积 · Size | 适合人群 · Recommended For | 直接下载 · Direct Download |
 | :--- | :---: | :--- | :---: |
-| **`Full` 完整版** *(推荐)* | **252.6 MiB** | **俄语学习者首选**：内置独立 Python 3.12 + 82 万条离线俄语重音/释义词典 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 Whisper base 多语种转写模型 | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.9/Slushay-Setup-1.0.9-Full.exe) |
-| **`Lite` 轻量版** | **60.6 MiB** | 体积更小：适合主学西班牙语/英语，或习惯配云端 API、不需要内置离线俄语词典与本地 Whisper 的用户 | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.9/Slushay-Setup-1.0.9-Lite.exe) |
-| **`SHA256SUMS.txt`** | < 1 KB | 完整性校验码（可选核验） | [🔍 查看校验码](https://github.com/Vania-YUE/slushay/releases/download/v1.0.9/SHA256SUMS.txt) |
+| **`Full` 完整版** *(推荐)* | **261.8 MiB** | **俄语学习者首选**：内置独立 Python 3.12 + 82 万条离线俄语重音/释义词典 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 Whisper base 多语种转写模型 | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.10/Slushay-Setup-1.0.10-Full.exe) |
+| **`Lite` 轻量版** | **60.2 MiB** | 体积更小：适合主学西班牙语/英语，或习惯配云端 API、不需要内置离线俄语词典与本地 Whisper 的用户 | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.10/Slushay-Setup-1.0.10-Lite.exe) |
+| **`SHA256SUMS.txt`** | < 1 KB | 完整性校验码（可选核验） | [🔍 查看校验码](https://github.com/Vania-YUE/slushay/releases/download/v1.0.10/SHA256SUMS.txt) |
 
 <details>
 <summary><strong>🛡️ 首次安装遇到 Windows SmartScreen 蓝屏提示怎么办？ / Windows SmartScreen Guide</strong></summary>

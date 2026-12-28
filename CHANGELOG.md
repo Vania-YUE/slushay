@@ -1,5 +1,19 @@
 # CHANGELOG.md — Слушай 版本演进记录
 
+## [v1.0.10] 2026-12-29 · 暖羊皮纸护眼主题 + 零弹窗单页原地更新 + 像素剧场大动效
+### 体验升级：应用内零弹窗静默更新与单标签页原地刷新
+- `backend/app/services/updater.py`：Windows 自更新切换至 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-`，彻底隐藏 Inno Setup 白底绿条弹窗，全程在应用顶栏与通知条内分阶段展示进度。
+- `packaging/windows/slushay.iss` & `packaging/windows/slushay_desktop.py`：静默升级重启自动携带 `--no-browser` 并继承原端口，不再多开第二个重复浏览器标签页；前端 `UpdateBanner.tsx` 在检测到新版上线后原地刷新当前页，并通过 `BroadcastChannel` 同步清理/刷新其他旧页。
+- `frontend/src/components/update-banner.css` & `UpdateBanner.tsx`：去除突兀的宝蓝色顶栏与按钮，全面融入 Slushay 原生低饱和极简主题令牌。
+
+### 视觉升级：Awwwards 暖羊皮纸护眼日间主题与全局按钮对比度统一
+- `frontend/src/index.css` & `readiness-banner.css`：日间模式升级为温润羊皮纸/沙草纸配色（`#f2ece1` 纸底、`#faf5eb` 棉纸卡片、`#2a241d` 浓咖墨字、`#3d332a` 炭胡桃强调），夜间模式采用柔和暖雾象牙强调色；彻底修复 `.shelf button` 样式覆盖导致的黑底深灰字（如「扫码登录」按钮）问题。
+- `frontend/src/components/ReadinessBanner.tsx`：消除“翻译与词库状态”与“B 站登录”的模糊嵌套，仅缺 B 站登录时直接以极简单行条展示；多项并存时统一标题为「本地环境」并精简文案。
+- `frontend/src/components/SettingsModal.tsx` & `AccountPanel.tsx`：开源本地免登录模式下将设置首栏由「账号」改为「本地」，隐藏云端站长额度信息，展示简洁的本机运行与 SQLite 本地数据状态。
+
+### 互动升级：俄罗斯文化像素剧场放大、向上延伸与动效夸张化
+- `frontend/src/components/horizonFrieze/` & `library.css`：像素画布向上延伸至 `280×50` 并统一 7 幕切换宽度与维克托·崔两侧街景，同时锁定「精选发现」「我的书架」永不挤压折行；大幅增强叶卡捷琳娜二世（三段巨旗翻飞、鼓手击鼓音符、近卫兵正步与点击礼花跃起）及全 7 幕平时与点击动效。
+
 ## [v1.0.9] 2026-12-29 · 离线 ASR 分裂词对齐根治 + B 站手机扫码一键登录
 ### 修复：离线 ASR / 带真实词轴字幕入库 422 `word timing mismatch on import`
 - `backend/app/services/asr.py`：在单段内合并 `faster-whisper` 无前导空格的子词/缩写/连字符/符号续片（如 `It+'s`、`don+'t`、`well+-known`、`30+-year+-old`、`по+-русски`、`50+%.`），严禁跨段或跨空格合并。
