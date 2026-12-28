@@ -242,13 +242,13 @@ dialog.fixed .font-mono{overflow-wrap:anywhere}
 .studio-tip{font-size:var(--caption);line-height:1.5;letter-spacing:.01em;border-radius:10px}
 .studio-toast{display:flex;align-items:center;gap:var(--space-2);top:max(12px,env(safe-area-inset-top));left:50%;translate:-50% 0;padding:10px 18px;width:max-content}
 .studio-toast svg{flex:none}
-.skeleton{display:grid;gap:20px;max-width:1120px;margin:auto;padding:6vh 5vw}
+.skeleton{display:grid;gap:20px;width:100%;max-width:1120px;margin:auto;padding:6vh 5vw;align-self:stretch;align-content:start}
 .skeleton>div,.skeleton i,.study-loading{background:var(--bg-subtle);border-radius:var(--radius);animation:breathe 1.2s ease-in-out infinite alternate}
 .skeleton>div{height:30vh}
 .skeleton i{display:block;margin-block:10px;height:13px;width:65%}
 .skeleton i:first-child{height:23px;width:85%}
 .skeleton i:last-child{width:40%}
-@media(min-width:851px){.skeleton.lesson{grid-template-columns:46% 1fr;max-width:none}.lesson>div{grid-row:span 4;height:49vh}}
+@media(min-width:851px){.skeleton.lesson{grid-template-columns:46% 1fr;max-width:none;flex:1;margin:0;align-content:start}.lesson>div{grid-row:span 4;height:49vh}}
 @keyframes breathe{to{opacity:.52}}
 :is(dialog.fixed,.fixed[role=dialog])>div:first-child{border-radius:var(--sheet);box-shadow:var(--surface-sheen),var(--shadow);border:1px solid var(--border-subtle)}
 :is(dialog.fixed,.fixed[role=dialog],.corpus) :is(input:not([type=checkbox],[type=radio]),textarea,select){border-radius:var(--input-radius);min-width:0;max-width:100%}

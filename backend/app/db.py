@@ -857,9 +857,12 @@ def _migrate(conn):
 
 FK_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_raw_cues_video_fk ON raw_cues(video_id)",
+    "CREATE INDEX IF NOT EXISTS idx_raw_cues_video_cue ON raw_cues(video_id, cue_index, id)",
     "CREATE INDEX IF NOT EXISTS idx_sentences_video_fk ON sentences(video_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sentences_video_seq_id ON sentences(video_id, seq_index, id)",
     "CREATE INDEX IF NOT EXISTS idx_tokens_sentence_fk ON token_occurrences(sentence_id)",
     "CREATE INDEX IF NOT EXISTS idx_tokens_video_fk ON token_occurrences(video_id)",
+    "CREATE INDEX IF NOT EXISTS idx_tokens_video_sent_idx ON token_occurrences(video_id, sentence_id, token_index)",
     "CREATE INDEX IF NOT EXISTS idx_phrases_video_fk ON phrases(video_id)",
     "CREATE INDEX IF NOT EXISTS idx_phrases_sentence_fk ON phrases(context_sentence_id)",
     "CREATE INDEX IF NOT EXISTS idx_corpus_video_fk ON corpus_items(video_id)",

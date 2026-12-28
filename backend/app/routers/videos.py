@@ -17,14 +17,14 @@ from app.services.youtube import (
     recover_stale_job,
     word_timing_healer,
 )
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Response, UploadFile
 from uuid import uuid4
 
 from app.db import ROOT_DIR, get_conn, record_study_activity, utc_now
 from app.languages.registry import get_adapter
 from app.schemas import BatchAlignWordsRequest, PipelineRunRequest, VideoCreate, VideoUpdate
 from app.routers.captions import ingest_sentences_for_video
-from app.tenancy import fetch_accessible_video, user_id
+from app.tenancy import as_user, fetch_accessible_video, user_id
 
 router = APIRouter(prefix="/api/videos", tags=["videos"])
 
@@ -565,57 +565,110 @@ def seed_sample_video(language_code: str = "ru"):
     return dict(row)
 
 
-@router.get("/{video_id}")
-def get_video(video_id: int, study: bool = False):
+def _record_video_watch_bg(
+    uid: int,
+    video_id: int,
+    video_title: str,
+    language_code: str,
+    last_position_ms: int,
+) -> None:
+    """Record study footprint outside the read transaction so opening a lesson never contends on SQLite write locks."""
+    try:
+        with as_user(uid):
+            with get_conn() as conn:
+                record_study_activity(
+                    conn,
+                    activity_type="video_watch",
+                    video_id=video_id,
+                    video_title=video_title,
+                    language_code=language_code,
+                    last_position_ms=last_position_ms,
+                )
+    except Exception:
+        pass
+
+
+def _parse_json_list_fast(raw: str | None) -> list:
+    if not raw or raw == "[]":
+        return []
+    try:
+        val = json.loads(raw)
+        return val if isinstance(val, list) else []
+    except Exception:
+        return []
+
+
+def _load_video_payload(video_id: int, study: bool = False) -> dict:
     uid = user_id()
     with get_conn() as conn:
         video, is_owner, is_catalog = fetch_accessible_video(conn, video_id)
         if not video:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
-        if study:
-            record_study_activity(
-                conn,
-                activity_type="video_watch",
-                video_id=video_id,
-                video_title=str(video["title"] or ""),
-                language_code=str(video["language_code"] or "ru"),
-                last_position_ms=int(video["last_position_ms"] or 0),
-            )
         sentences = conn.execute(
             "SELECT * FROM main.sentences WHERE video_id = ? ORDER BY seq_index ASC, id ASC",
             (video_id,),
         ).fetchall()
-        token_rows = conn.execute(
-            """
-            SELECT t.id, t.sentence_id, t.token_index, t.surface, t.normalized,
-                   t.start_char, t.end_char, t.is_punctuation,
-                   CASE WHEN ? THEN t.lemma_id ELSE ul.id END AS lemma_id,
-                   t.start_ms, t.end_ms, t.timing_source, t.confidence,
-                   cl.lemma,
-                   COALESCE(ul.mastery_status, CASE WHEN ? THEN cl.mastery_status ELSE 'New' END) AS mastery_status,
-                   COALESCE(NULLIF(ul.gloss_zh, ''), cl.gloss_zh, '') AS gloss_zh,
-                   COALESCE(NULLIF(ul.gloss_en, ''), cl.gloss_en, '') AS gloss_en,
-                   COALESCE(NULLIF(t.stressed_surface, ''), wf.stressed_form, '') AS stressed_form,
-                   COALESCE(NULLIF(t.stress_confidence, ''), wf.stress_confidence, 'unknown') AS stress_confidence,
-                   COALESCE(NULLIF(t.stress_source, ''), wf.stress_source, '') AS stress_source,
-                   COALESCE(NULLIF(t.stress_source_ref, ''), wf.stress_source_ref, '') AS stress_source_ref,
-                   COALESCE(NULLIF(t.stress_positions_json, '[]'), wf.stress_positions_json, '[]') AS stress_positions_json,
-                   COALESCE(NULLIF(t.stress_alternatives_json, '[]'), wf.stress_alternatives_json, '[]') AS stress_alternatives_json,
-                   COALESCE(NULLIF(t.stress_conflict, ''), wf.stress_conflict, '') AS stress_conflict,
-                   wf.is_ambiguous
-            FROM main.token_occurrences t
-            LEFT JOIN main.lemmas cl ON cl.id = t.lemma_id
-            LEFT JOIN main.lemmas ul
-                   ON ul.user_id = ?
-                  AND ul.language_code = cl.language_code
-                  AND ul.lemma = cl.lemma
-                  AND ul.pos = cl.pos
-            LEFT JOIN main.word_forms wf ON wf.id = t.word_form_id
-            WHERE t.video_id = ?
-            ORDER BY t.sentence_id ASC, t.token_index ASC
-            """,
-            (1 if is_owner else 0, 1 if is_owner else 0, uid, video_id),
-        ).fetchall()
+
+        if is_owner:
+            # Owner path: skip redundant self-join on main.lemmas ul (cl already belongs to owner)
+            token_rows = conn.execute(
+                """
+                SELECT t.id, t.sentence_id, t.token_index, t.surface, t.normalized,
+                       t.start_char, t.end_char, t.is_punctuation,
+                       t.lemma_id,
+                       t.start_ms, t.end_ms, t.timing_source, t.confidence,
+                       cl.lemma,
+                       COALESCE(cl.mastery_status, 'New') AS mastery_status,
+                       COALESCE(cl.gloss_zh, '') AS gloss_zh,
+                       COALESCE(cl.gloss_en, '') AS gloss_en,
+                       COALESCE(NULLIF(t.stressed_surface, ''), wf.stressed_form, '') AS stressed_form,
+                       COALESCE(NULLIF(t.stress_confidence, ''), wf.stress_confidence, 'unknown') AS stress_confidence,
+                       COALESCE(NULLIF(t.stress_source, ''), wf.stress_source, '') AS stress_source,
+                       COALESCE(NULLIF(t.stress_source_ref, ''), wf.stress_source_ref, '') AS stress_source_ref,
+                       COALESCE(NULLIF(t.stress_positions_json, '[]'), wf.stress_positions_json, '[]') AS stress_positions_json,
+                       COALESCE(NULLIF(t.stress_alternatives_json, '[]'), wf.stress_alternatives_json, '[]') AS stress_alternatives_json,
+                       COALESCE(NULLIF(t.stress_conflict, ''), wf.stress_conflict, '') AS stress_conflict,
+                       wf.is_ambiguous
+                FROM main.token_occurrences t
+                LEFT JOIN main.lemmas cl ON cl.id = t.lemma_id
+                LEFT JOIN main.word_forms wf ON wf.id = t.word_form_id
+                WHERE t.video_id = ?
+                ORDER BY t.sentence_id ASC, t.token_index ASC
+                """,
+                (video_id,),
+            ).fetchall()
+        else:
+            token_rows = conn.execute(
+                """
+                SELECT t.id, t.sentence_id, t.token_index, t.surface, t.normalized,
+                       t.start_char, t.end_char, t.is_punctuation,
+                       ul.id AS lemma_id,
+                       t.start_ms, t.end_ms, t.timing_source, t.confidence,
+                       cl.lemma,
+                       COALESCE(ul.mastery_status, 'New') AS mastery_status,
+                       COALESCE(NULLIF(ul.gloss_zh, ''), cl.gloss_zh, '') AS gloss_zh,
+                       COALESCE(NULLIF(ul.gloss_en, ''), cl.gloss_en, '') AS gloss_en,
+                       COALESCE(NULLIF(t.stressed_surface, ''), wf.stressed_form, '') AS stressed_form,
+                       COALESCE(NULLIF(t.stress_confidence, ''), wf.stress_confidence, 'unknown') AS stress_confidence,
+                       COALESCE(NULLIF(t.stress_source, ''), wf.stress_source, '') AS stress_source,
+                       COALESCE(NULLIF(t.stress_source_ref, ''), wf.stress_source_ref, '') AS stress_source_ref,
+                       COALESCE(NULLIF(t.stress_positions_json, '[]'), wf.stress_positions_json, '[]') AS stress_positions_json,
+                       COALESCE(NULLIF(t.stress_alternatives_json, '[]'), wf.stress_alternatives_json, '[]') AS stress_alternatives_json,
+                       COALESCE(NULLIF(t.stress_conflict, ''), wf.stress_conflict, '') AS stress_conflict,
+                       wf.is_ambiguous
+                FROM main.token_occurrences t
+                LEFT JOIN main.lemmas cl ON cl.id = t.lemma_id
+                LEFT JOIN main.lemmas ul
+                       ON ul.user_id = ?
+                      AND ul.language_code = cl.language_code
+                      AND ul.lemma = cl.lemma
+                      AND ul.pos = cl.pos
+                LEFT JOIN main.word_forms wf ON wf.id = t.word_form_id
+                WHERE t.video_id = ?
+                ORDER BY t.sentence_id ASC, t.token_index ASC
+                """,
+                (uid, video_id),
+            ).fetchall()
 
         raw_filter = "track_lang != 'zh'" if (video["language_code"] or "ru") == "en" else "track_lang NOT IN ('zh', 'en')"
         raw_cue_rows = conn.execute(
@@ -641,21 +694,47 @@ def get_video(video_id: int, study: bool = False):
     raw_cues_by_id = {r["id"]: dict(r) for r in raw_cue_rows}
     tokens_by_sentence: dict[int, list[dict]] = {}
     for tr in token_rows:
-        d = dict(tr)
-        d["stress_positions"] = json.loads(d.pop("stress_positions_json", "[]") or "[]")
-        d["stress_alternatives"] = json.loads(d.pop("stress_alternatives_json", "[]") or "[]")
-        conf = (d.get("stress_confidence") or "unknown").lower()
-        d["stress_confidence"] = conf
-        if conf == "ambiguous":
-            d["is_ambiguous"] = 1
-        tokens_by_sentence.setdefault(d["sentence_id"], []).append(d)
+        sid = tr[1]
+        conf = (tr[18] or "unknown").lower()
+        tok = {
+            "id": tr[0],
+            "sentence_id": sid,
+            "token_index": tr[2],
+            "surface": tr[3],
+            "normalized": tr[4],
+            "start_char": tr[5],
+            "end_char": tr[6],
+            "is_punctuation": tr[7],
+            "lemma_id": tr[8],
+            "start_ms": tr[9],
+            "end_ms": tr[10],
+            "timing_source": tr[11],
+            "confidence": tr[12],
+            "lemma": tr[13],
+            "mastery_status": tr[14],
+            "gloss_zh": tr[15],
+            "gloss_en": tr[16],
+            "stressed_form": tr[17],
+            "stress_confidence": conf,
+            "stress_source": tr[19],
+            "stress_source_ref": tr[20],
+            "stress_positions": _parse_json_list_fast(tr[21]),
+            "stress_alternatives": _parse_json_list_fast(tr[22]),
+            "stress_conflict": tr[23],
+            "is_ambiguous": 1 if conf == "ambiguous" else tr[24],
+        }
+        bucket = tokens_by_sentence.get(sid)
+        if bucket is None:
+            tokens_by_sentence[sid] = [tok]
+        else:
+            bucket.append(tok)
 
     read_only_content = bool((not is_owner) and is_catalog)
     sentence_list = []
     for s in sentences:
         sd = dict(s)
         sd["text"] = sd.get("text_ru", "")
-        sd["raw_cue_ids"] = json.loads(sd.pop("raw_cue_ids_json", "[]") or "[]")
+        sd["raw_cue_ids"] = _parse_json_list_fast(sd.pop("raw_cue_ids_json", "[]"))
         if read_only_content:
             mark = marks_by_sid.get(sd["id"])
             sd["bookmarked"] = int(mark["bookmarked"]) if mark else 0
@@ -685,11 +764,32 @@ def get_video(video_id: int, study: bool = False):
     return {"video": vid_dict, "sentences": sentence_list}
 
 
+@router.get("/{video_id}")
+def get_video(video_id: int, tasks: BackgroundTasks, study: bool = False):
+    uid = user_id()
+    payload = _load_video_payload(video_id, study=study)
+    if study:
+        vid = payload["video"]
+        tasks.add_task(
+            _record_video_watch_bg,
+            uid,
+            video_id,
+            str(vid.get("title") or ""),
+            str(vid.get("language_code") or "ru"),
+            int(vid.get("last_position_ms") or 0),
+        )
+    # Bypass FastAPI's recursive jsonable_encoder() which burns 1-4s CPU on long lessons with 20k+ tokens.
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        media_type="application/json",
+    )
+
+
 @router.patch("/{video_id}")
 def update_video(video_id: int, payload: VideoUpdate):
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
-        return get_video(video_id)["video"]
+        return _load_video_payload(video_id)["video"]
     uid = user_id()
     now = utc_now()
     with get_conn() as conn:

@@ -76,6 +76,10 @@ import {
 } from '../utils/captionEmptyActions';
 import { useTodayYmd } from '../utils/date';
 import { formatMs, formatMsPrecise } from '../utils/time';
+import {
+  computeVirtualWindow,
+  estimateScrollTopForIndex,
+} from '../utils/virtualWindow';
 import { ReadinessBanner } from './ReadinessBanner';
 import { SubtitleImportModal, type ImportModalTab } from './SubtitleImportModal';
 import { UpgradePreviewModal } from './UpgradePreviewModal';
@@ -106,6 +110,14 @@ interface WorkbenchViewProps {
 }
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+const EMPTY_EDIT_DRAFT: EditDraftState = {
+  text_ru: '',
+  text_zh: '',
+  text_en: '',
+  start_ms: 0,
+  end_ms: 0,
+};
 
 const LANG_META: Record<LearningLanguage, { zhName: string; short: string; readingHeading: string }> = {
   ru: { zhName: '俄语', short: '俄', readingHeading: 'Текст' },
@@ -494,13 +506,23 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   const subtitleListRef = useRef<HTMLDivElement>(null);
   const sentenceElMap = useRef<Map<number, HTMLDivElement>>(new Map());
-  const dismissHover = () => {
+  const rowHeightsRef = useRef<Map<number, number>>(new Map());
+  const rowHeightTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const [rowHeightVersion, setRowHeightVersion] = useState(0);
+  const [transcriptScrollTop, setTranscriptScrollTop] = useState(0);
+  const [transcriptViewportH, setTranscriptViewportH] = useState(720);
+  const transcriptViewportHRef = useRef(720);
+  transcriptViewportHRef.current = transcriptViewportH;
+  const dismissHover = useCallback(() => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     hoverSeqRef.current += 1;
     setHoverTip(null);
-  };
+  }, []);
   useEffect(() => () => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    if (rowHeightTimerRef.current) window.clearTimeout(rowHeightTimerRef.current);
+    if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current);
     hoverSeqRef.current += 1;
   }, []);
 
@@ -631,13 +653,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       if (seq !== dataSeq.current) return;
       (silent ? setNotice : setError)(err instanceof Error ? err.message : '加载视频失败');
     } finally {
-      if (!silent && seq === dataSeq.current) setLoading(false);
+      if (seq === dataSeq.current) setLoading(false);
     }
   }, [videoId, initialSeekMs, armGrace, clearGrace, commitActiveHighlight]);
 
   useEffect(() => {
     rawLinesRef.current = false;
     setRawLines(false);
+    rowHeightsRef.current.clear();
+    setTranscriptScrollTop(0);
+    setRowHeightVersion((v) => v + 1);
     clearGrace();
     prevPhaseRef.current = 'idle';
     lastSeenTranslatedRef.current = -1;
@@ -844,10 +869,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const ytStreamFallbackRef = useRef<number | null>(null);
   ytStreamFallbackRef.current = ytStreamFallbackVideoId;
 
+  useEffect(() => {
+    setYtStreamFallbackVideoId(null);
+  }, [videoId]);
+
   const isYouTubeFallbackStream = Boolean(
     video &&
       (!video.source_platform || video.source_platform === 'youtube') &&
-      (ytStreamFallbackVideoId === video.id || video.embed_status === 'blocked'),
+      ytStreamFallbackVideoId === video.id,
   );
   const isStreamHosted = Boolean(
     video &&
@@ -920,6 +949,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       if (st === 'playing' || st === 'cued') setPlayerError(null);
       if (st === 'playing') {
         engineRef.current.markPlaying();
+        if (!useStream && !localFile && video.embed_status === 'blocked') {
+          api.updateVideo(video.id, { embed_status: 'ok' }).catch(() => {});
+          setVideo((prev) => (prev && prev.id === video.id ? { ...prev, embed_status: 'ok' } : prev));
+        }
       } else if (st === 'paused') {
         if (engineRef.current.getPauseReason() === 'none') {
           engineRef.current.markPaused('user');
@@ -966,7 +999,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
     const startPos = liveTimeMsRef.current || currentTimeMs;
     adapter.load(source, startPos).then(() => {
-      if (adapterRef.current !== adapter) return;
+      if (adapterRef.current !== adapter || playerStateRef.current === 'error') return;
       setRates(adapter.getAvailablePlaybackRates());
       if (adapter.getDuration() > 0) setDurationMs(adapter.getDuration());
       if (playbackRateRef.current !== 1) adapter.setPlaybackRate(playbackRateRef.current);
@@ -974,9 +1007,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       if (mutedRef.current || volumeRef.current === 0) adapter.mute();
       else adapter.unMute();
       syncFrameRef.current({ forceUiTime: true, resetAnchor: true });
-    }).catch(() => {
+    }).catch((err: unknown) => {
       if (adapterRef.current === adapter) {
-        setPlayerError({code: -1, message: '媒体加载失败，请检查文件或网络。', embedBlocked: false});
+        const detail = err instanceof Error && err.message && err.message !== 'media load error'
+          ? err.message
+          : '媒体加载失败，请检查文件或网络。';
+        setPlayerError({code: -1, message: detail, embedBlocked: false});
         playerStateRef.current = 'error';
         setPlayerState('error');
       }
@@ -1067,20 +1103,30 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   }, [currentTimeMs, sentences, subtitleOffsetMs, playerState, commitActiveHighlight]);
 
-  // Scroll just the transcript, even on short screens.
   useEffect(() => {
-    if (!autoFollow || userScrolledAway || activeSentenceId === null || searchText || notesOnly || noteId || editingSentenceId) return;
-    const el = sentenceElMap.current.get(activeSentenceId);
-    const list = subtitleListRef.current;
-    if (el && list) {
-      const dy = el.getBoundingClientRect().top - list.getBoundingClientRect().top;
-      const h = list.clientHeight;
-      if (dy < h * .12 || dy + el.offsetHeight > h * .78) {
-        list.scrollBy({ top: dy - Math.max(0, (h - el.offsetHeight) * .34),
-          behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    if (loading) return;
+    const el = subtitleListRef.current;
+    if (!el) return;
+    const updateH = () => {
+      const h = el.clientHeight;
+      if (h > 0 && Math.abs(h - transcriptViewportHRef.current) >= 16) {
+        transcriptViewportHRef.current = h;
+        setTranscriptViewportH(h);
       }
+    };
+    updateH();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateH);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [loading]);
+
+  useEffect(() => {
+    setTranscriptScrollTop(0);
+    if (subtitleListRef.current) {
+      subtitleListRef.current.scrollTop = 0;
     }
-  }, [activeSentenceId, autoFollow, userScrolledAway, searchText, notesOnly, noteId, editingSentenceId, displayMode, ruFontSize, lineHeight]);
+  }, [searchText, notesOnly]);
 
   // Resizable split pane drag handlers
   useEffect(() => {
@@ -1624,6 +1670,91 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         s.text_en.toLowerCase().includes(q),
     );
   }, [sentences, searchText, notesOnly]);
+
+  const filteredSentenceIds = useMemo(
+    () => filteredSentences.map((s) => s.id),
+    [filteredSentences],
+  );
+  const filteredSentenceIdsRef = useRef<number[]>(filteredSentenceIds);
+  filteredSentenceIdsRef.current = filteredSentenceIds;
+
+  const virtualWindow = useMemo(
+    () =>
+      computeVirtualWindow({
+        ids: filteredSentenceIds,
+        heights: rowHeightsRef.current,
+        scrollTop: transcriptScrollTop,
+        viewportHeight: transcriptViewportH,
+      }),
+    [filteredSentenceIds, rowHeightVersion, transcriptScrollTop, transcriptViewportH],
+  );
+  const virtualWindowRef = useRef(virtualWindow);
+  virtualWindowRef.current = virtualWindow;
+
+  const handleTranscriptScroll = useCallback(() => {
+    dismissHover();
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const list = subtitleListRef.current;
+      if (!list) return;
+      const cur = virtualWindowRef.current;
+      if (!cur.virtualized) return;
+      const nextTop = list.scrollTop;
+      const probe = computeVirtualWindow({
+        ids: filteredSentenceIdsRef.current,
+        heights: rowHeightsRef.current,
+        scrollTop: nextTop,
+        viewportHeight: list.clientHeight || transcriptViewportHRef.current,
+      });
+      if (probe.startIndex !== cur.startIndex || probe.endIndex !== cur.endIndex) {
+        setTranscriptScrollTop(nextTop);
+      }
+    });
+  }, [dismissHover]);
+
+  // Scroll just the transcript, even on short screens (and jump cleanly into virtualized windows).
+  useEffect(() => {
+    if (loading || !autoFollow || userScrolledAway || activeSentenceId === null || searchText || notesOnly || noteId || editingSentenceId) return;
+    const list = subtitleListRef.current;
+    if (!list) return;
+    const el = sentenceElMap.current.get(activeSentenceId);
+    if (el) {
+      const dy = el.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      const h = list.clientHeight;
+      if (dy < h * .12 || dy + el.offsetHeight > h * .78) {
+        list.scrollBy({
+          top: dy - Math.max(0, (h - el.offsetHeight) * .34),
+          behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+        });
+      }
+      return;
+    }
+    const idx = filteredSentences.findIndex((s) => s.id === activeSentenceId);
+    if (idx < 0) return;
+    const targetTop = estimateScrollTopForIndex(
+      virtualWindowRef.current.offsets,
+      idx,
+      list.clientHeight || transcriptViewportHRef.current,
+    );
+    list.scrollTop = targetTop;
+    setTranscriptScrollTop(targetTop);
+  }, [
+    loading,
+    activeSentenceId,
+    autoFollow,
+    userScrolledAway,
+    searchText,
+    notesOnly,
+    noteId,
+    editingSentenceId,
+    displayMode,
+    ruFontSize,
+    lineHeight,
+    filteredSentences,
+    virtualWindow.startIndex,
+    virtualWindow.endIndex,
+  ]);
 
   const rawVideoLang = video?.language_code as string | undefined;
   const videoLang: LearningLanguage =
@@ -2318,8 +2449,96 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   }, [loadData]);
 
   const setRowRef = useCallback((id: number, el: HTMLDivElement | null) => {
-    if (el) sentenceElMap.current.set(id, el);
-    else sentenceElMap.current.delete(id);
+    if (el) {
+      sentenceElMap.current.set(id, el);
+      const h = Math.round(el.offsetHeight);
+      if (h > 0) {
+        const prev = rowHeightsRef.current.get(id);
+        if (prev === undefined || Math.abs(prev - h) >= 8) {
+          rowHeightsRef.current.set(id, h);
+          if (rowHeightTimerRef.current === null) {
+            rowHeightTimerRef.current = window.setTimeout(() => {
+              rowHeightTimerRef.current = null;
+              setRowHeightVersion((v) => v + 1);
+            }, 120);
+          }
+        }
+      }
+    } else {
+      sentenceElMap.current.delete(id);
+    }
+  }, []);
+
+  const handlePlaySentenceRow = useCallback((row: SentenceItem) => {
+    seekToSentence(row, true);
+  }, [seekToSentence]);
+
+  const handleOpenWordContextMenu = useCallback((e: React.MouseEvent, tok: TokenOccurrence, row: SentenceItem) => {
+    setContextMenu({
+      x: Math.min(e.clientX, window.innerWidth - 196),
+      y: Math.min(e.clientY, window.innerHeight - 250),
+      sentence: row,
+      token: tok,
+    });
+  }, []);
+
+  const handlePlayWordOnly = useCallback((tok: TokenOccurrence, row: SentenceItem) => {
+    seekToWordAt(tok, row, 'once');
+  }, [seekToWordAt]);
+
+  const handleToggleWordLoop = useCallback((tok: TokenOccurrence, row: SentenceItem) => {
+    seekToWordAt(tok, row, 'loop');
+  }, [seekToWordAt]);
+
+  const handlePlayWordContext = useCallback((tok: TokenOccurrence, row: SentenceItem) => {
+    seekToWordAt(tok, row, 'context');
+  }, [seekToWordAt]);
+
+  const handleToggleSentenceLoopRow = useCallback((sentenceId: number) => {
+    setWordLoopWindow(null);
+    setSingleLoop((v) => {
+      const next = !v;
+      if (next) {
+        engineRef.current.lockCue(sentenceId);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenWordInspectorRow = useCallback((tok: TokenOccurrence, row: SentenceItem) => {
+    void openLookup('word', tok.surface, row, true);
+    inspectRef.current?.scrollIntoView({
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      block: 'nearest',
+    });
+  }, [openLookup]);
+
+  const handleDismissFocusedWord = useCallback(() => {
+    setFocusedWord(null);
+    setWordLoopWindow(null);
+  }, []);
+
+  const handleOpenNoteRow = useCallback((row: SentenceItem) => {
+    setNoteId(row.id);
+    setNoteDraft(row.note || '');
+  }, []);
+
+  const handleCloseNoteRow = useCallback(() => {
+    setNoteId(null);
+  }, []);
+
+  const handleStartEditRow = useCallback((row: SentenceItem) => {
+    setEditingSentenceId((prev) => {
+      if (prev === row.id) return null;
+      setEditDraft({
+        text_ru: row.source_line ?? row.text_ru,
+        text_zh: row.text_zh,
+        text_en: row.text_en,
+        start_ms: row.start_ms,
+        end_ms: row.end_ms,
+      });
+      return row.id;
+    });
   }, []);
 
   const biliConfigured = Boolean(readiness?.bilibili?.configured);
@@ -2560,105 +2779,86 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 </>}
               </section>
             ) : (
-              filteredSentences.map((s, idx) => {
-                const isActive = s.id === activeSentenceId;
-                const nextSentence = !searchText && !notesOnly ? sentences[idx + 1] ?? null : null;
-                return (
-                  <SentenceRow
-                    key={s.id}
-                    sentence={s}
-                    nextSentence={nextSentence?.seq_index === s.seq_index + 1 ? nextSentence : null}
-                    videoLang={videoLang}
-                    isActive={isActive}
-                    activeTokenIndex={isActive ? activeTokenIdx : -1}
-                    focusedTokenId={focusedWord?.sentenceId === s.id ? focusedWord.token.id : null}
-                    wordLoopActive={Boolean(wordLoopWindow && wordLoopWindow.mode === 'loop' && wordLoopWindow.sentenceId === s.id)}
-                    singleLoopActive={singleLoop}
-                    playbackRate={playbackRate}
-                    isEditing={editingSentenceId === s.id}
-                    editDraft={editDraft}
-                    isNoteOpen={noteId === s.id}
-                    noteDraft={noteDraft}
-                    noteBusy={noteBusy}
-                    displayMode={displayMode}
-                    isRevealed={revealedSentences.has(s.id)}
-                    isTranslationCollapsed={collapsedTransIds.has(s.id)}
-                    stressMode={stressMode}
-                    showAmbiguousHint={showAmbiguousHint}
-                    copyWithStress={copyWithStress}
-                    showMasteryColors={showMasteryColors}
-                    ruFontSize={ruFontSize}
-                    setElRef={setRowRef}
-                    onPlaySentence={(row) => seekToSentence(row, true)}
-                    onCopySentence={handleCopySentence}
-                    onClickWord={handleClickWord}
-                    onOpenWordContextMenu={(e, tok, row) => setContextMenu({
-                      x: Math.min(e.clientX, window.innerWidth - 196),
-                      y: Math.min(e.clientY, window.innerHeight - 250),
-                      sentence: row,
-                      token: tok,
-                    })}
-                    onPlayWordOnly={(tok, row) => seekToWordAt(tok, row, 'once')}
-                    onToggleWordLoop={(tok, row) => seekToWordAt(tok, row, 'loop')}
-                    onPlayWordContext={(tok, row) => seekToWordAt(tok, row, 'context')}
-                    onToggleSentenceLoop={() => {
-                      setWordLoopWindow(null);
-                      setSingleLoop((v) => {
-                        const next = !v;
-                        if (next) {
-                          engineRef.current.lockCue(s.id);
-                        }
-                        return next;
-                      });
-                    }}
-                    onChangeDrillRate={handleChangePlaybackRate}
-                    onQuickSaveWord={handleQuickSaveWord}
-                    onOpenWordInspector={(tok, row) => {
-                      void openLookup('word', tok.surface, row, true);
-                      inspectRef.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' });
-                    }}
-                    onDismissFocusedWord={() => {
-                      setFocusedWord(null);
-                      setWordLoopWindow(null);
-                    }}
-                    onHoverStart={handleTokenHoverStart}
-                    onHoverEnd={handleTokenHoverEnd}
-                    onDismissHover={dismissHover}
-                    onPhraseMouseUp={handleSentenceMouseUp}
-                    onToggleBookmark={handleToggleBookmark}
-                    onToggleSentenceTranslation={toggleSentenceTranslation}
-                    onOpenNote={(row) => { setNoteId(row.id); setNoteDraft(row.note || ''); }}
-                    onCloseNote={() => setNoteId(null)}
-                    onChangeNoteDraft={setNoteDraft}
-                    onSaveNote={handleSaveNote}
-                    onStartEdit={(row) => {
-                      if (editingSentenceId === row.id) {
-                        setEditingSentenceId(null);
-                      } else {
-                        setEditingSentenceId(row.id);
-                        setEditDraft({
-                          text_ru: row.source_line ?? row.text_ru,
-                          text_zh: row.text_zh,
-                          text_en: row.text_en,
-                          start_ms: row.start_ms,
-                          end_ms: row.end_ms,
-                        });
-                      }
-                    }}
-                    onChangeEditDraft={setEditDraft}
-                    onSaveEdit={handleSaveEdit}
-                    onMergeNext={handleMergeNext}
-                    onRestoreOriginal={handleRestoreOriginal}
-                  />
-                );
-              })
+              <>
+                {virtualWindow.topPadPx > 0 && (
+                  <div aria-hidden="true" style={{ height: virtualWindow.topPadPx }} />
+                )}
+                {filteredSentences
+                  .slice(virtualWindow.startIndex, virtualWindow.endIndex)
+                  .map((s, relIdx) => {
+                    const idx = virtualWindow.startIndex + relIdx;
+                    const isActive = s.id === activeSentenceId;
+                    const isFocusedSentence = focusedWord?.sentenceId === s.id;
+                    const isEditingRow = editingSentenceId === s.id;
+                    const isNoteOpenRow = noteId === s.id;
+                    const nextSentence = !searchText && !notesOnly ? sentences[idx + 1] ?? null : null;
+                    return (
+                      <SentenceRow
+                        key={s.id}
+                        sentence={s}
+                        nextSentence={nextSentence?.seq_index === s.seq_index + 1 ? nextSentence : null}
+                        videoLang={videoLang}
+                        isActive={isActive}
+                        activeTokenIndex={isActive ? activeTokenIdx : -1}
+                        focusedTokenId={isFocusedSentence ? focusedWord.token.id : null}
+                        wordLoopActive={Boolean(wordLoopWindow && wordLoopWindow.mode === 'loop' && wordLoopWindow.sentenceId === s.id)}
+                        singleLoopActive={isFocusedSentence ? singleLoop : false}
+                        playbackRate={isFocusedSentence ? playbackRate : 1}
+                        isEditing={isEditingRow}
+                        editDraft={isEditingRow ? editDraft : EMPTY_EDIT_DRAFT}
+                        isNoteOpen={isNoteOpenRow}
+                        noteDraft={isNoteOpenRow ? noteDraft : ''}
+                        noteBusy={isNoteOpenRow ? noteBusy : false}
+                        displayMode={displayMode}
+                        isRevealed={revealedSentences.has(s.id)}
+                        isTranslationCollapsed={collapsedTransIds.has(s.id)}
+                        stressMode={stressMode}
+                        showAmbiguousHint={showAmbiguousHint}
+                        copyWithStress={copyWithStress}
+                        showMasteryColors={showMasteryColors}
+                        ruFontSize={ruFontSize}
+                        setElRef={setRowRef}
+                        onPlaySentence={handlePlaySentenceRow}
+                        onCopySentence={handleCopySentence}
+                        onClickWord={handleClickWord}
+                        onOpenWordContextMenu={handleOpenWordContextMenu}
+                        onPlayWordOnly={handlePlayWordOnly}
+                        onToggleWordLoop={handleToggleWordLoop}
+                        onPlayWordContext={handlePlayWordContext}
+                        onToggleSentenceLoop={handleToggleSentenceLoopRow}
+                        onChangeDrillRate={handleChangePlaybackRate}
+                        onQuickSaveWord={handleQuickSaveWord}
+                        onOpenWordInspector={handleOpenWordInspectorRow}
+                        onDismissFocusedWord={handleDismissFocusedWord}
+                        onHoverStart={handleTokenHoverStart}
+                        onHoverEnd={handleTokenHoverEnd}
+                        onDismissHover={dismissHover}
+                        onPhraseMouseUp={handleSentenceMouseUp}
+                        onToggleBookmark={handleToggleBookmark}
+                        onToggleSentenceTranslation={toggleSentenceTranslation}
+                        onOpenNote={handleOpenNoteRow}
+                        onCloseNote={handleCloseNoteRow}
+                        onChangeNoteDraft={setNoteDraft}
+                        onSaveNote={handleSaveNote}
+                        onStartEdit={handleStartEditRow}
+                        onChangeEditDraft={setEditDraft}
+                        onSaveEdit={handleSaveEdit}
+                        onMergeNext={handleMergeNext}
+                        onRestoreOriginal={handleRestoreOriginal}
+                      />
+                    );
+                  })}
+                {virtualWindow.bottomPadPx > 0 && (
+                  <div aria-hidden="true" style={{ height: virtualWindow.bottomPadPx }} />
+                )}
+              </>
             )}
-  </>), [video, pollingActive, enhancing, status, detectedMismatchLang, biliConfigured, starting, openImportModal, filteredSentences, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
+  </>), [video, pollingActive, enhancing, status, detectedMismatchLang, biliConfigured, starting, openImportModal, filteredSentences, virtualWindow.startIndex, virtualWindow.endIndex, virtualWindow.topPadPx, virtualWindow.bottomPadPx, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
     focusedWord, wordLoopWindow, singleLoop, playbackRate, editingSentenceId, editDraft, noteId, noteDraft, noteBusy,
     displayMode, revealedSentences, collapsedTransIds, stressMode, showAmbiguousHint, copyWithStress, showMasteryColors, ruFontSize,
-    setRowRef, seekToSentence, handleCopySentence, handleClickWord, seekToWordAt, handleChangePlaybackRate, handleQuickSaveWord, openLookup,
-    handleTokenHoverStart, handleTokenHoverEnd, handleSentenceMouseUp, handleToggleBookmark,
-    toggleSentenceTranslation, handleSaveNote, handleSaveEdit, handleMergeNext, handleRestoreOriginal]);
+    setRowRef, handlePlaySentenceRow, handleCopySentence, handleClickWord, handleOpenWordContextMenu, handlePlayWordOnly, handleToggleWordLoop, handlePlayWordContext, handleToggleSentenceLoopRow, handleChangePlaybackRate, handleQuickSaveWord, handleOpenWordInspectorRow, handleDismissFocusedWord,
+    handleTokenHoverStart, handleTokenHoverEnd, dismissHover, handleSentenceMouseUp, handleToggleBookmark,
+    toggleSentenceTranslation, handleOpenNoteRow, handleCloseNoteRow, handleSaveNote, handleStartEditRow, handleSaveEdit, handleMergeNext, handleRestoreOriginal]);
 
   useEffect(()=>{
     if (!success) return;
@@ -2885,7 +3085,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 <p className="max-w-md opacity-85 leading-relaxed">{playerError.message}</p>
                 <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                   <button className="underline cursor-pointer" onClick={() => setAttempt(a => a + 1)}>重新加载</button>
-                  {video.source_platform === 'youtube' && !isYouTubeFallbackStream && (
+                  {(!video.source_platform || video.source_platform === 'youtube') && isYouTubeFallbackStream && (
+                    <button
+                      className="px-3 py-1 rounded bg-white/15 hover:bg-white/25 cursor-pointer"
+                      onClick={() => {
+                        setPlayerError(null);
+                        setYtStreamFallbackVideoId(null);
+                        setAttempt(a => a + 1);
+                      }}
+                    >
+                      重试 YouTube 嵌入
+                    </button>
+                  )}
+                  {(!video.source_platform || video.source_platform === 'youtube') && !isYouTubeFallbackStream && (
                     <button
                       className="px-3 py-1 rounded bg-white/15 hover:bg-white/25 cursor-pointer"
                       onClick={() => {
@@ -2896,6 +3108,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       改用本地直连播放
                     </button>
                   )}
+                  <button
+                    className="px-3 py-1 rounded bg-white/15 hover:bg-white/25 cursor-pointer"
+                    onClick={() => document.getElementById('study-file')?.click()}
+                  >
+                    选择本地音视频
+                  </button>
                   <a
                     href={video.url}
                     target="_blank"
@@ -2904,7 +3122,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   >
                     {video.source_platform === 'bilibili'
                       ? '在 B 站打开原视频'
-                      : video.source_platform === 'youtube'
+                      : (!video.source_platform || video.source_platform === 'youtube')
                         ? '在 YouTube 打开原视频'
                         : '打开原视频'}
                   </a>
@@ -3875,7 +4093,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             onTouchMove={() => { if (autoFollow) setUserScrolledAway(true); }}
             onPointerDown={e => { if (autoFollow && e.target === e.currentTarget) setUserScrolledAway(true); }}
             onKeyDown={e => { if (autoFollow && ['PageUp','PageDown','Home','End','ArrowDown','ArrowUp'].includes(e.key)) setUserScrolledAway(true); }}
-            onScroll={dismissHover}
+            onScroll={handleTranscriptScroll}
             tabIndex={0}
             style={{'--reading-leading':lineHeight} as React.CSSProperties}
             className="study-transcript flex-1 overflow-y-auto px-6 py-4 space-y-1"

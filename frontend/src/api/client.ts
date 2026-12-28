@@ -150,7 +150,15 @@ export const api = {
     try {
       const data = await request<{ video: VideoItem; sentences: SentenceItem[] }>(`/api/videos/${id}?study=${study}`);
       if (data?.video && data?.sentences?.length) {
-        void offlineCache.saveLesson(data.video, data.sentences);
+        // Defer large IndexedDB structured-clone writes until after the study workbench paints.
+        const persist = () => {
+          void offlineCache.saveLesson(data.video, data.sentences);
+        };
+        if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+          window.requestIdleCallback(persist, { timeout: 2500 });
+        } else {
+          setTimeout(persist, 600);
+        }
       }
       return data;
     } catch (err) {

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
@@ -96,6 +97,7 @@ class _DynamicCORSMiddleware(CORSMiddleware):
         return origin.rstrip("/") in build_allowed_origins()
 
 
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 app.add_middleware(
     _DynamicCORSMiddleware,
     allow_origins=build_allowed_origins(),

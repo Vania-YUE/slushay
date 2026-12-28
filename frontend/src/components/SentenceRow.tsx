@@ -61,7 +61,7 @@ interface SentenceRowProps {
   onPlayWordOnly: (tok: TokenOccurrence, s: SentenceItem) => void;
   onToggleWordLoop: (tok: TokenOccurrence, s: SentenceItem) => void;
   onPlayWordContext: (tok: TokenOccurrence, s: SentenceItem) => void;
-  onToggleSentenceLoop: () => void;
+  onToggleSentenceLoop: (sentenceId: number) => void;
   onChangeDrillRate: (rate: number) => void;
   onQuickSaveWord: (tok: TokenOccurrence, s: SentenceItem) => void;
   onOpenWordInspector: (tok: TokenOccurrence, s: SentenceItem) => void;
@@ -554,7 +554,7 @@ export const SentenceRow: React.FC<SentenceRowProps> = React.memo(({
               <button
                 type="button"
                 aria-pressed={singleLoopActive} className={singleLoopActive ? 'is-on' : ''}
-                onClick={onToggleSentenceLoop}
+                onClick={() => onToggleSentenceLoop(s.id)}
                 title="单句循环"
               >
                 循环本句
