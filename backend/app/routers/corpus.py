@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from datetime import date as date_cls, timedelta
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from app.db import get_conn, utc_now
+from app.db import get_conn, local_date_str, record_study_activity, utc_now
 from app.languages.registry import get_adapter, list_languages
 from app.schemas import (
     CorpusItemCreate,
@@ -168,6 +170,14 @@ def create_corpus_item(payload: CorpusItemCreate):
                 now,
                 now,
             ),
+        )
+        record_study_activity(
+            conn,
+            activity_type="corpus_add",
+            video_id=payload.video_id,
+            video_title=payload.video_title,
+            language_code=adapter.language_code,
+            last_position_ms=payload.timestamp_ms,
         )
         created = conn.execute("SELECT * FROM corpus_items WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _with_text_alias(created)
@@ -448,7 +458,7 @@ def rate_item(
                 UPDATE main.corpus_items SET mastery_status=?, updated_at=?
                 WHERE user_id=current_user_id() AND id=? AND language_code=? AND item_type IN ('word','phrase','expression')
                   AND mastery_status NOT IN ('Ignored', 'Known')
-                RETURNING lemma_id, language_code
+                RETURNING lemma_id, language_code, video_id, video_title, timestamp_ms
                 """,
                 (status, now, item_id, eff_lang),
             ).fetchone()
@@ -458,7 +468,7 @@ def rate_item(
                 UPDATE main.corpus_items SET mastery_status=?, updated_at=?
                 WHERE user_id=current_user_id() AND id=? AND item_type IN ('word','phrase','expression')
                   AND mastery_status NOT IN ('Ignored', 'Known')
-                RETURNING lemma_id, language_code
+                RETURNING lemma_id, language_code, video_id, video_title, timestamp_ms
                 """,
                 (status, now, item_id),
             ).fetchone()
@@ -482,4 +492,271 @@ def rate_item(
             "INSERT INTO main.review_records (learning_record_id,rating,interval_days,reviewed_at) VALUES (?,?,?,?)",
             (record["id"], eff_rating, days, now),
         )
+        record_study_activity(
+            conn,
+            activity_type="corpus_review",
+            video_id=updated["video_id"],
+            video_title=str(updated["video_title"] or ""),
+            language_code=item_lang,
+            last_position_ms=int(updated["timestamp_ms"] or 0),
+        )
     return {"interval_days": days, "language_code": item_lang}
+
+
+_YMD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+@router.get("/activity")
+def get_study_activity(
+    days: int = Query(default=84, ge=7, le=365),
+    language_code: Literal["ru", "es", "en", "all"] = "all",
+    date: str | None = Query(default=None),
+):
+    """Real-world YYYY-MM-DD study calendar linking video watch history with corpus & mistake-book reviews."""
+    today = local_date_str()
+    today_d = date_cls.fromisoformat(today)
+    start_d = today_d - timedelta(days=days - 1)
+    start_ymd = start_d.isoformat()
+    selected = date.strip() if (date and _YMD_RE.match(date.strip())) else today
+
+    uid = user_id()
+    watch_map: dict[tuple[str, int], dict] = {}
+    corpus_by_day: dict[str, list[dict]] = {}
+    corpus_seen: set[tuple[str, int, str]] = set()
+    day_stats: dict[str, dict[str, int]] = {}
+
+    def _bucket(d: str) -> dict[str, int]:
+        if d not in day_stats:
+            day_stats[d] = {"videos_count": 0, "corpus_count": 0, "reviews_count": 0, "mistakes_count": 0}
+        return day_stats[d]
+
+    def _lang_ok(lang: str | None) -> bool:
+        return language_code == "all" or (lang or "ru") == language_code
+
+    with get_conn() as conn:
+        act_rows = conn.execute(
+            """
+            SELECT a.study_date, a.video_id, a.video_title, a.language_code,
+                   a.last_position_ms, a.hit_count, a.last_at,
+                   v.title AS live_title, v.duration_ms, v.source_platform, v.language_code AS live_lang
+            FROM study_activity_days a
+            LEFT JOIN main.videos v ON v.id = a.video_id
+            WHERE a.activity_type = 'video_watch' AND a.video_id > 0
+            ORDER BY a.study_date DESC, a.last_at DESC
+            """
+        ).fetchall()
+        for r in act_rows:
+            lang = r["live_lang"] or r["language_code"] or "ru"
+            if not _lang_ok(lang):
+                continue
+            d = local_date_str(r["study_date"], fallback_today=False)
+            if not d:
+                continue
+            vid = int(r["video_id"])
+            title = str(r["live_title"] or r["video_title"] or f"课程 #{vid}")
+            watch_map[(d, vid)] = {
+                "video_id": vid,
+                "title": title,
+                "language_code": lang,
+                "source_platform": str(r["source_platform"] or "youtube"),
+                "last_position_ms": int(r["last_position_ms"] or 0),
+                "duration_ms": int(r["duration_ms"] or 0),
+                "study_date": d,
+                "hit_count": int(r["hit_count"] or 1),
+                "last_at": str(r["last_at"] or ""),
+            }
+
+        owned_vids = conn.execute(
+            """
+            SELECT id, title, language_code, source_platform, last_position_ms, duration_ms, created_at, updated_at
+            FROM videos
+            WHERE last_position_ms > 0 OR caption_state = 'ready'
+            ORDER BY updated_at DESC
+            LIMIT 200
+            """
+        ).fetchall()
+        for v in owned_vids:
+            lang = str(v["language_code"] or "ru")
+            if not _lang_ok(lang):
+                continue
+            d = local_date_str(v["updated_at"] or v["created_at"], fallback_today=False)
+            vid = int(v["id"])
+            if d and (d, vid) not in watch_map:
+                watch_map[(d, vid)] = {
+                    "video_id": vid,
+                    "title": str(v["title"] or f"课程 #{vid}"),
+                    "language_code": lang,
+                    "source_platform": str(v["source_platform"] or "youtube"),
+                    "last_position_ms": int(v["last_position_ms"] or 0),
+                    "duration_ms": int(v["duration_ms"] or 0),
+                    "study_date": d,
+                    "hit_count": 1,
+                    "last_at": str(v["updated_at"] or v["created_at"] or ""),
+                }
+
+        uls_rows = conn.execute(
+            """
+            SELECT u.video_id, u.last_position_ms, u.last_opened_at, u.updated_at,
+                   v.title, v.language_code, v.source_platform, v.duration_ms
+            FROM main.user_lesson_state u
+            JOIN main.videos v ON v.id = u.video_id
+            WHERE u.user_id = ? AND (u.last_opened_at <> '' OR u.last_position_ms > 0)
+            ORDER BY u.updated_at DESC
+            LIMIT 200
+            """,
+            (uid,),
+        ).fetchall()
+        for u in uls_rows:
+            lang = str(u["language_code"] or "ru")
+            if not _lang_ok(lang):
+                continue
+            d = local_date_str(u["last_opened_at"] or u["updated_at"], fallback_today=False)
+            vid = int(u["video_id"])
+            if d and (d, vid) not in watch_map:
+                watch_map[(d, vid)] = {
+                    "video_id": vid,
+                    "title": str(u["title"] or f"课程 #{vid}"),
+                    "language_code": lang,
+                    "source_platform": str(u["source_platform"] or "youtube"),
+                    "last_position_ms": int(u["last_position_ms"] or 0),
+                    "duration_ms": int(u["duration_ms"] or 0),
+                    "study_date": d,
+                    "hit_count": 1,
+                    "last_at": str(u["last_opened_at"] or u["updated_at"] or ""),
+                }
+
+        c_rows = conn.execute(
+            """
+            SELECT id, text_ru, meaning_zh, item_type, mastery_status, language_code,
+                   video_id, video_title, timestamp_ms, created_at
+            FROM corpus_items
+            ORDER BY created_at DESC
+            LIMIT 500
+            """
+        ).fetchall()
+        for c in c_rows:
+            lang = str(c["language_code"] or "ru")
+            if not _lang_ok(lang):
+                continue
+            d = local_date_str(c["created_at"], fallback_today=False)
+            if not d:
+                continue
+            _bucket(d)["corpus_count"] += 1
+            key = (d, int(c["id"]), "saved")
+            if key not in corpus_seen:
+                corpus_seen.add(key)
+                corpus_by_day.setdefault(d, []).append(
+                    {
+                        "id": int(c["id"]),
+                        "text_ru": str(c["text_ru"] or ""),
+                        "meaning_zh": str(c["meaning_zh"] or ""),
+                        "item_type": str(c["item_type"] or "word"),
+                        "mastery_status": str(c["mastery_status"] or "New"),
+                        "language_code": lang,
+                        "video_id": int(c["video_id"]) if c["video_id"] else None,
+                        "video_title": str(c["video_title"] or ""),
+                        "timestamp_ms": int(c["timestamp_ms"] or 0),
+                        "is_mistake": False,
+                        "action": "saved",
+                        "study_date": d,
+                    }
+                )
+
+        rev_rows = conn.execute(
+            """
+            SELECT r.rating, r.reviewed_at,
+                   c.id, c.text_ru, c.meaning_zh, c.item_type, c.mastery_status, c.language_code,
+                   c.video_id, c.video_title, c.timestamp_ms
+            FROM review_records r
+            JOIN learning_records l ON l.id = r.learning_record_id AND l.target_type = 'corpus'
+            JOIN corpus_items c ON c.id = l.target_id
+            ORDER BY r.reviewed_at DESC
+            LIMIT 500
+            """
+        ).fetchall()
+        for rr in rev_rows:
+            lang = str(rr["language_code"] or "ru")
+            if not _lang_ok(lang):
+                continue
+            d = local_date_str(rr["reviewed_at"], fallback_today=False)
+            if not d:
+                continue
+            is_mistake = int(rr["rating"] or 0) == 1
+            b = _bucket(d)
+            b["reviews_count"] += 1
+            if is_mistake:
+                b["mistakes_count"] += 1
+            act = "mistake" if is_mistake else "review"
+            key = (d, int(rr["id"]), act)
+            if key not in corpus_seen:
+                corpus_seen.add(key)
+                corpus_by_day.setdefault(d, []).append(
+                    {
+                        "id": int(rr["id"]),
+                        "text_ru": str(rr["text_ru"] or ""),
+                        "meaning_zh": str(rr["meaning_zh"] or ""),
+                        "item_type": str(rr["item_type"] or "word"),
+                        "mastery_status": str(rr["mastery_status"] or "Learning"),
+                        "language_code": lang,
+                        "video_id": int(rr["video_id"]) if rr["video_id"] else None,
+                        "video_title": str(rr["video_title"] or ""),
+                        "timestamp_ms": int(rr["timestamp_ms"] or 0),
+                        "is_mistake": is_mistake,
+                        "action": act,
+                        "study_date": d,
+                    }
+                )
+
+    for (d, _vid) in watch_map:
+        _bucket(d)["videos_count"] += 1
+
+    calendar_days: list[dict] = []
+    active_dates: set[str] = set()
+    for offset in range(days):
+        cur_d = (start_d + timedelta(days=offset)).isoformat()
+        st = day_stats.get(cur_d) or {"videos_count": 0, "corpus_count": 0, "reviews_count": 0, "mistakes_count": 0}
+        total = st["videos_count"] + st["corpus_count"] + st["reviews_count"]
+        if total > 0:
+            active_dates.add(cur_d)
+        calendar_days.append(
+            {
+                "date": cur_d,
+                "videos_count": st["videos_count"],
+                "corpus_count": st["corpus_count"],
+                "reviews_count": st["reviews_count"],
+                "mistakes_count": st["mistakes_count"],
+                "total_actions": total,
+            }
+        )
+
+    all_active = {d for d, st in day_stats.items() if (st["videos_count"] + st["corpus_count"] + st["reviews_count"]) > 0}
+    streak = 0
+    cursor = today_d if today in all_active else (today_d - timedelta(days=1))
+    while cursor.isoformat() in all_active:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    all_watches = sorted(watch_map.values(), key=lambda x: (x["study_date"], x.get("last_at", "")), reverse=True)
+    selected_videos = [
+        {k: v for k, v in w.items() if k != "last_at"}
+        for w in all_watches
+        if w["study_date"] == selected
+    ]
+    recent_videos = [
+        {k: v for k, v in w.items() if k != "last_at"}
+        for w in all_watches[:40]
+    ]
+    order_rank = {"mistake": 0, "review": 1, "saved": 2}
+    selected_corpus = sorted(corpus_by_day.get(selected, []), key=lambda x: (order_rank.get(x["action"], 9), -x["id"]))
+
+    return {
+        "today": today,
+        "start_date": start_ymd,
+        "streak_days": streak,
+        "total_active_days": len(active_dates),
+        "days": calendar_days,
+        "selected_date": selected,
+        "selected_videos": selected_videos,
+        "selected_corpus": selected_corpus,
+        "recent_videos": recent_videos,
+    }

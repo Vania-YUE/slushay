@@ -970,7 +970,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className="font-medium">应用版本与更新</div>
                       <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        当前 v{updateStatus?.current_version || '1.0.5'}
+                        当前 v{updateStatus?.current_version || '1.0.6'}
                         {updateStatus?.ignored && updateStatus.update_available
                           ? ` · 已忽略 v${updateStatus.latest_version}`
                           : ''}

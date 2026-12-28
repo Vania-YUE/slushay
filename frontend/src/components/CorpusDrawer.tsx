@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Check, PencilLine, Play, Search, Trash2, X } from 'lucide-react';
+import { BookOpen, CalendarDays, Check, Flame, PencilLine, Play, Search, Trash2, Video, X } from 'lucide-react';
 import { api } from '../api/client';
-import type { CorpusItem, LearningLanguage, MasteryStatus, VocabStats } from '../types';
+import type { CorpusItem, LearningLanguage, MasteryStatus, StudyActivityResponse, VocabStats } from '../types';
+import { formatIsoToYmd } from '../utils/date';
 import { formatMs } from '../utils/time';
 import { StudioTabs } from './Studio';
 import './corpus.css';
 
+export type CorpusTab = keyof typeof tabs;
+
 interface CorpusDrawerProps {
+  initialTab?: CorpusTab;
   activeLanguage: LearningLanguage;
   currentVideoId?: number;
   onChangeLanguage: (lang: LearningLanguage) => void;
@@ -16,8 +20,8 @@ interface CorpusDrawerProps {
 
 const statuses = {New:'未学习', Learning:'学习中', Reviewing:'复习中', Known:'已掌握', Ignored:'已忽略'};
 const kinds = {word:'单词', phrase:'短语', expression:'表达', sentence:'句子', note:'笔记'};
-const tabs = {items:'收藏', review:'复习', notes:'句子笔记', search:'查例句', stats:'统计'};
-type Tab = keyof typeof tabs;
+const tabs = {items:'收藏', review:'复习', history:'学习足迹', notes:'句子笔记', search:'查例句', stats:'统计'};
+type Tab = CorpusTab;
 type CorpusLangFilter = LearningLanguage | 'all';
 
 const CORPUS_LANGS: Array<{ code: CorpusLangFilter; label: string }> = [
@@ -34,10 +38,10 @@ const LANG_NAME_MAP: Record<LearningLanguage, string> = {
 };
 
 export const CorpusDrawer: React.FC<CorpusDrawerProps> = (props) => {
-  const {activeLanguage, onClose, currentVideoId} = props;
+  const {activeLanguage, onClose, currentVideoId, initialTab = 'items'} = props;
   const dialog = useRef<HTMLDialogElement>(null);
   const [lang, setLang] = useState<CorpusLangFilter>(activeLanguage);
-  const [tab, setTab] = useState<Tab>('items');
+  const [tab, setTab] = useState<Tab>(initialTab);
   const [dirty, setDirty] = useState(false);
   const canLeave = () => {
     if (dirty && !window.confirm('放弃尚未保存的修改？')) return false;
@@ -83,6 +87,8 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
   const [items,setItems] = useState<CorpusItem[]>([]);
   const [notes,setNotes] = useState<Awaited<ReturnType<typeof api.sentenceNotes>>>([]);
   const [stats,setStats] = useState<VocabStats|null>(null);
+  const [activity,setActivity] = useState<StudyActivityResponse|null>(null);
+  const [selectedDate,setSelectedDate] = useState<string>('');
   const [result,setResult] = useState<Awaited<ReturnType<typeof api.searchCorpusAcrossVideos>> | null>(null);
   const [query,setQuery] = useState('');
   const [kind,setKind] = useState('');
@@ -105,6 +111,12 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
       if(tab==='stats'){
         const data = await api.getVocabStats(scopedVideo,lang);
         if(active) setStats(data);
+      }else if(tab==='history'){
+        const data = await api.getStudyActivity({days: 84, language_code: lang, date: selectedDate || undefined});
+        if(active){
+          setActivity(data);
+          if(!selectedDate) setSelectedDate(data.selected_date);
+        }
       }else if(tab==='notes'){
         const data = await api.sentenceNotes(lang);
         if(active) setNotes(data);
@@ -117,7 +129,7 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
     load().catch(()=>{if(active) setError('无法读取语料库，请检查本地服务。');})
       .finally(()=>{if(active) setLoading(false);});
     return ()=>{active=false;};
-  },[tab,lang,scopedVideo,kind,filter,revision]);
+  },[tab,lang,scopedVideo,kind,filter,revision,selectedDate]);
 
   async function run(fn:()=>Promise<void>){
     if(pending) return;
@@ -194,6 +206,7 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
           <div className="line">
             {lang === 'all' && <span className="corpus-lang-badge" data-lang={itemLang}>{itemLang.toUpperCase()}</span>}
             <small>{kinds[it.item_type]}</small>
+            {it.created_at && <small>{formatIsoToYmd(it.created_at)}</small>}
             {it.lemma_text && it.text_ru!==it.lemma_text && <small>原形 · {it.lemma_text}</small>}
             <select className="status" aria-label="掌握程度" disabled={pending} value={it.mastery_status} onChange={e=>{
               const mastery_status=e.target.value as MasteryStatus;
@@ -299,6 +312,162 @@ function Panel({tab,lang,activeLanguage,currentVideoId,onJumpToVideoSentence,onC
           {replay(m.video_id,m.start_ms,m.video_title)}
         </article>;})}
       </>}
+      {tab==='history' && activity && (() => {
+        const activeDate = activity.selected_date || activity.today;
+        const levelFor = (n: number) => (n <= 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 6 ? 3 : 4);
+        const actionLabels: Record<'mistake' | 'review' | 'saved', string> = {
+          mistake: '错题再练',
+          review: '复习巩固',
+          saved: '新收藏',
+        };
+        return <div className="activity-view">
+          <div className="activity-summary" aria-label="学习足迹总览">
+            <div>
+              <span>今日日期</span>
+              <strong><CalendarDays size={15}/> {activity.today}</strong>
+            </div>
+            <div>
+              <span>连续学习</span>
+              <strong><Flame size={15}/> {activity.streak_days} 天</strong>
+            </div>
+            <div>
+              <span>近 12 周活跃</span>
+              <strong>{activity.total_active_days} 天</strong>
+            </div>
+          </div>
+
+          <div className="activity-heatmap-card">
+            <div className="activity-section-head">
+              <strong>学习日历（点击日期查看当天记录）</strong>
+              {activeDate !== activity.today && (
+                <button type="button" className="activity-today-btn" onClick={() => setSelectedDate(activity.today)}>
+                  回到今天
+                </button>
+              )}
+            </div>
+            <div className="activity-heatmap-grid" role="grid" aria-label="近 12 周学习热力图">
+              {activity.days.map((d) => (
+                <button
+                  key={d.date}
+                  type="button"
+                  role="gridcell"
+                  className="activity-cell"
+                  data-level={levelFor(d.total_actions)}
+                  data-selected={d.date === activeDate ? 'true' : 'false'}
+                  data-today={d.date === activity.today ? 'true' : 'false'}
+                  aria-label={`${d.date}：看过 ${d.videos_count} 个视频，收藏 ${d.corpus_count} 条，复习 ${d.reviews_count} 次`}
+                  title={`${d.date} · 视频 ${d.videos_count} · 收藏 ${d.corpus_count} · 复习 ${d.reviews_count}${d.mistakes_count ? `（错题 ${d.mistakes_count}）` : ''}`}
+                  onClick={() => setSelectedDate(d.date)}
+                />
+              ))}
+            </div>
+            <div className="activity-legend" aria-hidden="true">
+              <span>少</span>
+              {[0, 1, 2, 3, 4].map((lv) => <i key={lv} className="activity-cell-sample" data-level={lv} />)}
+              <span>多</span>
+            </div>
+          </div>
+
+          <div className="activity-day-panel">
+            <div className="activity-section-head">
+              <strong>{activeDate} 学习记录</strong>
+              <small>
+                视频 {activity.selected_videos.length} · 错题/收藏 {activity.selected_corpus.length}
+              </small>
+            </div>
+
+            {activity.selected_videos.length === 0 && activity.selected_corpus.length === 0 ? (
+              <p className="activity-empty">这一天还没有观看或错题复习记录。</p>
+            ) : (
+              <>
+                {activity.selected_videos.length > 0 && (
+                  <div className="activity-list">
+                    <small className="activity-subhead">看过的视频</small>
+                    {activity.selected_videos.map((v) => (
+                      <button
+                        key={`${v.study_date}-${v.video_id}`}
+                        type="button"
+                        className="activity-video-row"
+                        onClick={() => {
+                          if (canLeave()) {
+                            onJumpToVideoSentence(v.video_id, v.last_position_ms);
+                            onClose();
+                          }
+                        }}
+                      >
+                        <Video size={15} />
+                        <span className="activity-video-main">
+                          <strong>{v.title}</strong>
+                          <small>
+                            {v.language_code.toUpperCase()}
+                            {v.source_platform && v.source_platform !== 'youtube' ? ` · ${v.source_platform === 'bilibili' ? 'B站' : v.source_platform}` : ''}
+                            {v.last_position_ms > 0 ? ` · 看到 ${formatMs(v.last_position_ms)}` : ''}
+                            {v.duration_ms > 0 ? ` / ${formatMs(v.duration_ms)}` : ''}
+                          </small>
+                        </span>
+                        <Play size={14} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {activity.selected_corpus.length > 0 && (
+                  <div className="activity-list">
+                    <small className="activity-subhead">当日错题本与收藏</small>
+                    {activity.selected_corpus.map((c) => (
+                      <div key={`${c.study_date}-${c.id}-${c.action}`} className="activity-corpus-row">
+                        <div className="activity-corpus-head">
+                          <span className="activity-action-pill" data-action={c.action}>
+                            {actionLabels[c.action]}
+                          </span>
+                          <strong lang={c.language_code}>{c.text_ru}</strong>
+                          {c.meaning_zh && <span className="activity-corpus-zh">{c.meaning_zh}</span>}
+                        </div>
+                        {c.video_id && replay(c.video_id, c.timestamp_ms, c.video_title || `课程 #${c.video_id}`)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {activity.recent_videos.length > 0 && (
+            <div className="activity-day-panel">
+              <div className="activity-section-head">
+                <strong>近期观看时间线</strong>
+                <small>点击直接续播</small>
+              </div>
+              <div className="activity-list">
+                {activity.recent_videos.map((v) => (
+                  <button
+                    key={`recent-${v.study_date}-${v.video_id}`}
+                    type="button"
+                    className="activity-video-row"
+                    onClick={() => {
+                      if (canLeave()) {
+                        onJumpToVideoSentence(v.video_id, v.last_position_ms);
+                        onClose();
+                      }
+                    }}
+                  >
+                    <time className="activity-date-chip" dateTime={v.study_date}>{v.study_date}</time>
+                    <span className="activity-video-main">
+                      <strong>{v.title}</strong>
+                      <small>
+                        {v.language_code.toUpperCase()}
+                        {v.last_position_ms > 0 ? ` · ${formatMs(v.last_position_ms)}` : ''}
+                        {v.duration_ms > 0 ? ` / ${formatMs(v.duration_ms)}` : ''}
+                      </small>
+                    </span>
+                    <Play size={14} />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>;
+      })()}
       {tab==='stats' && stats && <>
         <p>{scopedVideo ? '当前视频' : lang === 'all' ? '全部语言视频' : `${LANG_NAME_MAP[lang]}全部视频`}</p>
         <dl>{[

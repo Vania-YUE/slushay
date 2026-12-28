@@ -20,7 +20,7 @@ from app.services.youtube import (
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
 from uuid import uuid4
 
-from app.db import ROOT_DIR, get_conn, utc_now
+from app.db import ROOT_DIR, get_conn, record_study_activity, utc_now
 from app.languages.registry import get_adapter
 from app.schemas import BatchAlignWordsRequest, PipelineRunRequest, VideoCreate, VideoUpdate
 from app.routers.captions import ingest_sentences_for_video
@@ -530,6 +530,15 @@ def get_video(video_id: int, study: bool = False):
         video, is_owner, is_catalog = fetch_accessible_video(conn, video_id)
         if not video:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
+        if study:
+            record_study_activity(
+                conn,
+                activity_type="video_watch",
+                video_id=video_id,
+                video_title=str(video["title"] or ""),
+                language_code=str(video["language_code"] or "ru"),
+                last_position_ms=int(video["last_position_ms"] or 0),
+            )
         sentences = conn.execute(
             "SELECT * FROM main.sentences WHERE video_id = ? ORDER BY seq_index ASC, id ASC",
             (video_id,),
@@ -696,6 +705,15 @@ def update_video(video_id: int, payload: VideoUpdate):
                     now,
                 ),
             )
+            if "last_position_ms" in updates:
+                record_study_activity(
+                    conn,
+                    activity_type="video_watch",
+                    video_id=video_id,
+                    video_title=str(existing_video["title"] or ""),
+                    language_code=str(existing_video["language_code"] or "ru"),
+                    last_position_ms=int(state["last_position_ms"] or 0),
+                )
             result = dict(existing_video)
             result.update(
                 {
@@ -739,6 +757,15 @@ def update_video(video_id: int, payload: VideoUpdate):
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail="视频学习单元不存在")
         row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+        if "last_position_ms" in updates and row:
+            record_study_activity(
+                conn,
+                activity_type="video_watch",
+                video_id=video_id,
+                video_title=str(row["title"] or ""),
+                language_code=str(row["language_code"] or "ru"),
+                last_position_ms=int(row["last_position_ms"] or 0),
+            )
         uls = conn.execute(
             "SELECT in_shelf FROM main.user_lesson_state WHERE user_id = ? AND video_id = ?",
             (uid, video_id),

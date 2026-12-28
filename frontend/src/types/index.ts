@@ -699,3 +699,50 @@ export interface ResolvedVideoMeta {
   duration_ms: number;
   thumbnail_url: string;
 }
+
+export interface StudyActivityDaySummary {
+  date: string;
+  videos_count: number;
+  corpus_count: number;
+  reviews_count: number;
+  mistakes_count: number;
+  total_actions: number;
+}
+
+export interface StudyActivityVideoEntry {
+  video_id: number;
+  title: string;
+  language_code: LearningLanguage;
+  source_platform: SourcePlatform;
+  last_position_ms: number;
+  duration_ms: number;
+  study_date: string;
+  hit_count: number;
+}
+
+export interface StudyActivityCorpusEntry {
+  id: number;
+  text_ru: string;
+  meaning_zh: string;
+  item_type: CorpusItem['item_type'];
+  mastery_status: MasteryStatus;
+  language_code: LearningLanguage;
+  video_id: number | null;
+  video_title: string;
+  timestamp_ms: number;
+  is_mistake: boolean;
+  action: 'mistake' | 'review' | 'saved';
+  study_date: string;
+}
+
+export interface StudyActivityResponse {
+  today: string;
+  start_date: string;
+  streak_days: number;
+  total_active_days: number;
+  days: StudyActivityDaySummary[];
+  selected_date: string;
+  selected_videos: StudyActivityVideoEntry[];
+  selected_corpus: StudyActivityCorpusEntry[];
+  recent_videos: StudyActivityVideoEntry[];
+}

@@ -543,6 +543,23 @@ CREATE TABLE IF NOT EXISTS caption_cache (
     user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id),
     PRIMARY KEY (user_id, youtube_id, language_code)
 );
+
+CREATE TABLE IF NOT EXISTS study_activity_days (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id) ON DELETE CASCADE,
+    study_date TEXT NOT NULL,
+    activity_type TEXT NOT NULL,
+    video_id INTEGER NOT NULL DEFAULT 0,
+    video_title TEXT NOT NULL DEFAULT '',
+    language_code TEXT NOT NULL DEFAULT 'ru',
+    last_position_ms INTEGER NOT NULL DEFAULT 0,
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    first_at TEXT NOT NULL,
+    last_at TEXT NOT NULL,
+    UNIQUE(user_id, study_date, activity_type, video_id)
+);
+CREATE INDEX IF NOT EXISTS idx_study_activity_user_date
+    ON study_activity_days(user_id, study_date DESC, last_at DESC);
 """
 
 DEFAULT_DICTIONARIES = [
@@ -588,6 +605,7 @@ BACKUP_TABLES = [
 
 OPTIONAL_BACKUP_TABLES = [
     "stress_overrides",
+    "study_activity_days",
 ]
 
 
@@ -876,6 +894,83 @@ def _ensure_auth_revocation_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_revoked_access_tokens_exp ON revoked_access_tokens(expires_at)")
 
 
+def _ensure_study_activity_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently ensure study_activity_days exists on existing DBs."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS study_activity_days (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT (current_user_id()) REFERENCES users(id) ON DELETE CASCADE,
+            study_date TEXT NOT NULL,
+            activity_type TEXT NOT NULL,
+            video_id INTEGER NOT NULL DEFAULT 0,
+            video_title TEXT NOT NULL DEFAULT '',
+            language_code TEXT NOT NULL DEFAULT 'ru',
+            last_position_ms INTEGER NOT NULL DEFAULT 0,
+            hit_count INTEGER NOT NULL DEFAULT 1,
+            first_at TEXT NOT NULL,
+            last_at TEXT NOT NULL,
+            UNIQUE(user_id, study_date, activity_type, video_id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_study_activity_user_date ON study_activity_days(user_id, study_date DESC, last_at DESC)"
+    )
+
+
+def local_date_str(iso_ts: str | None = None, *, fallback_today: bool = True) -> str:
+    """Convert an ISO timestamp (or current wall clock) to real local YYYY-MM-DD."""
+    if iso_ts:
+        raw = str(iso_ts).strip()
+        if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
+            return raw
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone().strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    if not fallback_today:
+        return ""
+    return datetime.now().astimezone().strftime("%Y-%m-%d")
+
+
+def record_study_activity(
+    conn: sqlite3.Connection,
+    *,
+    activity_type: str,
+    video_id: int | None = None,
+    video_title: str = "",
+    language_code: str = "ru",
+    last_position_ms: int = 0,
+    study_date: str | None = None,
+) -> None:
+    """Upsert a daily learning footprint row (video_watch / corpus_add / corpus_review)."""
+    day = local_date_str(study_date) if study_date else local_date_str()
+    now = utc_now()
+    vid = int(video_id or 0)
+    pos = max(0, int(last_position_ms or 0))
+    title = str(video_title or "").strip()[:240]
+    lang = str(language_code or "ru").strip() or "ru"
+    conn.execute(
+        """
+        INSERT INTO main.study_activity_days (
+            study_date, activity_type, video_id, video_title, language_code,
+            last_position_ms, hit_count, first_at, last_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(user_id, study_date, activity_type, video_id) DO UPDATE SET
+            video_title = CASE WHEN excluded.video_title <> '' THEN excluded.video_title ELSE study_activity_days.video_title END,
+            language_code = CASE WHEN excluded.language_code <> '' THEN excluded.language_code ELSE study_activity_days.language_code END,
+            last_position_ms = CASE WHEN excluded.last_position_ms > 0 THEN excluded.last_position_ms ELSE study_activity_days.last_position_ms END,
+            hit_count = study_activity_days.hit_count + 1,
+            last_at = excluded.last_at
+        """,
+        (day, activity_type, vid, title, lang, pos, now, now),
+    )
+
+
 def init_db(db_path: Path | None = None) -> None:
     path = db_path or get_db_path()
     with get_conn(path, system=True) as conn:
@@ -885,6 +980,7 @@ def init_db(db_path: Path | None = None) -> None:
         if version == SCHEMA_VERSION:
             _ensure_fk_indexes(conn)
             _ensure_auth_revocation_schema(conn)
+            _ensure_study_activity_schema(conn)
             return
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
             folder = path.parent / "backups"
@@ -909,6 +1005,7 @@ def init_db(db_path: Path | None = None) -> None:
             raise RuntimeError(f"Unsupported database migration path from v{current}")
         _ensure_fk_indexes(conn)
         _ensure_auth_revocation_schema(conn)
+        _ensure_study_activity_schema(conn)
 
 def export_backup(db_path: Path | None = None) -> dict[str, Any]:
     with get_conn(db_path) as conn:

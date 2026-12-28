@@ -23,6 +23,7 @@ import type {
   SemanticResegmentResponse,
   SentenceItem,
   StressDetail,
+  StudyActivityResponse,
   SystemReadinessStatus,
   TranslationResponse,
   UpgradePreviewResponse,
@@ -400,6 +401,14 @@ export const api = {
   },
   rateItem: (id: number, language: LearningLanguage, rating: number) =>
     request<{interval_days: number}>(`/api/corpus/review/${id}?language_code=${encodeURIComponent(language)}&rating=${rating}`, {method:'POST'}),
+  getStudyActivity: (params?: { days?: number; language_code?: LearningLanguage | 'all'; date?: string }) => {
+    const usp = new URLSearchParams();
+    if (params?.days) usp.set('days', String(params.days));
+    if (params?.language_code) usp.set('language_code', params.language_code);
+    if (params?.date) usp.set('date', params.date);
+    const qs = usp.toString();
+    return request<StudyActivityResponse>(`/api/corpus/activity${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
+  },
   listCorpus: async (params?: { item_type?: string; status?: string; q?: string; language_code?: LearningLanguage | 'all' }) => {
     const usp = new URLSearchParams();
     if (params?.item_type) usp.set('item_type', params.item_type);

@@ -1,4 +1,4 @@
 """Canonical Slushay release version fallback (overridden by packaged build_meta.json or git tags)."""
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 GITHUB_REPO = "Vania-YUE/slushay"

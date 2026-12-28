@@ -104,40 +104,51 @@
     }
   }
 
-  /* Whisper-quiet scene selector pinned at right end of the hairline */
+  /* Crisp native capsule scene selector pinned at right end of the hairline */
   .horizon-controls {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
-    padding-bottom: 8px;
-    color: var(--text-muted);
+    gap: 4px;
+    padding: 3px 4px;
+    margin-bottom: 6px;
+    border-radius: var(--pill);
+    border: 1px solid var(--border-subtle);
+    background: color-mix(in srgb, var(--bg-panel) 92%, var(--bg-subtle));
+    box-shadow: var(--surface-sheen);
+    color: var(--text-primary);
     flex: none;
   }
   .shelf .home-tabs .horizon-nav-btn {
     display: inline-grid;
     place-items: center;
-    width: 22px;
-    height: 22px;
-    min-height: 22px;
+    width: 26px;
+    height: 26px;
+    min-height: 26px;
     padding: 0;
-    border-radius: var(--control);
-    color: var(--text-muted);
-    background: transparent !important;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent);
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--bg-subtle) 85%, transparent) !important;
+    transition: color 140ms var(--ease), border-color 140ms var(--ease), background-color 140ms var(--ease);
   }
   .shelf .home-tabs .horizon-nav-btn:hover {
-    color: var(--text-primary);
-    background: var(--bg-subtle) !important;
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border-subtle));
+    background: var(--accent-soft) !important;
   }
   .shelf .home-tabs .horizon-nav-btn svg {
-    width: 13px;
-    height: 13px;
+    width: 15px;
+    height: 15px;
+    stroke-width: 2.25;
   }
   .horizon-label {
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    letter-spacing: 0.02em;
-    color: var(--text-muted);
-    max-width: 108px;
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--text-primary);
+    padding: 0 6px;
+    max-width: 136px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

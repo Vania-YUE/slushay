@@ -136,6 +136,34 @@
 .shelf button:hover:not(:disabled){background:var(--bg-subtle);color:var(--text-primary)}
 .shelf .topbar{min-height:64px;gap:28px}
 .shelf .actions{margin-left:auto;gap:6px!important}
+.shelf .actions .date-pill{
+  display:inline-flex;align-items:center;gap:6px;
+  height:32px;min-height:32px;padding:0 11px;margin-right:2px;
+  border-radius:var(--pill);
+  border:1px solid var(--border-subtle);
+  background:color-mix(in srgb,var(--bg-panel) 88%,var(--bg-subtle));
+  color:var(--text-primary);
+  font-family:var(--font-mono);font-size:12px;font-weight:600;
+  font-variant-numeric:tabular-nums;letter-spacing:0.01em;
+  white-space:nowrap;
+  transition:border-color 140ms var(--ease),color 140ms var(--ease),background-color 140ms var(--ease);
+}
+.shelf .actions .date-pill svg{color:var(--accent);flex-shrink:0}
+.shelf .actions .date-pill:hover{
+  border-color:color-mix(in srgb,var(--accent) 55%,var(--border-subtle));
+  background:var(--accent-soft);
+  color:var(--accent);
+}
+.shelf .shelf-date-tag{
+  font-family:var(--font-mono);
+  font-variant-numeric:tabular-nums;
+  font-size:11.5px;
+  color:var(--text-muted);
+}
+@media(max-width:640px){
+  .shelf .actions .date-pill{padding:0 8px;font-size:11px;height:28px;min-height:28px}
+  .shelf .actions .date-pill svg{width:13px;height:13px}
+}
 
 /* Typographic language switcher with Yandex Afisha rounded capsule bar */
 .shelf nav.switcher{
