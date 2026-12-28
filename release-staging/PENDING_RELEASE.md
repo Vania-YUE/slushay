@@ -13,7 +13,7 @@
 - _（暂无）_
 
 ## Fixes / 缺陷修复
-- _（暂无）_
+- [2026-12-29] (`1af368d` / `4046072`) 修复 YouTube 视频曾被标记 `embed_status='blocked'` 后永久跳过嵌入播放器并陷入「媒体加载失败」死循环的问题：改为优先尝试 YouTube 嵌入并在播通后自动修复状态，后端透传人机验证/限流真实原因（HTTP 502）并短路冗余重复下载，支持可选 `SLUSHAY_YOUTUBE_COOKIES` 环境变量，错误层提供「重试 YouTube 嵌入」与「选择本地音视频」一键恢复入口（`catalog.py`、`asr.py`、`youtube_provider.py`、`streamMediaAdapter.ts`、`WorkbenchView.tsx`）
 
 ## Packaging & Notes / 打包与注意事项
 - 发版整理时请合并同类项并删除 `_（暂无）_` 占位行，整理入 `CHANGELOG.md` 后重置本文件。
