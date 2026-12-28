@@ -7,7 +7,7 @@
 
 ## Features / 新增功能
 <!-- 格式：- [YYYY-MM-DD] (<short-sha>) 简明面向用户说明（涉及模块） -->
-- _（暂无）_
+- [2026-12-29] (7a87760) 首页和精听台新增苏联构成主义与黑白 35mm 电影主题，可独立选择并记住视频封面滤镜，支持减少动态效果（frontend/src/theme、LibraryView、WorkbenchView、Brand）。
 
 ## Improvements / 体验与界面优化
 - [2026-12-29] (`0b63e9e`) 提速应用内自动更新检测：后端 Release 缓存由 5 分钟缩短至 60 秒；前端页面首载/刷新自动穿透缓存、后台轮询由 10 分钟缩短至 2 分钟，并在切回标签页或浏览器窗口（`visibilitychange` / `focus`）满 60 秒时自动静默复查更新（`backend/app/services/updater.py`、`frontend/src/App.tsx`）。
