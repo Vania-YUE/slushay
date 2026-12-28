@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from app.db import ROOT_DIR, init_db
 from app.routers import auth, backup, captions, catalog, corpus, nlp, translate, videos
 from app.schemas import (
+    BilibiliQrPollRequest,
     BilibiliSettingsUpdate,
     FreeTranslateSettingUpdate,
     UpdateIgnoreRequest,
@@ -286,6 +287,39 @@ def update_bilibili_settings(payload: BilibiliSettingsUpdate):
         return save_bilibili_sessdata_settings(payload.sessdata)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/system/bilibili-qr/generate", dependencies=[Depends(auth.admin)])
+def generate_bilibili_qr():
+    from app.services.media_sources.bilibili_provider import (
+        BilibiliRequestBlockedError,
+        generate_bilibili_qr_login,
+    )
+
+    try:
+        return generate_bilibili_qr_login()
+    except BilibiliRequestBlockedError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/system/bilibili-qr/poll", dependencies=[Depends(auth.admin)])
+def poll_bilibili_qr(payload: BilibiliQrPollRequest):
+    from app.services.media_sources.bilibili_provider import (
+        BilibiliRequestBlockedError,
+        poll_bilibili_qr_login,
+    )
+
+    try:
+        result = poll_bilibili_qr_login(payload.qrcode_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (BilibiliRequestBlockedError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if result.get("status") == "confirmed":
+        result["readiness"] = _build_readiness_payload()
+    return result
 
 
 # Serve built frontend SPA when available (single-port production/local mode)

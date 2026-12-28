@@ -76,9 +76,69 @@ def _core_text(raw: str) -> str:
     return _CORE_EDGE_RE.sub("", stripped)
 
 
+_MAX_WORD_COALESCE = 8
+
+
+def _words_fit_inside_surface(surface: str, group_words: list[TimedWord]) -> bool:
+    """Verify >=2 consecutive TimedWords strictly partition a single lexical token
+    surface in monotone order without crossing spaces or absorbing external punctuation.
+    """
+    if len(group_words) < 2:
+        return False
+    src0 = group_words[0].timing_source
+    if any(w.timing_source != src0 for w in group_words):
+        return False
+    surf_norm_chars: list[tuple[str, int, int]] = []
+    for i, ch in enumerate(surface):
+        nc = norm_match_token(ch)
+        for sub_c in nc:
+            surf_norm_chars.append((sub_c, i, i + 1))
+    surf_norm = "".join(c for c, _, _ in surf_norm_chars)
+    if not surf_norm:
+        return False
+    word_norms = [norm_match_token(w.text) for w in group_words]
+    if "".join(word_norms) != surf_norm:
+        return False
+    norm_cursor = 0
+    char_cursor = 0
+    surf_fold = surface.replace("’", "'")
+    for w, wn in zip(group_words, word_norms):
+        if wn:
+            if not surf_norm.startswith(wn, norm_cursor):
+                return False
+            first_char_pos = surf_norm_chars[norm_cursor][1]
+            if first_char_pos < char_cursor:
+                return False
+            norm_cursor += len(wn)
+            char_cursor = surf_norm_chars[norm_cursor - 1][2]
+        else:
+            raw = (w.text or "").strip().replace("’", "'")
+            if not raw:
+                return False
+            pos = surf_fold.find(raw, char_cursor)
+            if pos < 0:
+                return False
+            char_cursor = pos + len(raw)
+    return norm_cursor == len(surf_norm)
+
+
+def _merge_timed_words(surface: str, group_words: list[TimedWord]) -> TimedWord:
+    start_ms = group_words[0].start_ms
+    end_ms = max(start_ms + 1, max(w.end_ms for w in group_words))
+    avg_conf = round(sum(w.confidence for w in group_words) / len(group_words), 3)
+    return TimedWord(
+        text=surface,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        timing_source=group_words[0].timing_source,
+        confidence=avg_conf,
+    )
+
+
 def _align_token_spans(adapter, text, parts, target_words):
     if not target_words or not parts:
         return None
+    n_words = len(target_words)
     norms = [norm_match_token(w.text) for w in target_words]
     raws = [(w.text or "").strip() for w in target_words]
     if any(not raw for raw in raws):
@@ -99,6 +159,11 @@ def _align_token_spans(adapter, text, parts, target_words):
     groups.append((g_start, len(parts)))
 
     part_norms = [norm_match_token(t["surface"]) for t in parts]
+    single_by_norm = defaultdict(list)
+    for idx, (tok, pnorm) in enumerate(zip(parts, part_norms)):
+        if pnorm and not tok["is_punctuation"]:
+            single_by_norm[pnorm].append(idx)
+
     by_norm = defaultdict(list)
     by_punct = defaultdict(list)
     for gs, ge in groups:
@@ -129,88 +194,114 @@ def _align_token_spans(adapter, text, parts, target_words):
                     if surface in punct_targets:
                         by_punct[surface].append((lo, hi, surface))
 
-    cands = []
-    for key, raw in zip(norms, raws):
-        hits = by_norm.get(key) if key else by_punct.get(raw)
-        if not hits:
-            return None
-        cands.append(list(hits))
+    cores = [_core_text(raw).lower() for raw in raws]
 
-    min_hi = min(hi for _, hi, _ in cands[0])
-    for j in range(1, len(cands)):
-        cands[j] = [c for c in cands[j] if c[0] > min_hi]
-        if not cands[j]:
-            return None
-        min_hi = min(hi for _, hi, _ in cands[j])
-    max_lo = max(lo for lo, _, _ in cands[-1])
-    for j in range(len(cands) - 2, -1, -1):
-        cands[j] = [c for c in cands[j] if c[1] < max_lo]
-        if not cands[j]:
-            return None
-        max_lo = max(lo for lo, _, _ in cands[j])
+    # Build monotone transitions from word position j -> next_j:
+    # - k = 1: single TimedWord -> 1..m contiguous parts inside one whitespace-free span
+    # - k >= 2: 2.._MAX_WORD_COALESCE split TimedWords -> 1 compound lexical token (e.g. It+'s -> It's, по+-русски -> по-русски)
+    edges: list[list[tuple[int, int, int, str, TimedWord, int, int]]] = [[] for _ in range(n_words)]
+    for j in range(n_words):
+        hits = by_norm.get(norms[j]) if norms[j] else by_punct.get(raws[j])
+        if hits:
+            w = target_words[j]
+            core_j = cores[j]
+            for lo, hi, surface in hits:
+                ex = 1 if surface.lower() == core_j else 0
+                edges[j].append((j + 1, lo, hi, surface, w, 0, ex))
+        src0 = target_words[j].timing_source
+        acc_norm = norms[j]
+        max_k = min(_MAX_WORD_COALESCE, n_words - j)
+        for k in range(2, max_k + 1):
+            w_end = target_words[j + k - 1]
+            if w_end.timing_source != src0:
+                break
+            acc_norm += norms[j + k - 1]
+            if not acc_norm:
+                continue
+            cand_parts = single_by_norm.get(acc_norm)
+            if not cand_parts:
+                continue
+            grp = target_words[j : j + k]
+            for p_idx in cand_parts:
+                surface = parts[p_idx]["surface"]
+                if _words_fit_inside_surface(surface, grp):
+                    edges[j].append((j + k, p_idx, p_idx, surface, _merge_timed_words(surface, grp), k - 1, 1))
+
+    if not edges[0]:
+        return None
 
     lex_prefix = [0] * (len(parts) + 1)
     for i, pnorm in enumerate(part_norms):
         lex_prefix[i + 1] = lex_prefix[i] + (1 if pnorm else 0)
 
-    cores = [_core_text(raw).lower() for raw in raws]
-    parents = []
-    prev_states = []
-    for idx, (lo, hi, surface) in enumerate(cands[0]):
-        ex = 1 if surface.lower() == cores[0] else 0
-        prev_states.append((hi, lex_prefix[hi + 1], (ex, 0, -(hi - lo), 0), idx))
+    # Forward DP over word cursor j in 0..n_words.
+    # states[j] maps last consumed part index `hi` -> (score, backpointer)
+    # where backpointer = (prev_j, prev_hi, lo, hi, surface, tw).
+    # Score maximizes: (-word_merges, exact_matches, adjacent_lex, -part_merges, -lex_gaps).
+    states: list[dict[int, tuple[tuple[int, int, int, int, int], tuple]]] = [
+        {} for _ in range(n_words + 1)
+    ]
 
-    for j in range(1, len(cands)):
-        prev_by_hi = sorted(prev_states, key=lambda s: (s[0], s[3]))
-        cur_order = sorted(range(len(cands[j])), key=lambda idx: (cands[j][idx][0], cands[j][idx][1]))
-        cur_states = [None] * len(cands[j])
-        back = [-1] * len(cands[j])
+    for next_j, lo, hi, surface, tw, w_merge, ex in edges[0]:
+        sc = (-w_merge, ex, 0, -(hi - lo), 0)
+        cur = states[next_j].get(hi)
+        if cur is None or sc > cur[0]:
+            states[next_j][hi] = (sc, (0, -1, lo, hi, surface, tw))
+
+    for j in range(1, n_words):
+        prev_map = states[j]
+        if not prev_map or not edges[j]:
+            continue
+        prev_by_hi = sorted(prev_map.items(), key=lambda kv: kv[0])
+        cur_edges = sorted(edges[j], key=lambda e: (e[1], e[2], e[0]))
         p = 0
-        best_any = None
-        best_adj = {}
-        for idx in cur_order:
-            lo, hi, surface = cands[j][idx]
+        best_any = None  # (key_any, prev_hi)
+        best_adj: dict[int, tuple[tuple[int, int, int, int, int], int]] = {}
+        for next_j, lo, hi, surface, tw, w_merge, ex in cur_edges:
             while p < len(prev_by_hi) and prev_by_hi[p][0] < lo:
-                _, lex_a, sc_a, idx_a = prev_by_hi[p]
-                key_any = (sc_a[0], sc_a[1], sc_a[2], sc_a[3] + lex_a)
+                prev_hi, (sc_a, _) = prev_by_hi[p]
+                lex_a = lex_prefix[prev_hi + 1]
+                key_any = (sc_a[0], sc_a[1], sc_a[2], sc_a[3], sc_a[4] + lex_a)
                 if best_any is None or key_any > best_any[0]:
-                    best_any = (key_any, idx_a)
+                    best_any = (key_any, prev_hi)
                 if lex_a not in best_adj or sc_a > best_adj[lex_a][0]:
-                    best_adj[lex_a] = (sc_a, idx_a)
+                    best_adj[lex_a] = (sc_a, prev_hi)
                 p += 1
             lex_b = lex_prefix[lo]
-            ex_b = 1 if surface.lower() == cores[j] else 0
-            merge_b = hi - lo
+            p_merge = hi - lo
             best_sc = None
-            best_prev = -1
+            best_prev_hi = -1
             if lex_b in best_adj:
-                sc_a, idx_a = best_adj[lex_b]
-                best_sc = (sc_a[0] + ex_b, sc_a[1] + 1, sc_a[2] - merge_b, sc_a[3])
-                best_prev = idx_a
+                sc_a, prev_hi = best_adj[lex_b]
+                best_sc = (sc_a[0] - w_merge, sc_a[1] + ex, sc_a[2] + 1, sc_a[3] - p_merge, sc_a[4])
+                best_prev_hi = prev_hi
             if best_any is not None:
-                key_any, idx_a = best_any
-                sc_any = (key_any[0] + ex_b, key_any[1], key_any[2] - merge_b, key_any[3] - lex_b)
+                key_any, prev_hi = best_any
+                sc_any = (key_any[0] - w_merge, key_any[1] + ex, key_any[2], key_any[3] - p_merge, key_any[4] - lex_b)
                 if best_sc is None or sc_any > best_sc:
                     best_sc = sc_any
-                    best_prev = idx_a
+                    best_prev_hi = prev_hi
             if best_sc is None:
-                return None
-            cur_states[idx] = (hi, lex_prefix[hi + 1], best_sc, idx)
-            back[idx] = best_prev
-        parents.append(back)
-        prev_states = cur_states
+                continue
+            cur = states[next_j].get(hi)
+            if cur is None or best_sc > cur[0]:
+                states[next_j][hi] = (best_sc, (j, best_prev_hi, lo, hi, surface, tw))
 
-    best_last = max(prev_states, key=lambda s: s[2])
-    chosen = [None] * len(cands)
-    cur_idx = best_last[3]
-    for j in range(len(cands) - 1, -1, -1):
-        chosen[j] = cands[j][cur_idx]
-        if j > 0:
-            cur_idx = parents[j - 1][cur_idx]
+    if not states[n_words]:
+        return None
+
+    best_hi = max(states[n_words], key=lambda hi: states[n_words][hi][0])
+    chosen = []
+    cur_j, cur_hi = n_words, best_hi
+    while cur_j > 0:
+        _, (prev_j, prev_hi, lo, hi, surface, tw) = states[cur_j][cur_hi]
+        chosen.append((lo, hi, surface, tw))
+        cur_j, cur_hi = prev_j, prev_hi
+    chosen.reverse()
 
     rebuilt, exact = [], {}
     cursor = 0
-    for (lo, hi, surface), word in zip(chosen, target_words):
+    for lo, hi, surface, word in chosen:
         if lo < cursor:
             return None
         rebuilt.extend(dict(t) for t in parts[cursor:lo])
@@ -230,26 +321,32 @@ def _align_token_spans(adapter, text, parts, target_words):
     return rebuilt, exact
 
 
-def _timed_tokens_for_text(adapter, text, words):
+def _align_sentence_tokens(adapter, text, words):
     parts = adapter.tokenize(text)
     if not words:
-        return parts, {}
+        return parts, {}, True
     lexical = [i for i, t in enumerate(parts) if not t["is_punctuation"]]
     direct = match_words([parts[i]["surface"] for i in lexical], words)
     mapping = {lexical[k]: w for k, w in direct.items()}
     real = [w for w in words if w.timing_source in REAL]
     if len(real) == sum(w.timing_source in REAL for w in mapping.values()):
-        return parts, mapping
+        return parts, mapping, True
 
-    # A caption offset can cover one indivisible written unit (e.g. 7:30)
-    # that the dictionary splits into several tokens, while another part of
-    # the same sentence joins words with punctuation without spaces. Reconcile
-    # monotone non-overlapping slices within whitespace spans. Never duplicate
-    # an offset, merge across spaces, or assign an offset to a nearby word.
+    # A caption/ASR offset can either cover one indivisible written unit (e.g. 7:30)
+    # that the dictionary splits into several tokens, OR split a single compound token
+    # (e.g. It+'s, don+'t, well+-known, по+-русски) into multiple TimedWords.
+    # Reconcile monotone non-overlapping slices strictly within whitespace spans.
+    # Never duplicate an offset, merge across spaces, or assign an offset to a nearby word.
     for target in (words, real) if len(words) != len(real) else (real,):
         aligned = _align_token_spans(adapter, text, parts, target)
         if aligned is not None:
-            return aligned
+            rebuilt, exact = aligned
+            return rebuilt, exact, True
+    return parts, mapping, False
+
+
+def _timed_tokens_for_text(adapter, text, words):
+    parts, mapping, _ = _align_sentence_tokens(adapter, text, words)
     return parts, mapping
 
 
@@ -260,14 +357,14 @@ def _upsert_tokens_for_sentence(
     text: str,
     language_code: str = "ru",
     aligned_words: list[TimedWord] | None = None,
-) -> None:
+) -> list[TimedWord] | None:
     if aligned_words is None:
         aligned_words = [TimedWord(*r) for r in conn.execute(
             """SELECT surface,start_ms,end_ms,timing_source,confidence FROM token_occurrences
                WHERE sentence_id=? AND timing_source IN ('caption','aligned','asr') ORDER BY token_index""",(sentence_id,))]
     conn.execute("DELETE FROM main.token_occurrences WHERE user_id=current_user_id() AND sentence_id = ?", (sentence_id,))
     adapter = get_adapter(language_code)
-    tokens, word_map = _timed_tokens_for_text(adapter, text, aligned_words)
+    tokens, word_map, complete_real = _align_sentence_tokens(adapter, text, aligned_words)
     now = utc_now()
 
     resolver = RussianStressResolver(conn) if language_code == "ru" else None
@@ -388,6 +485,9 @@ def _upsert_tokens_for_sentence(
         if resolver and word_form_id:
             persist(conn, analysis["stress_detail"], token.lastrowid)
             persist(conn, resolver.resolve_word(tok["surface"]), form_id=word_form_id)
+    if not complete_real:
+        return None
+    return [word_map[k] for k in sorted(word_map) if word_map[k].timing_source in REAL]
 
 
 def _snapshot(conn, video_id, pair=()):
@@ -593,6 +693,7 @@ def ingest_sentences_for_video(
                 saved = _snapshot(conn, video_id)
                 conn.execute("DELETE FROM main.sentences WHERE user_id=current_user_id() AND video_id = ?", (video_id,))
             created_sentences = 0
+            expected_stored: list[TimedWord] = []
             if bundle is not None:
                 for idx, sent in enumerate(bundle.sentences):
                     mapped_cue_ids = [cue_ids[i] for i in sent.raw_cue_indices if 0 <= i < len(cue_ids)]
@@ -618,7 +719,17 @@ def ingest_sentences_for_video(
                             sent.end_ms,
                         ),
                     )
-                    _upsert_tokens_for_sentence(conn, video_id, cur.lastrowid, sent.text, video_lang, aligned_words=sent.words)
+                    sent_real = [w for w in sent.words if w.timing_source in REAL]
+                    reconciled = _upsert_tokens_for_sentence(conn, video_id, cur.lastrowid, sent.text, video_lang, aligned_words=sent.words)
+                    if (
+                        reconciled is not None
+                        and "".join(norm_match_token(w.text) for w in reconciled)
+                        == "".join(norm_match_token(w.text) for w in sent_real)
+                        and all(w.start_ms < w.end_ms for w in reconciled)
+                    ):
+                        expected_stored.extend(reconciled)
+                    else:
+                        expected_stored.extend(sent_real)
                     created_sentences += 1
             elif semantic_segment and resolved_fmt in ("youtube_transcript", "timestamped") and not verified:
                 cleaned_for_seg = deduplicate_rolling_cues(sanitize_cues(cues))
@@ -679,9 +790,9 @@ def ingest_sentences_for_video(
                 originals = [w for s in bundle.sentences for w in s.words if w.timing_source in REAL]
                 report = SentenceIntegrityValidator().validate(cues,bundle.sentences,originals)
                 stored = [w for _,w in timed_tokens(conn,video_id)]
-                if not report["ok"] or (replace_existing and time_signature(stored)!=time_signature(originals)):
+                if not report["ok"] or (replace_existing and time_signature(stored)!=time_signature(expected_stored)):
                     raise HTTPException(422,report["issues"] or ["word timing mismatch on import"])
-                save_raw_words(conn,video_id,originals)
+                save_raw_words(conn,video_id,expected_stored)
                 conn.execute("UPDATE main.sentences SET segmentation_source='semantic' WHERE user_id=current_user_id() AND video_id=?", (video_id,))
             if replace_existing:
                 _realign_secondary_tracks(conn, video_id)

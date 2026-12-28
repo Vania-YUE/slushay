@@ -136,6 +136,22 @@ export interface BilibiliSettingsResponse {
   masked: string;
 }
 
+export interface BilibiliQrGenerateResponse {
+  qrcode_url: string;
+  qrcode_key: string;
+  expires_in_sec: number;
+}
+
+export type BilibiliQrStatus = 'waiting' | 'scanned' | 'expired' | 'confirmed' | 'error';
+
+export interface BilibiliQrPollResponse {
+  status: BilibiliQrStatus;
+  code: number;
+  message: string;
+  settings?: BilibiliSettingsResponse;
+  readiness?: SystemReadinessStatus;
+}
+
 export interface VideoItem {
   caption_state?: string;
   caption_message?: string;

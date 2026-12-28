@@ -5,9 +5,9 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
-  ExternalLink,
   KeyRound,
   Languages,
+  QrCode,
   Settings,
   ShieldCheck,
   X,
@@ -15,6 +15,7 @@ import {
 import { api } from '../api/client';
 import { preferences } from '../api/session';
 import type { LearningLanguage, SettingsTab, SystemReadinessStatus } from '../types';
+import { BilibiliLoginPanel } from './BilibiliLoginPanel';
 import './readiness-banner.css';
 
 const DISMISS_KEY = 'slushay_readiness_dismissed_v1';
@@ -42,7 +43,6 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
   const [busyKey, setBusyKey] = useState<string>('');
   const [errMsg, setErrMsg] = useState('');
   const [biliGuideOpen, setBiliGuideOpen] = useState<boolean>(false);
-  const [biliInput, setBiliInput] = useState('');
   const [biliSuccess, setBiliSuccess] = useState('');
 
   const stress = readiness?.ru_stress_lexicon;
@@ -133,27 +133,6 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
       onReadinessChange(next);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : '启用免费翻译兜底失败');
-    } finally {
-      setBusyKey('');
-    }
-  };
-
-  const handleSaveBiliSessdata = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = biliInput.trim();
-    if (!trimmed) return;
-    setErrMsg('');
-    setBiliSuccess('');
-    setBusyKey('bili');
-    try {
-      const saved = await api.updateBilibiliSettings({ sessdata: trimmed });
-      setBiliInput('');
-      setBiliGuideOpen(false);
-      setBiliSuccess(`已保存 B 站 SESSDATA（${saved.masked}），可重新尝试导入。`);
-      const next = await api.getSystemReadiness();
-      onReadinessChange(next);
-    } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : '保存 B 站 SESSDATA 失败');
     } finally {
       setBusyKey('');
     }
@@ -305,30 +284,22 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                     <KeyRound size={14} className="readiness-item-icon" aria-hidden="true" />
                   )}
                   <span>
-                    <strong>B 站字幕配置（SESSDATA）</strong>：
+                    <strong>B 站登录凭据</strong>：
                     {biliSuccess
                       ? biliSuccess
-                      : '可选，仅在字幕提示需要登录时配置'}
+                      : '可选，仅在字幕提示需要登录时使用手机扫码一键配置'}
                   </span>
                 </div>
                 {!bili?.configured && (
                   <div className="readiness-item-ops">
-                    <a
-                      href="https://www.bilibili.com/"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="readiness-btn-ghost"
-                    >
-                      打开 B 站
-                      <ExternalLink size={11} />
-                    </a>
                     <button
                       type="button"
                       className="readiness-btn-primary"
                       aria-expanded={biliGuideOpen}
                       onClick={() => setBiliGuideOpen((v) => !v)}
                     >
-                      {biliGuideOpen ? '收起配置' : '登录配置'}
+                      <QrCode size={12} />
+                      {biliGuideOpen ? '收起登录' : '扫码登录'}
                     </button>
                   </div>
                 )}
@@ -336,45 +307,27 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
 
               {biliGuideOpen && !bili?.configured && (
                 <div className="readiness-bili-guide">
-                  <ol className="readiness-bili-steps">
-                    <li>
-                      点上方{' '}
-                      <a href="https://www.bilibili.com/" target="_blank" rel="noreferrer">
-                        打开 B 站 <ExternalLink size={11} />
-                      </a>{' '}
-                      并登录你的 B 站账号。
-                    </li>
-                    <li>
-                      在 B 站页面按 <kbd>F12</kbd> 打开开发者工具 → 顶部选 <strong>应用 / Application</strong> → 左侧展开 <strong>Cookie</strong> → 点 <code>https://www.bilibili.com</code>。
-                    </li>
-                    <li>
-                      在列表找到 <code>SESSDATA</code>，双击复制它的值，粘贴到下方保存即可（支持直接粘贴 <code>SESSDATA=xxx</code>）。
-                    </li>
-                  </ol>
-                  <form className="readiness-bili-form" onSubmit={(e) => void handleSaveBiliSessdata(e)}>
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      aria-label="B 站 SESSDATA"
-                      value={biliInput}
-                      onChange={(e) => setBiliInput(e.target.value)}
-                      placeholder="粘贴从 B 站 Cookie 复制的 SESSDATA 值"
-                    />
-                    <button
-                      type="submit"
-                      className="readiness-btn-primary"
-                      disabled={busyKey === 'bili' || !biliInput.trim()}
-                    >
-                      {busyKey === 'bili' ? '保存中…' : '保存并生效'}
-                    </button>
-                    <button
-                      type="button"
-                      className="readiness-btn-ghost"
-                      onClick={() => onOpenSettings('sync')}
-                    >
-                      在设置中管理
-                    </button>
-                  </form>
+                  <BilibiliLoginPanel
+                    compact
+                    autoStartQr
+                    settings={
+                      bili
+                        ? {
+                            configured: bili.configured,
+                            saved_in_db: bili.source === 'db',
+                            using_env_fallback: bili.source === 'env',
+                            source: bili.source,
+                            masked: bili.masked,
+                          }
+                        : null
+                    }
+                    onManageInSettings={() => onOpenSettings('sync')}
+                    onReadinessChange={onReadinessChange}
+                    onConnected={(saved) => {
+                      setBiliGuideOpen(false);
+                      setBiliSuccess(`已连接 B 站账号（${saved.masked}），可直接导入 B 站字幕。`);
+                    }}
+                  />
                 </div>
               )}
             </div>

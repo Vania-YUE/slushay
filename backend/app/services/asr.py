@@ -306,6 +306,41 @@ def _decode_audio_window(audio_path: Path, start_ms: int = 0, window_ms: int | N
         container.close()
 
 
+def _coalesce_whisper_segment_words(seg_words) -> list[tuple[str, int, int, float]]:
+    """Merge faster-whisper subword/contraction/hyphen/punctuation continuations
+    inside a single segment when a piece has no leading whitespace and the
+    previous piece did not end with whitespace (e.g. ' It' + "'s" -> "It's",
+    ' well' + '-known' -> 'well-known', ' по' + '-русски' -> 'по-русски',
+    ' 50' + '%.' -> '50%.'). Never merges across segments or whitespace.
+    """
+    grouped: list[tuple[str, int, int, list[float]]] = []
+    prev_ended_space = True
+    for w in seg_words:
+        raw = getattr(w, "word", None) or ""
+        if not raw.strip():
+            prev_ended_space = True
+            continue
+        starts_space = raw[0].isspace()
+        ws = max(0, round(float(w.start) * 1000))
+        we = max(ws + 80, round(float(w.end) * 1000))
+        prob = float(getattr(w, "probability", 0.85) or 0.85)
+        if grouped and not starts_space and not prev_ended_space:
+            p_raw, p_start, p_end, p_probs = grouped[-1]
+            grouped[-1] = (p_raw + raw, p_start, max(p_end, we), p_probs + [prob])
+        else:
+            grouped.append((raw, ws, we, [prob]))
+        prev_ended_space = raw[-1].isspace()
+
+    out: list[tuple[str, int, int, float]] = []
+    for raw, ws, we, probs_list in grouped:
+        cleaned = clean_caption_text(raw)
+        if not cleaned:
+            continue
+        avg_p = sum(probs_list) / len(probs_list)
+        out.append((cleaned, ws, max(ws + 80, we), avg_p))
+    return out
+
+
 def transcribe_audio_with_whisper(
     audio_path: Path,
     lang: str,
@@ -362,13 +397,7 @@ def transcribe_audio_with_whisper(
 
         seg_words = getattr(seg, "words", None) or []
         if seg_words:
-            for w in seg_words:
-                w_txt = clean_caption_text(w.word or "")
-                if not w_txt:
-                    continue
-                ws = max(0, round(w.start * 1000))
-                we = max(ws + 80, round(w.end * 1000))
-                prob = float(getattr(w, "probability", 0.85) or 0.85)
+            for w_txt, ws, we, prob in _coalesce_whisper_segment_words(seg_words):
                 probs.append(prob)
                 if words and ws <= words[-1].start_ms:
                     ws = words[-1].start_ms + 30

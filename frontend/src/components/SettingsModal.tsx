@@ -1,5 +1,6 @@
 import type { Account } from '../api/session';
 import { AccountPanel } from './AccountPanel';
+import { BilibiliLoginPanel } from './BilibiliLoginPanel';
 import {StudioTabs} from './Studio';
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Compass, Download, ExternalLink, HardDrive, Plus, RefreshCw, Trash2, X } from 'lucide-react';
@@ -80,9 +81,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [ytTestResult, setYtTestResult] = useState<YouTubeProxyTestResponse | null>(null);
   const [ytNotice, setYtNotice] = useState('');
   const [biliSettings, setBiliSettings] = useState<BilibiliSettingsResponse | null>(null);
-  const [biliSessdataInput, setBiliSessdataInput] = useState('');
-  const [biliSaving, setBiliSaving] = useState(false);
-  const [biliNotice, setBiliNotice] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateHint, setUpdateHint] = useState('');
   const [freeTranslateBusy, setFreeTranslateBusy] = useState(false);
@@ -131,43 +129,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     if (bili) {
       setBiliSettings(bili);
-    }
-  };
-
-  const handleSaveBilibiliSessdata = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = biliSessdataInput.trim();
-    if (!trimmed) return;
-    setError('');
-    setBiliNotice('');
-    setBiliSaving(true);
-    try {
-      const saved = await api.updateBilibiliSettings({ sessdata: trimmed });
-      setBiliSettings(saved);
-      setBiliSessdataInput('');
-      setBiliNotice(saved.configured ? `B 站 SESSDATA 已保存（${saved.masked}）` : '已更新');
-      if (onReadinessChange) {
-        api.getSystemReadiness().then(onReadinessChange).catch(() => {});
-      }
-    } finally {
-      setBiliSaving(false);
-    }
-  };
-
-  const handleClearBilibiliSessdata = async () => {
-    setError('');
-    setBiliNotice('');
-    setBiliSaving(true);
-    try {
-      const saved = await api.updateBilibiliSettings({ sessdata: '' });
-      setBiliSettings(saved);
-      setBiliSessdataInput('');
-      setBiliNotice(saved.using_env_fallback ? '已清空页面设置（当前回落使用环境变量）' : '已清空 B 站 SESSDATA');
-      if (onReadinessChange) {
-        api.getSystemReadiness().then(onReadinessChange).catch(() => {});
-      }
-    } finally {
-      setBiliSaving(false);
     }
   };
 
@@ -791,92 +752,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </div>
 
-              <form
-                onSubmit={(e) => {
-                  handleSaveBilibiliSessdata(e).catch(report);
-                }}
+              <div
                 className="space-y-2.5 pt-4 border-t"
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <label className="font-medium" htmlFor="bilibili-sessdata">
+                  <span className="font-medium">
                     B 站登录凭据（可选，仅限需要登录的字幕）
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <a
-                      href="https://www.bilibili.com/"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-xs underline inline-flex items-center gap-1"
-                      style={{ color: 'var(--accent)' }}
-                    >
-                      打开 B 站获取 <ExternalLink size={11} />
-                    </a>
-                    <span
-                      className="text-[11px] px-2 py-0.5 rounded"
-                      style={{
-                        backgroundColor: biliSettings?.configured ? 'var(--accent-soft)' : 'var(--bg-subtle)',
-                        color: biliSettings?.configured ? 'var(--accent)' : 'var(--text-muted)',
-                      }}
-                    >
-                      {biliSettings?.saved_in_db
-                        ? `已配置 ${biliSettings.masked}`
-                        : biliSettings?.using_env_fallback
-                          ? `环境变量生效 ${biliSettings.masked}`
-                          : '未配置'}
-                    </span>
-                  </div>
-                </div>
-                <ol
-                  className="text-xs rounded border px-3 py-2 space-y-1 list-decimal list-inside m-0"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-panel)', color: 'var(--text-secondary)' }}
-                >
-                  <li>点击上方「打开 B 站获取」并登录自己的 B 站账号</li>
-                  <li>按 <kbd className="px-1 py-0.5 rounded border text-[11px]">F12</kbd> → 顶部选 <strong>应用 / Application</strong> → 左侧 <strong>Cookie</strong> → 点 <code>https://www.bilibili.com</code></li>
-                  <li>找到 <code>SESSDATA</code> 双击复制值，粘贴到下方点「保存」即可</li>
-                </ol>
-                <div className="flex gap-2 flex-wrap items-center">
-                  <input
-                    id="bilibili-sessdata"
-                    type="password"
-                    autoComplete="off"
-                    value={biliSessdataInput}
-                    onChange={(e) => setBiliSessdataInput(e.target.value)}
-                    placeholder={
-                      biliSettings?.configured
-                        ? `已保存 (${biliSettings.masked})，输入新值可替换`
-                        : '粘贴 B 站浏览器 Cookie 中的 SESSDATA 值'
-                    }
-                    className="flex-1 basis-64 px-3 py-1.5 rounded border font-mono text-xs"
-                    style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                  />
-                  <button
-                    type="submit"
-                    disabled={biliSaving || !biliSessdataInput.trim()}
-                    className="px-3.5 py-1.5 rounded text-xs text-white cursor-pointer disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--accent)' }}
+                  </span>
+                  <span
+                    className="text-[11px] px-2 py-0.5 rounded"
+                    style={{
+                      backgroundColor: biliSettings?.configured ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                      color: biliSettings?.configured ? 'var(--accent)' : 'var(--text-muted)',
+                    }}
                   >
-                    {biliSaving ? '保存中…' : '保存'}
-                  </button>
-                  {biliSettings?.saved_in_db && (
-                    <button
-                      type="button"
-                      disabled={biliSaving}
-                      onClick={() => handleClearBilibiliSessdata().catch(report)}
-                      className="px-3 py-1.5 rounded border text-xs cursor-pointer disabled:opacity-50"
-                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-                    >
-                      清空
-                    </button>
-                  )}
+                    {biliSettings?.saved_in_db
+                      ? `已连接 ${biliSettings.masked}`
+                      : biliSettings?.using_env_fallback
+                        ? `环境变量生效 ${biliSettings.masked}`
+                        : '未配置'}
+                  </span>
                 </div>
-                {biliNotice && (
-                  <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
-                    <CheckCircle2 size={14} />
-                    {biliNotice}
-                  </div>
-                )}
-              </form>
+                <BilibiliLoginPanel
+                  settings={biliSettings}
+                  showClear
+                  onSettingsChange={setBiliSettings}
+                  onReadinessChange={onReadinessChange}
+                />
+              </div>
             </div>
           )}
 

@@ -98,6 +98,22 @@ def _match_gap(parts, p_lo, p_hi, words, w_lo, w_hi, grouped):
                     break
             if found is not None:
                 break
+            # Fallback for BPE sub-atom splits (e.g. '30' + 's' inside '30s', '100' + 'kg' inside '100kg')
+            # strictly anchored at atom start or current in-atom cursor, never crossing spaces.
+            for anorm, a_start, a_end in atoms:
+                if a_end <= start_c or len(anorm) <= len(wn):
+                    continue
+                chars = []
+                for idx in range(a_start, a_end):
+                    nc = norm_match_token(parts[pi][idx])
+                    for sub_c in nc:
+                        chars.append((sub_c, idx, idx + 1))
+                c_lo = 0 if start_c <= a_start else next((k for k, (_, s, _) in enumerate(chars) if s >= start_c), len(chars))
+                if c_lo < len(chars) and "".join(c for c, _, _ in chars[c_lo:]).startswith(wn):
+                    found = (rel_p, chars[c_lo + len(wn) - 1][2])
+                    break
+            if found is not None:
+                break
         if found is not None:
             cur_p, cur_c = found
             grouped.setdefault(p_lo + cur_p, []).append(w)
@@ -116,6 +132,36 @@ def match_words_grouped(parts, words):
     for i, j, n in SequenceMatcher(None, keys, source, autojunk=False).get_matching_blocks():
         if i > p_prev and j > w_prev:
             _match_gap(parts, p_prev, i, words, w_prev, j, grouped)
+        elif i == p_prev and j > w_prev:
+            # Handle punctuation/symbol-only TimedWords attached to the tail of the
+            # previous matched part (e.g. "50" + "%?" on "50%?") or head of the next
+            # matched part (e.g. "$" + "100" on "$100"), without inventing lexical matches.
+            prev_tail_cursor = 0
+            if p_prev > 0:
+                prev_part = parts[p_prev - 1]
+                last_lex = list(re.finditer(r"[\w\u0301]+", prev_part))
+                prev_tail_cursor = last_lex[-1].end() if last_lex else 0
+            next_head_end = 0
+            if i < len(parts):
+                first_lex = re.search(r"[\w\u0301]+", parts[i])
+                next_head_end = first_lex.start() if first_lex else len(parts[i])
+            next_head_cursor = 0
+            for wi in range(w_prev, j):
+                w = words[wi]
+                raw = (w.text or "").strip()
+                if norm_match_token(w.text) or not raw:
+                    continue
+                if p_prev > 0:
+                    pos = parts[p_prev - 1].find(raw, prev_tail_cursor)
+                    if pos >= 0:
+                        grouped.setdefault(p_prev - 1, []).append(w)
+                        prev_tail_cursor = pos + len(raw)
+                        continue
+                if i < len(parts) and next_head_cursor < next_head_end:
+                    pos = parts[i].find(raw, next_head_cursor, next_head_end)
+                    if pos >= 0:
+                        grouped.setdefault(i, []).append(w)
+                        next_head_cursor = pos + len(raw)
         for k in range(n):
             grouped.setdefault(i + k, []).append(words[j + k])
         p_prev, w_prev = i + n, j + n

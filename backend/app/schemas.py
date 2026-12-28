@@ -332,3 +332,7 @@ class FreeTranslateSettingUpdate(BaseModel):
 
 class BilibiliSettingsUpdate(BaseModel):
     sessdata: str = Field(default="", max_length=512)
+
+
+class BilibiliQrPollRequest(BaseModel):
+    qrcode_key: str = Field(..., min_length=8, max_length=128)

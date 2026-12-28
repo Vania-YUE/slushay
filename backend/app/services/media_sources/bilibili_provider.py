@@ -14,6 +14,9 @@ from .base import MediaMetadata, MediaSourceRef, media_session, validate_public_
 from .generic_provider import GenericProvider
 
 _BILIBILI_SESSDATA_SETTING_KEY = "bilibili_sessdata"
+_QR_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+_QR_GENERATE_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
+_QR_POLL_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
 
 VIDEO_ID = r"(BV[0-9A-Za-z]{10}|av\d+)"
 _BROWSER_UA = (
@@ -101,6 +104,127 @@ def save_bilibili_sessdata_settings(sessdata: str) -> dict:
     _WBI_CACHE.clear()
     _BUVID_CACHE.clear()
     return get_bilibili_sessdata_settings()
+
+
+def _qr_headers() -> dict[str, str]:
+    return {
+        "Referer": "https://www.bilibili.com/",
+        "Origin": "https://www.bilibili.com",
+        "User-Agent": _BROWSER_UA,
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+
+
+def _extract_sessdata_from_qr_response(response: requests.Response, session: requests.Session, cross_url: str) -> str:
+    cookie_val = (response.cookies.get("SESSDATA") or session.cookies.get("SESSDATA") or "").strip()
+    if cookie_val:
+        return cookie_val
+    if cross_url:
+        parsed = urlsplit(cross_url)
+        qs_vals = parse_qs(parsed.query).get("SESSDATA") or []
+        if qs_vals and qs_vals[0].strip():
+            return qs_vals[0].strip()
+    return ""
+
+
+def generate_bilibili_qr_login() -> dict:
+    """Request an official Bilibili Web login QR code directly from passport.bilibili.com."""
+    try:
+        with media_session() as session:
+            resp = session.get(
+                validate_public_url(_QR_GENERATE_URL),
+                timeout=10,
+                headers=_qr_headers(),
+                allow_redirects=False,
+            )
+            if resp.status_code in (403, 412, 429):
+                raise BilibiliRequestBlockedError(
+                    f"B 站扫码接口触发风控拦截（HTTP {resp.status_code}），请稍后重试或改用手动粘贴 SESSDATA。"
+                )
+            resp.raise_for_status()
+            payload = resp.json()
+    except BilibiliRequestBlockedError:
+        raise
+    except (requests.RequestException, ValueError, OSError) as exc:
+        raise RuntimeError(f"无法连接 B 站生成登录二维码：{exc}") from exc
+
+    if not isinstance(payload, dict) or payload.get("code") != 0:
+        msg = str((payload or {}).get("message") or "").strip() if isinstance(payload, dict) else ""
+        raise RuntimeError(f"B 站生成二维码失败{('：' + msg) if msg else ''}")
+
+    data = payload.get("data") or {}
+    qr_url = str(data.get("url") or "").strip()
+    qr_key = str(data.get("qrcode_key") or "").strip()
+    url_parts = urlsplit(qr_url)
+    if (
+        not qr_url
+        or url_parts.scheme != "https"
+        or not _domain(url_parts.hostname or "", "bilibili.com")
+        or not _QR_KEY_RE.fullmatch(qr_key)
+    ):
+        raise RuntimeError("B 站返回的二维码数据格式异常，请稍后重试。")
+
+    return {
+        "qrcode_url": qr_url,
+        "qrcode_key": qr_key,
+        "expires_in_sec": 180,
+    }
+
+
+def poll_bilibili_qr_login(qrcode_key: str) -> dict:
+    """Poll Bilibili Web QR login status directly and persist SESSDATA on confirmation."""
+    key = (qrcode_key or "").strip()
+    if not _QR_KEY_RE.fullmatch(key):
+        raise ValueError("无效的二维码标识")
+
+    try:
+        with media_session() as session:
+            resp = session.get(
+                validate_public_url(_QR_POLL_URL),
+                params={"qrcode_key": key},
+                timeout=10,
+                headers=_qr_headers(),
+                allow_redirects=False,
+            )
+            if resp.status_code in (403, 412, 429):
+                raise BilibiliRequestBlockedError(
+                    f"B 站扫码查询触发风控拦截（HTTP {resp.status_code}），请稍后重试。"
+                )
+            resp.raise_for_status()
+            payload = resp.json()
+            if not isinstance(payload, dict) or payload.get("code") != 0:
+                msg = str((payload or {}).get("message") or "").strip() if isinstance(payload, dict) else ""
+                raise RuntimeError(f"查询 B 站扫码状态失败{('：' + msg) if msg else ''}")
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            poll_code = int(data.get("code", -1))
+            if poll_code == 86101:
+                return {"status": "waiting", "code": 86101, "message": "请用手机哔哩哔哩 App 扫一扫"}
+            if poll_code == 86090:
+                return {"status": "scanned", "code": 86090, "message": "已扫码，请在手机上点击「确认登录」"}
+            if poll_code == 86038:
+                return {"status": "expired", "code": 86038, "message": "二维码已过期，请点击刷新"}
+            if poll_code == 0:
+                sessdata = _extract_sessdata_from_qr_response(resp, session, str(data.get("url") or ""))
+                if not sessdata:
+                    raise RuntimeError("手机已确认登录，但未返回 SESSDATA，请刷新二维码重试或改用手动粘贴。")
+                settings = save_bilibili_sessdata_settings(sessdata)
+                return {
+                    "status": "confirmed",
+                    "code": 0,
+                    "message": f"B 站扫码登录成功（{settings['masked']}）",
+                    "settings": settings,
+                }
+            msg = str(data.get("message") or "").strip()
+            return {
+                "status": "error",
+                "code": poll_code,
+                "message": msg or f"B 站扫码状态异常（code={poll_code}）",
+            }
+    except (BilibiliRequestBlockedError, ValueError, RuntimeError):
+        raise
+    except (requests.RequestException, OSError) as exc:
+        raise RuntimeError(f"查询 B 站扫码状态失败：{exc}") from exc
 
 
 class BilibiliRequestBlockedError(RuntimeError):

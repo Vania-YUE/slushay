@@ -257,6 +257,268 @@
   border-color: var(--accent);
 }
 
+/* Shared Bilibili QR + Collapsible Manual Login Panel */
+.bili-login-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bili-qr-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-page);
+}
+
+.bili-login-panel.is-compact .bili-qr-section {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.bili-qr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bili-qr-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.bili-qr-badge {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: var(--pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.bili-qr-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bili-btn-primary,
+.bili-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  min-height: 28px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bili-btn-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid transparent;
+}
+
+.bili-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.bili-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.bili-btn-ghost {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.bili-btn-ghost:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+}
+
+.bili-qr-stage {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.bili-qr-frame {
+  position: relative;
+  width: 156px;
+  height: 156px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+}
+
+.bili-qr-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.bili-qr-frame.is-expired .bili-qr-svg {
+  opacity: 0.22;
+  filter: blur(1px);
+}
+
+.bili-qr-placeholder {
+  font-size: 12px;
+  color: #4b5563;
+}
+
+.bili-qr-expired-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: rgba(17, 24, 39, 0.72);
+  color: #ffffff;
+  border: none;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bili-qr-status-col {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bili-qr-status-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 2px 9px;
+  border-radius: var(--pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.bili-qr-status-pill.is-scanned {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.bili-qr-status-pill.is-expired {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
+.bili-qr-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.bili-qr-subhint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.bili-notice-ok {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.bili-notice-err {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.bili-manual-details {
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-panel) 70%, var(--bg-page));
+  overflow: hidden;
+}
+
+.bili-manual-summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.bili-manual-summary::-webkit-details-marker {
+  display: none;
+}
+
+.bili-manual-summary:hover {
+  color: var(--text-primary);
+}
+
+.bili-manual-chevron {
+  transition: transform 0.15s ease;
+  transform: rotate(-90deg);
+}
+
+.bili-manual-details[open] .bili-manual-chevron {
+  transform: rotate(0deg);
+}
+
+.bili-manual-body {
+  padding: 0 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .bili-qr-frame {
+    width: 144px;
+    height: 144px;
+  }
+}
+
 /* YouTube paste auto-resolved metadata preview under import bar */
 .meta-preview {
   display: flex;

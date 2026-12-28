@@ -2,6 +2,8 @@ import type {
   AIProviderItem,
   AppUpdateStatus,
   AsrCapabilitiesResponse,
+  BilibiliQrGenerateResponse,
+  BilibiliQrPollResponse,
   BilibiliSettingsResponse,
   CaptionDiagnostics,
   CaptionPreviewResponse,
@@ -251,6 +253,15 @@ export const api = {
     request<BilibiliSettingsResponse>('/api/system/bilibili-settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  generateBilibiliQr: () =>
+    request<BilibiliQrGenerateResponse>('/api/system/bilibili-qr/generate', {
+      method: 'POST',
+    }),
+  pollBilibiliQr: (qrcodeKey: string) =>
+    request<BilibiliQrPollResponse>('/api/system/bilibili-qr/poll', {
+      method: 'POST',
+      body: JSON.stringify({ qrcode_key: qrcodeKey }),
     }),
   getAppUpdate: (force = false) =>
     request<AppUpdateStatus>(`/api/system/update${force ? '?force=1' : ''}`, { cache: 'no-store' }),
