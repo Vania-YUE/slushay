@@ -1,5 +1,18 @@
 # CHANGELOG.md — Слушай 版本演进记录
 
+## [v1.0.11] 2026-12-29 · B 站免登录零配置自动转写 + Windows 静默更新与自动检测根治
+### 修复：B 站公开视频免登录自动出字幕（根治扫码后仍提示「暂时没有字幕」）
+- `backend/app/services/media_sources/bilibili_provider.py`：B 站音轨下载改为优先走免登录 WBI `playurl` 轻量语音流（`30216`，携带 `Range: bytes=0-` 与 `Referer` 穿透海外/国内 CDN 567/403 并自动切换备用节点），免除必须配置 `SESSDATA`；同时支持 `?bvid=` 播放列表与移动端链接。
+- `backend/app/services/youtube.py`、`youtube_panel.py`、`cloud_asr.py`：修复 `auto` 模式下因中文片头导致 Whisper 误判 `zh` 丢弃整篇转写的问题（优先按标题/UP 主预判俄/英/西语，必要时自动按当前语种标签重跑），并将外站与云端 ASR 分句统一为 `strict_words=False` 消除 98% 分词偏差崩溃。
+- `frontend/src/utils/captionEmptyActions.ts` & `LibraryView.tsx`：Lite 轻量版无离线识别时前置快速提示改用 Full 完整版或导入字幕，不再把明确无 CC 字幕的视频死循环引导去配 `SESSDATA`。
+
+### 修复：Windows 静默更新卡在 96% 转圈与「暂未确认新版启动」
+- `backend/app/main.py`、`updater.py`、`packaging/windows/slushay_desktop.py`、`slushay.iss`：`/api/health` 新增非敏感 `instance_id` 隔离同机不同实例（避免 `8765` 被占用时新版启动器误判退出）；升级前在 `PrepareToInstall` 通过 `--stop --preserve-port` 保留原端口至 `relaunch_port.json` 并在新版启动后自动回绑；消除旧进程已退出时 `taskkill` 误报中止；后端监控安装器提前退出并写入 `.install.log`。
+- `frontend/src/components/UpdateBanner.tsx` & `App.tsx`：顶栏按钮改为显示「正在安装 XX%」（不再显示「正在重启…」），超时或安装器提前退出时自动停止转圈并恢复「重试更新」入口，防止后台定时复查将进度回退。
+
+### 优化：应用内自动更新检测提速
+- `backend/app/services/updater.py` & `frontend/src/App.tsx`：后端 Release 缓存缩短至 60 秒；前端首载/刷新穿透缓存、后台轮询缩短至 2 分钟，并在切回标签页/窗口满 60 秒时自动静默复查更新。
+
 ## [v1.0.10] 2026-12-29 · 暖羊皮纸护眼主题 + 零弹窗单页原地更新 + 像素剧场大动效
 ### 体验升级：应用内零弹窗静默更新与单标签页原地刷新
 - `backend/app/services/updater.py`：Windows 自更新切换至 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-`，彻底隐藏 Inno Setup 白底绿条弹窗，全程在应用顶栏与通知条内分阶段展示进度。
