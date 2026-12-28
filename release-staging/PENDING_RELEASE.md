@@ -14,6 +14,7 @@
 
 ## Fixes / 缺陷修复
 - [2026-12-29] (`c74dacd`) 修复 Windows 静默更新卡在 96% 转圈并提示「暂未确认新版启动」的根因：为 `/api/health` 增加非敏感 `instance_id` 隔离本机不同实例（避免 8765 端口被其他实例占用时新版启动器误判退出）、在升级前 `PrepareToInstall` 通过 `--stop --preserve-port` 持久化原监听端口至 `relaunch_port.json` 并在新版启动后无缝回绑、消除旧进程已退出时 `taskkill` 误报中止；同时后端监控安装器提前退出并写入 `.install.log`，前端顶栏按钮改为显示「正在安装 XX%」且超时/失败时自动退出转圈并展示重试入口（`backend/app/main.py`、`backend/app/services/updater.py`、`packaging/windows/slushay_desktop.py`、`packaging/windows/slushay.iss`、`frontend/src/components/UpdateBanner.tsx`、`frontend/src/App.tsx`）。
+- [2026-12-29] (`d837122`) 一劳永逸修复 B 站视频粘贴后「暂时没有字幕」（含扫码登录后仍失败）的 4 项根因：B 站音轨下载改为优先走免登录 WBI `playurl` 轻量语音流（携带 `Range: bytes=0-` 与 `Referer` 穿透海外/国内 CDN 567/403 并自动切换备用节点，免除必须配置 `SESSDATA`）；修复 `auto` 模式下因中文片头导致 Whisper 误判 `zh` 丢弃整篇转写、以及外站 ASR `strict_words=True` 在 98% 分句时崩溃的问题；支持 `?bvid=` 等播放列表链接；Lite 版无离线识别时前置快速提示且不再把 `NO_CC_CAPTIONS` 死循环引导去配 SESSDATA（`backend/app/services/media_sources/bilibili_provider.py`、`backend/app/services/youtube.py`、`backend/app/services/youtube_panel.py`、`backend/app/services/cloud_asr.py`、`frontend/src/utils/captionEmptyActions.ts`、`frontend/src/components/LibraryView.tsx`）。
 
 ## Packaging & Notes / 打包与注意事项
 - 发版整理时请合并同类项并删除 `_（暂无）_` 占位行，整理入 `CHANGELOG.md` 后重置本文件。
