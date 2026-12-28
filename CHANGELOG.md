@@ -1,5 +1,15 @@
 # CHANGELOG.md — Слушай 版本演进记录
 
+## [v1.0.12] 2026-12-29 · YouTube/B 站跨机播放彻底修复 + 苏联黑白 35mm 电影与构成主义海报交互升级
+### 修复：YouTube 嵌入受限自动本地直连播放 + B 站免登录免 ffmpeg 视频画面播放
+- `backend/app/services/media_sources/bilibili_provider.py`、`youtube_provider.py` & `catalog.py`：实现 B 站免登录、免 `ffmpeg` 的 WBI `playurl` 音画合一 MP4 直链视频播放（清晰度自动回退 `64 → 32 → 16`），个人导入的 B 站视频默认直接展示视频画面而非停留在「省流音频精听」；开放 YouTube 本地直连流缓存，优先拉取单文件音画合一 MP4 并在视频流受限时自动降级为音频流不断播。
+- `frontend/src/media/playerAdapter.ts`、`streamMediaAdapter.ts`、`WorkbenchView.tsx` & `frontend/index.html`：在页面首部设置 `strict-origin-when-cross-origin` 并补齐 iframe `referrerPolicy` 与错误码 `153` 识别，大幅减少跨浏览器误拦截；遇到 YouTube `101/150/153` 嵌入受限或连接失败时自动无缝切换为本地直连流播放，并在错误层提供手动切换按钮与缓冲提示。
+- `backend/app/services/youtube.py`、`videos.py` & `catalog.py`：新增自动识别与规范化 Windows 系统代理及环境变量（含修复 Windows 注册表 `socks=` 格式兼容）供 YouTube 字幕与直连流使用，同时保持 B 站直连不受代理干扰；粘贴 B 站链接即刻解析真实标题、UP 主、封面与时长，并在媒体缓存时自动回填旧占位标题。
+
+### 视觉与互动升级：苏联黑白 35mm 电影纯悬停放映 + 苏联构成主义海报拼贴
+- `frontend/src/theme/Appearance.tsx`、`editions.css`、`reels/` & `qa/word_seek.py`：苏联黑白 35mm 电影主题顶部 12 格胶片（《持摄影机的人》1929、《土地》1930、《战舰波将金号》1925，涵盖主页与精听台）升级为**纯鼠标悬停放映**——移入即暂停滚卷，经 150ms 防误触延迟后以 350ms 丝滑缓动原地放大、邻格向两侧让位并静音循环播放 14–15 秒真实原片，移出即恢复剧照与续卷；删除多余播放三角图标，防静止光标位移抖动与左右边缘裁切，保留触屏点击与键盘操作并尊重 `prefers-reduced-motion`。
+- `frontend/src/theme/Appearance.tsx`、`Brand.tsx`、`editions.css`、`paper/` & `grain.svg`：电影主题采用无框控件、跳动胶片颗粒与精选发现背景，并自动隐藏深浅色切换键；构成主义横幅与标志采用六张历史老海报撕纸拼字与双人喇叭飞字，支持悬停联动、点击切换构图与键盘操作。
+
 ## [v1.0.11] 2026-12-29 · B 站免登录零配置自动转写 + Windows 静默更新与自动检测根治
 ### 修复：B 站公开视频免登录自动出字幕（根治扫码后仍提示「暂时没有字幕」）
 - `backend/app/services/media_sources/bilibili_provider.py`：B 站音轨下载改为优先走免登录 WBI `playurl` 轻量语音流（`30216`，携带 `Range: bytes=0-` 与 `Referer` 穿透海外/国内 CDN 567/403 并自动切换备用节点），免除必须配置 `SESSDATA`；同时支持 `?bvid=` 播放列表与移动端链接。
