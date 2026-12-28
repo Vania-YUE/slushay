@@ -22,6 +22,7 @@ export class StreamMediaAdapter implements PlayerAdapter {
   private wrapper = document.createElement('div');
   private media = document.createElement('video');
   private audioBanner = document.createElement('div');
+  private loadingBanner = document.createElement('div');
   private listeners = new Set<Listener>();
   private rateListeners = new Set<RateListener>();
   private seekListeners = new Set<SeekListener>();
@@ -54,7 +55,11 @@ export class StreamMediaAdapter implements PlayerAdapter {
     this.audioBanner.className = 'stream-audio-cover';
     this.renderAudioBanner();
 
-    this.wrapper.append(v, this.audioBanner);
+    this.loadingBanner.className = 'stream-loading-cover';
+    this.loadingBanner.style.cssText =
+      'position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:16px;pointer-events:none;background:rgba(10,14,14,0.86);color:#e4e0d8;font-size:13px;letter-spacing:.02em';
+
+    this.wrapper.append(v, this.audioBanner, this.loadingBanner);
     container.replaceChildren(this.wrapper);
 
     const opts = { signal: this.controller.signal };
@@ -224,6 +229,16 @@ export class StreamMediaAdapter implements PlayerAdapter {
     await this.loadModeInternal(nextMode, posMs, rate, wasPlaying);
   }
 
+  private setLoadingHint(text: string | null) {
+    if (!text) {
+      this.loadingBanner.style.display = 'none';
+      this.loadingBanner.textContent = '';
+      return;
+    }
+    this.loadingBanner.textContent = text;
+    this.loadingBanner.style.display = 'flex';
+  }
+
   private async loadModeInternal(
     mode: StreamMediaMode,
     startMs: number,
@@ -231,14 +246,21 @@ export class StreamMediaAdapter implements PlayerAdapter {
     autoResume: boolean,
   ): Promise<void> {
     this.switching = true;
+    this.setLoadingHint(mode === 'video' ? '正在缓冲视频流，请稍候…' : '正在缓冲音频流，请稍候…');
     try {
       const resolved = await this.options.resolveMedia(mode);
       if (this.destroyed) return;
+      if ((resolved.mode === 'audio' || resolved.mode === 'video') && resolved.mode !== this.mode) {
+        this.mode = resolved.mode;
+        this.renderAudioBanner();
+        this.options.onModeChange?.(resolved.mode);
+      }
       const srcUrl = resolveApiUrl(resolved.url);
       this.scheduleRenewal(resolved.expires_in);
       await this.attachSource(srcUrl, startMs, rate, autoResume);
     } finally {
       this.switching = false;
+      this.setLoadingHint(null);
     }
   }
 

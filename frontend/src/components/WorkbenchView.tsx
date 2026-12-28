@@ -840,11 +840,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     };
   }, []);
 
+  const [ytStreamFallbackVideoId, setYtStreamFallbackVideoId] = useState<number | null>(null);
+  const ytStreamFallbackRef = useRef<number | null>(null);
+  ytStreamFallbackRef.current = ytStreamFallbackVideoId;
+
+  const isYouTubeFallbackStream = Boolean(
+    video &&
+      (!video.source_platform || video.source_platform === 'youtube') &&
+      (ytStreamFallbackVideoId === video.id || video.embed_status === 'blocked'),
+  );
   const isStreamHosted = Boolean(
     video &&
       video.channel !== 'Слушай Built-in Fixture' &&
       (video.media_audio_key ||
         video.media_video_key ||
+        isYouTubeFallbackStream ||
         (video.source_platform && video.source_platform !== 'youtube')),
   );
   const isReadOnlyContent = Boolean(video?.read_only_content);
@@ -853,6 +863,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     isStreamHosted &&
       !localFile &&
       (Boolean(video?.media_audio_key && video?.media_video_key) ||
+        isYouTubeFallbackStream ||
         ['bilibili', 'podcast', 'generic', 'direct'].includes(video?.source_platform || '')),
   );
 
@@ -875,7 +886,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   useEffect(() => {
     if (!video || !playerContainerRef.current) return;
     const useStream = !localFile && isStreamHosted;
-    const initialMode: StreamMediaMode = video.media_video_key ? 'video' : 'audio';
+    const preferVideo = Boolean(
+      video.media_video_key ||
+        isYouTubeFallbackStream ||
+        video.source_platform === 'bilibili',
+    );
+    const initialMode: StreamMediaMode = preferVideo ? 'video' : 'audio';
     if (useStream) setStreamMode(initialMode);
 
     const source = localFile ? URL.createObjectURL(localFile) : video.youtube_id;
@@ -910,6 +926,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         }
       }
       if (err) {
+        const isYtPlatform = !video.source_platform || video.source_platform === 'youtube';
+        const shouldAutoFallbackToStream =
+          !useStream &&
+          !localFile &&
+          isYtPlatform &&
+          ytStreamFallbackRef.current !== video.id &&
+          (err.embedBlocked || err.code === -1 || err.code === -3);
+        if (shouldAutoFallbackToStream) {
+          setNotice('YouTube 嵌入受限，已自动切换为本地直连播放…');
+          setYtStreamFallbackVideoId(video.id);
+          return;
+        }
         setPlayerError(err);
         if (err.embedBlocked) {
           api.updateVideo(video.id, { embed_status: 'blocked' }).catch(() => {});
@@ -962,7 +990,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       adapterRef.current = null;
       if (loopResumeTimerRef.current) window.clearTimeout(loopResumeTimerRef.current);
     };
-  }, [video?.id, video?.youtube_id, video?.media_audio_key, video?.media_video_key, video?.source_platform, localFile, isStreamHosted, attempt]);
+  }, [video?.id, video?.youtube_id, video?.media_audio_key, video?.media_video_key, video?.source_platform, localFile, isStreamHosted, isYouTubeFallbackStream, attempt]);
 
   // 60fps requestAnimationFrame sync while playing; low-frequency fallback when paused/buffering/ended
   useEffect(() => {
@@ -2854,15 +2882,32 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 <Lock size={22} className="text-amber-400" />
                 {playerError.embedBlocked && <strong>该视频禁止嵌入播放</strong>}
                 <p className="max-w-md opacity-85 leading-relaxed">{playerError.message}</p>
-                <button className="underline" onClick={() => setAttempt(a => a+1)}>重新加载</button>
-                <a
-                  href={video.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-1 px-3 py-1 rounded bg-white/15 hover:bg-white/25"
-                >
-                  在 YouTube 打开原视频
-                </a>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  <button className="underline cursor-pointer" onClick={() => setAttempt(a => a + 1)}>重新加载</button>
+                  {video.source_platform === 'youtube' && !isYouTubeFallbackStream && (
+                    <button
+                      className="px-3 py-1 rounded bg-white/15 hover:bg-white/25 cursor-pointer"
+                      onClick={() => {
+                        setPlayerError(null);
+                        setYtStreamFallbackVideoId(video.id);
+                      }}
+                    >
+                      改用本地直连播放
+                    </button>
+                  )}
+                  <a
+                    href={video.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-1 rounded bg-white/15 hover:bg-white/25"
+                  >
+                    {video.source_platform === 'bilibili'
+                      ? '在 B 站打开原视频'
+                      : video.source_platform === 'youtube'
+                        ? '在 YouTube 打开原视频'
+                        : '打开原视频'}
+                  </a>
+                </div>
               </div>
             )}
           </div>

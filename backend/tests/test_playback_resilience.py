@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.db import get_conn, init_db
+from app.main import app
+from app.routers import catalog
+from app.services.media_sources.base import MediaMetadata, MediaSourceRef
+from app.services.media_sources.bilibili_provider import BilibiliProvider
+
+
+def test_bilibili_download_video_uses_wbi_progressive_mp4_without_ffmpeg(tmp_path: Path, monkeypatch):
+    provider = BilibiliProvider()
+    calls: list[tuple[str, dict]] = []
+
+    monkeypatch.setattr(
+        provider,
+        "_view",
+        lambda ref, proxy: (
+            {
+                "aid": 12345,
+                "title": "B站测试视频",
+                "desc": "demo",
+                "pic": "https://i0.hdslb.com/demo.jpg",
+                "duration": 95,
+                "owner": {"name": "UP主"},
+            },
+            {"cid": 67890, "duration": 95},
+        ),
+    )
+
+    def fake_json(url, params, proxy):
+        calls.append((url, dict(params)))
+        assert params.get("fnval") == 0
+        assert params.get("try_look") == 1
+        return {
+            "code": 0,
+            "data": {
+                "durl": [
+                    {
+                        "url": "https://upos-sz-mirrorcos.bilivideo.com/demo.mp4",
+                        "backup_url": ["https://upos-sz-mirrorali.bilivideo.com/demo.mp4"],
+                    }
+                ]
+            },
+        }
+
+    def fake_download(urls, dest: Path, referer: str, proxy: str):
+        assert "bilibili.com/video/BV1test000001" in referer
+        dest.write_bytes(b"\x00\x00\x00\x20ftypmp42" + b"0" * 2048)
+        return dest
+
+    monkeypatch.setattr(provider, "_json", fake_json)
+    monkeypatch.setattr(provider, "_download_stream_with_range", fake_download)
+
+    ref = MediaSourceRef("bilibili", "BV1test000001", "https://www.bilibili.com/video/BV1test000001")
+    out_path, meta = provider.download_video(ref, tmp_path, "job1")
+    assert out_path.is_file() and out_path.suffix == ".mp4"
+    assert meta.title == "B站测试视频"
+    assert meta.duration_ms == 95000
+    assert calls and calls[0][1]["qn"] == 64
+
+
+def test_video_media_supports_youtube_fallback_and_video_to_audio_graceful_downgrade(tmp_path: Path, monkeypatch):
+    db_path = tmp_path / "data" / "slushay.db"
+    monkeypatch.setenv("SLUSHAY_DB_PATH", str(db_path))
+    monkeypatch.setenv("SLUSHAY_AUTH_MODE", "local")
+    init_db(db_path)
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO main.videos (
+                youtube_id, url, title, channel, duration_ms, thumbnail_url,
+                language_code, source_platform, source_id, source_meta_json,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+            """,
+            (
+                "dQw4w9WgXcQ",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "Embed Blocked Demo",
+                "Demo Channel",
+                120000,
+                "",
+                "en",
+                "youtube",
+                "dQw4w9WgXcQ",
+                "{}",
+            ),
+        )
+        vid_id = int(cur.lastrowid)
+
+    seen_proxies: list[str] = []
+
+    class _FakeYouTubeProvider:
+        def download_video(self, ref, dest_dir: Path, job_id: str, *, max_height=720, proxy=""):
+            seen_proxies.append(proxy)
+            raise RuntimeError("no progressive video available")
+
+        def download_audio(self, ref, dest_dir: Path, job_id: str, *, proxy=""):
+            seen_proxies.append(proxy)
+            out = dest_dir / f"{job_id}.m4a"
+            out.write_bytes(b"FAKE-M4A-AUDIO-STREAM" * 128)
+            return out, MediaMetadata("Embed Blocked Demo", "Demo Channel", 120000)
+
+    monkeypatch.setattr("app.services.youtube.get_effective_youtube_proxy", lambda: "http://127.0.0.1:7897")
+    monkeypatch.setattr("app.services.media_sources.registry.get_provider", lambda platform: _FakeYouTubeProvider())
+    assert "youtube" in catalog._DOWNLOADABLE_PLATFORMS
+
+    client = TestClient(app)
+    res = client.get(f"/api/videos/{vid_id}/media?mode=video&resolve=json")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["mode"] == "audio"
+    assert body["source"] == "local"
+    assert "/api/videos/" in body["url"]
+    assert seen_proxies == ["http://127.0.0.1:7897", "http://127.0.0.1:7897"]
+
+    # Range streaming must return 206 Partial Content
+    stream_res = client.get(body["url"], headers={"Range": "bytes=0-31"})
+    assert stream_res.status_code == 206
+    assert len(stream_res.content) == 32

@@ -52,7 +52,7 @@ _MIME_BY_SUFFIX = {
     ".webp": "image/webp",
 }
 
-_DOWNLOADABLE_PLATFORMS = {"bilibili", "podcast", "generic", "direct"}
+_DOWNLOADABLE_PLATFORMS = {"youtube", "bilibili", "podcast", "generic", "direct"}
 _STREAM_CHUNK_BYTES = 64 * 1024
 
 
@@ -460,12 +460,20 @@ def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | No
             thumbnail_url=video.get("thumbnail_url") or "",
             meta=meta if isinstance(meta, dict) else {},
         )
+        proxy = ""
+        if platform == "youtube":
+            try:
+                from app.services.youtube import get_effective_youtube_proxy
+
+                proxy = get_effective_youtube_proxy()
+            except Exception:
+                proxy = ""
         job_id = f"cache_{video['id']}_{mode}"
         try:
             if mode == "audio":
-                downloaded, _ = provider.download_audio(ref, cache_dir, job_id)
+                downloaded, _ = provider.download_audio(ref, cache_dir, job_id, proxy=proxy)
             else:
-                downloaded, _ = provider.download_video(ref, cache_dir, job_id, max_height=720)
+                downloaded, _ = provider.download_video(ref, cache_dir, job_id, max_height=720, proxy=proxy)
         except Exception:
             return None
         if not downloaded or not downloaded.is_file():
@@ -533,16 +541,22 @@ def get_video_media(
         return _serve_range_file(local_path, request, mode)
 
     cached_path = _ensure_cached_personal_media(video, mode)
+    effective_mode = mode
+    if not (cached_path and cached_path.is_file()) and mode == "video":
+        # If muxed progressive video stream is unavailable (e.g. audio-only source or format gap), fall back to audio cleanly
+        cached_path = _ensure_cached_personal_media(video, "audio")
+        if cached_path and cached_path.is_file():
+            effective_mode = "audio"
     if cached_path and cached_path.is_file():
         if resolve == "json" and not request.headers.get("range"):
-            local_url, ttl = _local_media_url(video_id, mode, include_redirect=True)
+            local_url, ttl = _local_media_url(video_id, effective_mode, include_redirect=True)
             return {
                 "url": local_url,
                 "expires_in": ttl,
-                "mode": mode,
+                "mode": effective_mode,
                 "source": "local",
             }
-        return _serve_range_file(cached_path, request, mode)
+        return _serve_range_file(cached_path, request, effective_mode)
 
     raise HTTPException(404, "该课程暂无可播放的托管媒体文件")
 

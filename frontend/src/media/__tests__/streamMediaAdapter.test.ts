@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mapYouTubeError } from '../playerAdapter';
 import { StreamMediaAdapter } from '../streamMediaAdapter';
 
 class FakeEventTarget {
@@ -29,7 +30,7 @@ class FakeElement extends FakeEventTarget {
   tagName: string;
   className = '';
   dataset: Record<string, string> = {};
-  style = { cssText: '' };
+  style = { cssText: '', display: '' };
   hidden = false;
   controls = false;
   playsInline = false;
@@ -130,6 +131,42 @@ describe('StreamMediaAdapter', () => {
     expect(adapter.getPlaybackRate()).toBe(1.25);
     expect(createdVideos[0].src).toContain('/audio.m4a');
 
+    adapter.destroy();
+  });
+
+  it('syncs audio mode when backend downgrades unavailable video stream and recognizes YouTube 153 embed block', async () => {
+    expect(mapYouTubeError(101).embedBlocked).toBe(true);
+    expect(mapYouTubeError(150).embedBlocked).toBe(true);
+    expect(mapYouTubeError(153).embedBlocked).toBe(true);
+
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => new FakeElement(tag),
+    });
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
+
+    const container = new FakeElement('div') as unknown as HTMLElement;
+    const modes: string[] = [];
+    const resolveMedia = vi.fn(async () => ({
+      url: '/api/videos/9/media?mode=audio&resolve=redirect',
+      expires_in: 0,
+      mode: 'audio' as const,
+      source: 'local' as const,
+    }));
+
+    const adapter = new StreamMediaAdapter(container, {
+      videoId: 9,
+      title: 'Fallback Lesson',
+      initialMode: 'video',
+      resolveMedia,
+      onModeChange: (m) => modes.push(m),
+    });
+
+    await adapter.load('', 0);
+    expect(adapter.getMode()).toBe('audio');
+    expect(modes).toEqual(['audio']);
     adapter.destroy();
   });
 });

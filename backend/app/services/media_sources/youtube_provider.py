@@ -1,5 +1,9 @@
+from pathlib import Path
+
+import yt_dlp
+
 from app.services import asr, youtube
-from .base import MediaMetadata, MediaSourceRef, output_stem
+from .base import MediaMetadata, MediaSourceRef, MediaUnavailableError, output_stem
 from .generic_provider import GenericProvider
 
 
@@ -20,6 +24,55 @@ class YouTubeProvider(GenericProvider):
 
     def download_audio(self, ref, dest_dir, job_id, *, proxy=""):
         output_stem(dest_dir, job_id)
-        path, meta = asr.download_youtube_audio(youtube.extract_youtube_id(ref.source_id), job_id,
-                                                 proxy=proxy, dest_dir=dest_dir)
+        eff_proxy = proxy or youtube.get_effective_youtube_proxy()
+        path, meta = asr.download_youtube_audio(
+            youtube.extract_youtube_id(ref.source_id),
+            job_id,
+            proxy=eff_proxy,
+            dest_dir=dest_dir,
+        )
         return path, MediaMetadata(**meta)
+
+    def download_video(self, ref, dest_dir, job_id, *, max_height=720, proxy=""):
+        """Download a single progressive muxed MP4/WebM stream (no ffmpeg required) for embed-blocked fallback playback."""
+        yt_id = youtube.extract_youtube_id(ref.source_id)
+        stem = output_stem(dest_dir, job_id)
+        eff_proxy = proxy or youtube.get_effective_youtube_proxy()
+        fmt = (
+            f"best[ext=mp4][height<={max_height}][vcodec!=none][acodec!=none]"
+            f"/best[height<={max_height}][vcodec!=none][acodec!=none]"
+            "/best[vcodec!=none][acodec!=none]"
+        )
+        ydl_opts = {
+            "format": fmt,
+            "outtmpl": f"{stem}.%(ext)s",
+            "quiet": True,
+            "no_warnings": True,
+            "noprogress": True,
+            "retries": 2,
+            "socket_timeout": 20,
+            "noplaylist": True,
+            "cachedir": False,
+        }
+        if eff_proxy:
+            ydl_opts["proxy"] = eff_proxy
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=True)
+                filename = Path(ydl.prepare_filename(info))
+        except Exception as exc:
+            raise MediaUnavailableError(asr.classify_ytdlp_error(str(exc))) from exc
+
+        if not filename.is_file():
+            matches = [p for p in dest_dir.glob(f"{stem.name}.*") if p.is_file() and not p.name.endswith(".part")]
+            if not matches:
+                raise MediaUnavailableError("视频流下载完成但未找到本地临时文件")
+            filename = matches[0]
+
+        meta = MediaMetadata(
+            title=str(info.get("title") or "").strip(),
+            channel=str(info.get("uploader") or info.get("channel") or "").strip(),
+            duration_ms=int((info.get("duration") or 0) * 1000),
+            thumbnail_url=str(info.get("thumbnail") or "").strip(),
+        )
+        return filename, meta

@@ -599,20 +599,57 @@ class BilibiliProvider(GenericProvider):
                     dest.unlink(missing_ok=True)
         return None
 
+    def _bilibili_meta(self, video: dict, page: dict) -> MediaMetadata:
+        owner = video.get("owner") or {}
+        duration = page.get("duration") or video.get("duration") or 0
+        return MediaMetadata(
+            str(video.get("title") or ""),
+            str(owner.get("name") or ""),
+            round(float(duration) * 1000),
+            str(video.get("pic") or ""),
+            meta={"description": str(video.get("desc") or "")},
+        )
+
+    def _download_wbi_durl_mp4(
+        self,
+        ident: str,
+        cid: int,
+        stem: Path,
+        referer: str,
+        proxy: str,
+        qns: tuple[int, ...] = (64, 32, 16),
+    ) -> Path | None:
+        """Download progressive muxed MP4 via Bilibili WBI playurl (fnval=0, zero login, zero ffmpeg)."""
+        base = {"bvid": ident} if ident.startswith("BV") else {"aid": ident[2:]}
+        for qn in qns:
+            try:
+                play_durl = self._json(
+                    "https://api.bilibili.com/x/player/wbi/playurl",
+                    {**base, "cid": cid, "qn": qn, "fnval": 0, "try_look": 1},
+                    proxy,
+                )
+            except (BilibiliRequestBlockedError, BilibiliLoginRequiredError):
+                raise
+            except Exception:
+                continue
+            durls = (play_durl.get("data") or {}).get("durl") or []
+            if not durls:
+                continue
+            first = durls[0]
+            urls = [str(first.get("url") or "").strip()] + [
+                str(u or "").strip() for u in (first.get("backup_url") or [])
+            ]
+            got = self._download_stream_with_range(urls, stem.with_suffix(".mp4"), referer, proxy)
+            if got is not None:
+                return got
+        return None
+
     def download_audio(self, ref, dest_dir, job_id, *, proxy=""):
         """Prefer Bilibili's WBI playurl lightweight speech audio (no login required), falling back to yt-dlp."""
         stem = output_stem(dest_dir, job_id)
         try:
             video, page = self._view(ref, proxy)
-            owner = video.get("owner") or {}
-            duration = page.get("duration") or video.get("duration") or 0
-            meta = MediaMetadata(
-                str(video.get("title") or ""),
-                str(owner.get("name") or ""),
-                round(float(duration) * 1000),
-                str(video.get("pic") or ""),
-                meta={"description": str(video.get("desc") or "")},
-            )
+            meta = self._bilibili_meta(video, page)
             ident, _, _ = ref.source_id.partition(":p")
             base_params = {"bvid": ident} if ident.startswith("BV") else {"aid": ident[2:]}
             base_params.update({"cid": page["cid"], "qn": 16, "try_look": 1})
@@ -644,20 +681,9 @@ class BilibiliProvider(GenericProvider):
                     return got, meta
 
             # 2. Progressive durl fallback (fnval=0) when DASH audio isn't exposed
-            play_durl = self._json(
-                "https://api.bilibili.com/x/player/wbi/playurl",
-                {**base_params, "fnval": 0},
-                proxy,
-            )
-            durls = (play_durl.get("data") or {}).get("durl") or []
-            if durls:
-                first = durls[0]
-                urls = [str(first.get("url") or "").strip()] + [
-                    str(u or "").strip() for u in (first.get("backup_url") or [])
-                ]
-                got = self._download_stream_with_range(urls, stem.with_suffix(".mp4"), referer, proxy)
-                if got is not None:
-                    return got, meta
+            got = self._download_wbi_durl_mp4(ident, page["cid"], stem, referer, proxy, qns=(16, 32))
+            if got is not None:
+                return got, meta
         except (BilibiliRequestBlockedError, BilibiliLoginRequiredError):
             raise
         except Exception:
@@ -666,3 +692,23 @@ class BilibiliProvider(GenericProvider):
         # 3. Last-resort fallback to yt-dlp with buvid cookies warmed
         self._get_buvid_cookies(proxy)
         return super().download_audio(ref, dest_dir, job_id, proxy=proxy)
+
+    def download_video(self, ref, dest_dir, job_id, *, max_height=720, proxy=""):
+        """Download muxed progressive MP4 directly via Bilibili WBI playurl (no ffmpeg or login needed)."""
+        stem = output_stem(dest_dir, job_id)
+        try:
+            video, page = self._view(ref, proxy)
+            meta = self._bilibili_meta(video, page)
+            ident, _, _ = ref.source_id.partition(":p")
+            referer = f"https://www.bilibili.com/video/{ident}"
+            qns = (64, 32, 16) if max_height >= 720 else (32, 16)
+            got = self._download_wbi_durl_mp4(ident, page["cid"], stem, referer, proxy, qns=qns)
+            if got is not None:
+                return got, meta
+        except (BilibiliRequestBlockedError, BilibiliLoginRequiredError):
+            raise
+        except Exception:
+            pass
+
+        self._get_buvid_cookies(proxy)
+        return super().download_video(ref, dest_dir, job_id, max_height=max_height, proxy=proxy)
