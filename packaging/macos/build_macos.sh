@@ -206,6 +206,16 @@ if [[ "$VARIANT" == "Full" ]]; then
   fi
   cp "$REPO_ROOT/data/ru_stress_lexicon.db" "$APP_ROOT/data/ru_stress_lexicon.db"
   cp "$REPO_ROOT/data/ru_gloss_lexicon.db" "$APP_ROOT/data/ru_gloss_lexicon.db"
+  if [[ -d "$REPO_ROOT/data/dicts" ]]; then
+    mkdir -p "$APP_ROOT/data/dicts"
+    shopt -s nullglob
+    dict_dbs=("$REPO_ROOT/data/dicts/"*.db)
+    shopt -u nullglob
+    if [[ ${#dict_dbs[@]} -gt 0 ]]; then
+      cp "${dict_dbs[@]}" "$APP_ROOT/data/dicts/"
+      echo "[macOS Build] Bundled offline dict packs: ${dict_dbs[*]##*/}"
+    fi
+  fi
 else
   echo "Lite variant: local faster-whisper disabled by default" > "$APP_ROOT/lite.marker"
 fi

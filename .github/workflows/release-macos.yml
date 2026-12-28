@@ -7,16 +7,43 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Installer version string (e.g. 1.1.0). Leave blank to use 0.1.0.'
+        description: 'Installer version string (e.g. 1.0.5). Leave blank to infer from tag or 0.1.0.'
+        required: false
+        default: ''
+      target:
+        description: 'Architectures to build'
+        required: false
+        type: choice
+        default: 'both'
+        options:
+          - both
+          - arm64
+          - x64
+      arm64_runner:
+        description: 'Apple Silicon GitHub runner label'
+        required: false
+        type: choice
+        default: 'macos-26'
+        options:
+          - macos-26
+          - macos-latest
+          - macos-15
+      attach_release_tag:
+        description: 'Optional existing Release tag (e.g. v1.0.5) to attach built DMGs to after manual run'
         required: false
         default: ''
 
 permissions:
   contents: write
 
+concurrency:
+  group: macos-installers-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-macos-arm64:
-    runs-on: macos-latest
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.target != 'x64'
+    runs-on: ${{ github.event.inputs.arm64_runner || 'macos-26' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -37,7 +64,10 @@ jobs:
         run: |
           ver="${{ github.event.inputs.version }}"
           if [[ -z "$ver" ]]; then
-            if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            if [[ -n "${{ github.event.inputs.attach_release_tag }}" ]]; then
+              ver="${{ github.event.inputs.attach_release_tag }}"
+              ver="${ver#v}"
+            elif [[ "${{ github.ref_type }}" == "tag" ]]; then
               ver="${{ github.ref_name }}"
               ver="${ver#v}"
             else
@@ -74,6 +104,7 @@ jobs:
           retention-days: 30
 
   build-macos-x64:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.target != 'arm64'
     runs-on: macos-15-intel
     steps:
       - name: Checkout repository
@@ -95,7 +126,10 @@ jobs:
         run: |
           ver="${{ github.event.inputs.version }}"
           if [[ -z "$ver" ]]; then
-            if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            if [[ -n "${{ github.event.inputs.attach_release_tag }}" ]]; then
+              ver="${{ github.event.inputs.attach_release_tag }}"
+              ver="${ver#v}"
+            elif [[ "${{ github.ref_type }}" == "tag" ]]; then
               ver="${{ github.ref_name }}"
               ver="${ver#v}"
             else
@@ -128,7 +162,10 @@ jobs:
 
   publish-macos-release:
     needs: [build-macos-arm64, build-macos-x64]
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-macos-arm64.result == 'success'
+    if: |
+      always() &&
+      (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.attach_release_tag != '') &&
+      (needs.build-macos-arm64.result == 'success' || needs.build-macos-x64.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Download built macOS artifacts
@@ -144,11 +181,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${{ github.ref_name }}"
+          tag="${{ github.event.inputs.attach_release_tag }}"
+          if [[ -z "$tag" ]]; then
+            tag="${{ github.ref_name }}"
+          fi
           cat dist-macos/*.sha256 | sort -k2 > dist-macos/SHA256SUMS-macOS.txt
           cat dist-macos/SHA256SUMS-macOS.txt
 
-          if ! gh release view "$tag" >/dev/null 2>&1; then
+          existing_names=""
+          if existing_json="$(gh release view "$tag" --json assets 2>/dev/null)"; then
+            existing_names="$(echo "$existing_json" | python3 -c "import json,sys; print('\n'.join(a['name'] for a in json.load(sys.stdin).get('assets', [])))")"
+          else
             gh release create "$tag" --title "Слушай (Slushay) $tag" --notes "Слушай (Slushay) $tag — Windows & macOS desktop installers." || true
           fi
-          gh release upload "$tag" dist-macos/*.dmg dist-macos/SHA256SUMS-macOS.txt --clobber
+
+          to_upload=()
+          for f in dist-macos/*.dmg dist-macos/SHA256SUMS-macOS.txt; do
+            [[ -e "$f" ]] || continue
+            base="$(basename "$f")"
+            if [[ "$base" == "SHA256SUMS-macOS.txt" ]] || ! grep -qxF "$base" <<< "$existing_names"; then
+              to_upload+=("$f")
+            else
+              echo "Preserving existing asset on $tag: $base"
+            fi
+          done
+
+          if [[ ${#to_upload[@]} -gt 0 ]]; then
+            gh release upload "$tag" "${to_upload[@]}" --clobber
+          fi

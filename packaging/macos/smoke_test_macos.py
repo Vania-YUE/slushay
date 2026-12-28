@@ -140,6 +140,14 @@ def main() -> int:
             stressed = stress_detail.get("stressedForm") or ru.get("stressed_form") or ""
             assert "\u0301" in stressed, f"Missing acute stress mark: {stress_detail}"
             assert primary.get("gloss_en"), f"Missing offline RU gloss: {primary}"
+            if (app_root / "data" / "dicts" / "dabruks.db").exists():
+                st_r, body_r, _ = http_get(f"{base}/api/system/readiness")
+                assert st_r == 200, f"GET /api/system/readiness returned {st_r}"
+                readiness = json.loads(body_r)
+                assert readiness["offline_dicts"]["dabruks"]["installed"] is True, (
+                    f"Expected bundled dabruks.db detected, got: {readiness}"
+                )
+                assert primary.get("gloss_zh"), f"Expected offline Chinese gloss from dabruks.db, got: {primary}"
         else:
             assert primary.get("lemma") == "молоко", f"Unexpected Lite lemma: {ru}"
 
