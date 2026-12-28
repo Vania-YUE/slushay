@@ -781,3 +781,19 @@ def test_caption_cache_auto_self_heals_english_titled_russian_poison(isolated_db
         assert yt.load_caption_cache(conn, "ruEngTitle1", "auto", "job_heal") is None
         explicit = yt.load_caption_cache(conn, "ruEngTitle1", "en", "job_explicit")
         assert explicit is not None and explicit.course_lang == "en"
+
+
+def test_unlabelled_panel_uses_body_over_localized_title():
+    resolve = yt.youtube_panel._resolve_panel_auto_lang
+    assert resolve([], "", title="Что попробовать во время поездки",
+                   sample_text="We spent the day walking through this city.", preferred_lang="ru") == "en"
+    assert resolve([], "", title="A Day in the City",
+                   sample_text="Сегодня мы гуляем по улицам города.", preferred_lang="en") == "ru"
+    assert resolve([["ru", False, False], ["en", False, False]], "en", title="Travel diary",
+                   sample_text="Сегодня мы гуляем по улицам города.") == "ru"
+
+
+def test_original_asr_beats_dubbed_metadata():
+    info = {"language": "en", "automatic_captions": {"en": [], "ru-orig": []}}
+    assert yt._detect_auto_lang_from_ytdlp(info) == "ru"
+    assert yt._detect_any_spoken_lang_from_ytdlp(info) == "ru"

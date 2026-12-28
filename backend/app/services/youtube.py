@@ -729,11 +729,9 @@ def _detect_any_spoken_lang_from_yta(
 
 
 def _detect_auto_lang_from_ytdlp(info: dict[str, Any], preferred_lang: str = "") -> str:
-    """Detect spoken language from yt-dlp metadata (language field, then -orig automatic_captions, then subtitles)."""
+    """Detect spoken language from yt-dlp metadata (-orig automatic_captions, then language field, then subtitles)."""
     pref = preferred_lang if preferred_lang in SUPPORTED_LANGS else ""
     meta_lang = base(str(info.get("language") or ""))
-    if meta_lang in SUPPORTED_LANGS:
-        return meta_lang
     title = str(info.get("title") or "")
     channel = str(info.get("channel") or info.get("uploader") or "")
     description = str(info.get("description") or "")
@@ -761,6 +759,8 @@ def _detect_auto_lang_from_ytdlp(info: dict[str, Any], preferred_lang: str = "")
                 return guessed
             return strict_orig[0]
 
+        if meta_lang in SUPPORTED_LANGS:
+            return meta_lang
         # 2) Fallback to exact base keys only when no -orig key is present
         orig_codes: list[str] = []
         for k in auto_map:
@@ -806,8 +806,6 @@ def _detect_auto_lang_from_ytdlp(info: dict[str, Any], preferred_lang: str = "")
 def _detect_any_spoken_lang_from_ytdlp(info: dict[str, Any]) -> str:
     """Detect spoken language from yt-dlp metadata including unsupported languages (for ASR mismatch guard)."""
     meta_lang = base(str(info.get("language") or ""))
-    if meta_lang:
-        return meta_lang
     auto_map = info.get("automatic_captions") or {}
     if isinstance(auto_map, dict):
         for k in auto_map:
@@ -816,7 +814,7 @@ def _detect_any_spoken_lang_from_ytdlp(info: dict[str, Any]) -> str:
                 b = base(kl)
                 if b:
                     return b
-    return _detect_auto_lang_from_ytdlp(info)
+    return meta_lang or _detect_auto_lang_from_ytdlp(info)
 
 
 def choose(tracks, lang):
@@ -1876,7 +1874,7 @@ def retrieve_asr_word_stream(
                     if status_out is not None:
                         status_out["error_code"] = "REQUEST_BLOCKED"
                         status_out["detail"] = str(exc)[:200]
-                    break
+                    return []
                 if words:
                     return words
     except IpBlocked as exc:
@@ -1890,7 +1888,7 @@ def retrieve_asr_word_stream(
         if status_out is not None and not status_out.get("error_code"):
             status_out["error_code"] = code
             status_out["detail"] = str(exc)[:200]
-        if code == "RATE_LIMITED":
+        if code in {"RATE_LIMITED", "REQUEST_BLOCKED", "LOGIN_REQUIRED"}:
             return []
 
     if not yta_rate_limited:
@@ -1931,6 +1929,10 @@ def _probe_auto_lang_from_yta(
                 "channel": session.channel or "",
                 "duration_ms": session.duration or 0,
             }
+            # Creator-uploaded subtitles may be translations. Keep auto detection
+            # open until we can inspect the public transcript and audio metadata.
+            if not any(t.is_generated for t in tracks):
+                return "", meta
             return detected, meta
     except Exception:
         return "", {}

@@ -149,7 +149,7 @@ def release_startup_mutex(handle: int | None) -> None:
 def is_slushay_healthy(port: int, timeout: float = 1.2) -> bool:
     url = f"http://127.0.0.1:{port}/api/health"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=timeout) as resp:
             if resp.status != 200:
                 return False
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
@@ -232,12 +232,29 @@ def stop_running_instance(user_root: Path) -> int:
     port = state.get("port")
     if isinstance(pid, int) and pid > 0 and pid != os.getpid():
         if sys.platform == "win32":
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
+            # Only stop this installation's launcher. The updater is its child.
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            handle = kernel.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return 0
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                size = wintypes.DWORD(len(buf))
+                if not kernel.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)):
+                    return 1
+                if Path(buf.value) != Path(sys.executable):
+                    return 0
+            finally:
+                kernel.CloseHandle(wintypes.HANDLE(handle))
+            result = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/F"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
             )
+            if result.returncode:
+                return 1
     # Wait briefly until the port actually stops responding so upgrades never hit locked DLLs
     if isinstance(port, int) and port > 0:
         for _ in range(20):

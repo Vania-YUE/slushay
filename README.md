@@ -163,9 +163,9 @@
 
 | 安装包版本 · Edition | 体积 · Size | 适合人群 · Recommended For | 直接下载 · Direct Download |
 | :--- | :---: | :--- | :---: |
-| **`Full` 完整版** *(推荐)* | **132.8 MB** | **俄语学习者首选**：内置独立 Python 3.12 + 82 万条离线俄语重音/释义词典 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 `faster-whisper` 依赖，装完即全功能可用 | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.7/Slushay-Setup-1.0.7-Full.exe) |
-| **`Lite` 轻量版** | **63.3 MB** | 体积更小：适合主学西班牙语/英语，或习惯配云端 API、不需要内置离线俄语词典与本地 Whisper 的用户 | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.7/Slushay-Setup-1.0.7-Lite.exe) |
-| **`SHA256SUMS.txt`** | < 1 KB | 完整性校验码（可选核验） | [🔍 查看校验码](https://github.com/Vania-YUE/slushay/releases/download/v1.0.7/SHA256SUMS.txt) |
+| **`Full` 完整版** *(推荐)* | **252.5 MiB** | **俄语学习者首选**：内置独立 Python 3.12 + 82 万条离线俄语重音/释义词典 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 Whisper base 多语种转写模型 | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.8/Slushay-Setup-1.0.8-Full.exe) |
+| **`Lite` 轻量版** | **60.5 MiB** | 体积更小：适合主学西班牙语/英语，或习惯配云端 API、不需要内置离线俄语词典与本地 Whisper 的用户 | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.8/Slushay-Setup-1.0.8-Lite.exe) |
+| **`SHA256SUMS.txt`** | < 1 KB | 完整性校验码（可选核验） | [🔍 查看校验码](https://github.com/Vania-YUE/slushay/releases/download/v1.0.8/SHA256SUMS.txt) |
 
 <details>
 <summary><strong>🛡️ 首次安装遇到 Windows SmartScreen 蓝屏提示怎么办？ / Windows SmartScreen Guide</strong></summary>
@@ -304,9 +304,9 @@ flowchart LR
 </details>
 
 <details>
-<summary><strong>2. 为什么 Full 安装包首次用离线语音识别还会下载一次模型？</strong></summary>
+<summary><strong>2. 导入没有字幕的视频，需要另外下载模型吗？</strong></summary>
 
-`Full` 版已内置 `faster-whisper` 运行引擎，但 145 MB 的 Whisper `base` 神经网络权重按需在你首次处理「完全无字幕视频」时自动下载并缓存一次，避免让不需要语音转写的用户白白多下载体积。
+从 v1.0.8 起，Windows Full 内置 Whisper `base` 多语种模型。找不到匹配的字幕且能获取公开音轨时，可直接本地转写。Lite 不含本地转写模型。B 站 SESSDATA 为可选项，仅在平台要求登录时需要。对于多语种对话，自动识别可能只识别出主要语言。
 
 </details>
 

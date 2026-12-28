@@ -81,8 +81,7 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
   const missingCount =
     (showRuStress ? 1 : 0) +
     (showDictItem ? 1 : 0) +
-    (tr?.mode === 'disabled' ? 1 : 0) +
-    (!compact && !bili?.configured ? 1 : 0);
+    (tr?.mode === 'disabled' ? 1 : 0);
 
   if (!showRuStress && !showDictItem && !showTranslationItem && !showBiliItem && !anyBusy) {
     return null;
@@ -150,7 +149,7 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
       const saved = await api.updateBilibiliSettings({ sessdata: trimmed });
       setBiliInput('');
       setBiliGuideOpen(false);
-      setBiliSuccess(`已保存 B 站 SESSDATA（${saved.masked}），现在可直接粘贴 B 站链接导入！`);
+      setBiliSuccess(`已保存 B 站 SESSDATA（${saved.masked}），可重新尝试导入。`);
       const next = await api.getSystemReadiness();
       onReadinessChange(next);
     } catch (err) {
@@ -167,7 +166,6 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
     else if (orBusy) summaryBits.push(`OpenRussian ${openrussian?.progress ?? 0}%`);
     else summaryBits.push('缺离线词库');
   }
-  if (!compact && !bili?.configured) summaryBits.push('未配 B 站 SESSDATA');
   if (tr?.mode === 'disabled') summaryBits.push('翻译未启用');
   else if (tr?.mode === 'builtin_free') summaryBits.push('免费兜底翻译');
 
@@ -310,7 +308,7 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                     <strong>B 站字幕配置（SESSDATA）</strong>：
                     {biliSuccess
                       ? biliSuccess
-                      : '未配置，导入 B 站 CC 字幕时需填写'}
+                      : '可选，仅在字幕提示需要登录时配置'}
                   </span>
                 </div>
                 {!bili?.configured && (
@@ -330,7 +328,7 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                       aria-expanded={biliGuideOpen}
                       onClick={() => setBiliGuideOpen((v) => !v)}
                     >
-                      {biliGuideOpen ? '收起配置' : '30 秒一站式配置'}
+                      {biliGuideOpen ? '收起配置' : '登录配置'}
                     </button>
                   </div>
                 )}

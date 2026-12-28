@@ -45,7 +45,6 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   const [busy, setBusy] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [localError, setLocalError] = useState('');
-  const sawDisconnectRef = useRef(false);
   const barRef = useRef<HTMLElement | null>(null);
 
   const isActive = Boolean(status && ACTIVE_STATES.has(status.state));
@@ -66,6 +65,11 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
       api
         .getAppUpdate(false)
         .then((next) => {
+          if (status.target_version && next.current_version === status.target_version &&
+              status.current_version !== next.current_version) {
+            window.location.reload();
+            return;
+          }
           onStatusChange(next);
         })
         .catch(() => {
@@ -77,30 +81,28 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
 
   // Wait for silent upgrade to stop old server & bring up the new version, then reload cleanly
   useEffect(() => {
-    if (!isRestarting) {
-      sawDisconnectRef.current = false;
-      return;
-    }
+    if (!isRestarting) return;
     let cancelled = false;
     const startedAt = Date.now();
     const timer = window.setInterval(async () => {
       if (cancelled) return;
+      if (Date.now() - startedAt > 300000) {
+        window.clearInterval(timer);
+        setLocalError('暂未确认新版启动，请从桌面打开 Слушай 并检查版本。');
+        return;
+      }
       try {
         const res = await fetch(resolveApiUrl('/api/health'), { cache: 'no-store' });
-        if (!res.ok) {
-          sawDisconnectRef.current = true;
-          return;
-        }
+        if (!res.ok || cancelled) return;
         const data = (await res.json()) as { status?: string; version?: string };
         const upgraded = Boolean(targetVersion && data.version === targetVersion);
-        const reconnected = sawDisconnectRef.current && Date.now() - startedAt > 3000;
-        if (data.status === 'ok' && (upgraded || reconnected)) {
+        if (!cancelled && data.status === 'ok' && upgraded) {
           setReloading(true);
           window.clearInterval(timer);
           window.setTimeout(() => window.location.reload(), 600);
         }
       } catch {
-        sawDisconnectRef.current = true;
+        // Expected while the installer replaces the backend.
       }
     }, 1200);
     return () => {

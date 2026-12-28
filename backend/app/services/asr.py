@@ -67,8 +67,19 @@ def _detect_asr_device() -> tuple[str, str]:
     return "cpu", "int8"
 
 
+def _bundled_model(size: str) -> Path | None:
+    path = Path(__file__).resolve().parents[3] / "data" / "whisper-base"
+    if size == "base" and all((path / name).is_file() for name in (
+        "config.json", "model.bin", "tokenizer.json", "vocabulary.txt",
+    )):
+        return path
+    return None
+
+
 def _is_model_cached(model_size: str) -> bool:
     """Check whether faster-whisper CTranslate2 model is already cached locally without downloading."""
+    if _bundled_model(model_size):
+        return True
     try:
         from huggingface_hub import try_to_load_from_cache
 
@@ -127,26 +138,27 @@ def get_whisper_model(model_size: str | None = None):
         except ImportError as exc:
             raise TranscriptionUnavailableError("本地语音转写模块 (faster-whisper) 未安装") from exc
 
-        if not os.environ.get("HF_ENDPOINT") and not _is_huggingface_reachable(timeout=4.0):
+        model_path = str(_bundled_model(size) or size)
+        if model_path == size and not os.environ.get("HF_ENDPOINT") and not _is_huggingface_reachable(timeout=4.0):
             _apply_hf_mirror()
 
         device, compute_type = _detect_asr_device()
         threads = min(8, max(2, os.cpu_count() or 4))
         last_exc: Exception | None = None
         try:
-            model = WhisperModel(size, device=device, compute_type=compute_type, cpu_threads=threads)
+            model = WhisperModel(model_path, device=device, compute_type=compute_type, cpu_threads=threads)
         except Exception as exc:
             last_exc = exc
             model = None
             if device != "cpu":
                 try:
-                    model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
+                    model = WhisperModel(model_path, device="cpu", compute_type="int8", cpu_threads=threads)
                 except Exception as exc_cpu:
                     last_exc = exc_cpu
-            if model is None and not os.environ.get("HF_ENDPOINT"):
+            if model is None and model_path == size and not os.environ.get("HF_ENDPOINT"):
                 _apply_hf_mirror()
                 try:
-                    model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads)
+                    model = WhisperModel(model_path, device="cpu", compute_type="int8", cpu_threads=threads)
                 except Exception as exc_mirror:
                     last_exc = exc_mirror
             if model is None:

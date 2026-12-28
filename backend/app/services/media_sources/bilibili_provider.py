@@ -294,6 +294,11 @@ class BilibiliProvider(GenericProvider):
             raise BilibiliRequestBlockedError("B 站接口返回格式异常（非 JSON 对象），请稍后重试。")
         code = payload.get("code")
         if code is not None and code != 0:
+            # Guest account status is distinct from player/subtitle authorization.
+            if code == -101 and parts.path == "/x/web-interface/nav":
+                data = payload.get("data")
+                if isinstance(data, dict) and data.get("wbi_img"):
+                    return payload
             if code == -101:
                 raise BilibiliLoginRequiredError(
                     "B 站接口需要登录（code=-101），请在「设置 → 字幕」配置 B 站 SESSDATA 后重试。"
@@ -369,7 +374,7 @@ class BilibiliProvider(GenericProvider):
         avail_codes: set[str] = set()
         raw_matched: list[tuple[dict, str, bool]] = []
         for track in tracks:
-            lan = str(track.get("lan") or "")
+            lan = str(track.get("lan") or "").strip().lower().replace("_", "-")
             is_ai = lan.startswith("ai-")
             code = lan.removeprefix("ai-").split("-")[0]
             if code not in ({"ru", "es", "en"} if lang == "auto" else {lang}):
@@ -379,6 +384,8 @@ class BilibiliProvider(GenericProvider):
                 continue
             avail_codes.add(code)
             raw_matched.append((track, code, is_ai))
+        if not raw_matched and pdata.get("need_login_subtitle") and not get_effective_bilibili_sessdata():
+            raise BilibiliLoginRequiredError("该 B 站视频的 CC 字幕需要登录，请在「设置 → 字幕」配置 B 站 SESSDATA。")
         target_hint = ""
         if lang == "auto" and len(avail_codes) > 1:
             from app.services import youtube_panel

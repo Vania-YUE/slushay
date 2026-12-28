@@ -196,7 +196,10 @@ def main() -> int:
                 "-c",
                 "import sys; sys.path.insert(0, r'" + str(stage / "backend") + "'); "
                 "from websockets.sync.client import connect; "
-                "from app.services import youtube_panel as yp, updater; "
+                "from app.services import youtube_panel as yp, updater, asr; "
+                "assert updater.get_current_version() == updater._read_build_meta()['version']; "
+                "assert bool(asr._bundled_model('base')) == " + str(args.variant == 'Full') + "; "
+                "asr.get_whisper_model('base') if asr._bundled_model('base') else None; "
                 "assert callable(yp.find_browser_executable); "
                 "info = updater.get_runtime_install_info(); "
                 "assert info['install_mode'] == 'windows_installer' and info['can_auto_update'] is True, info; "
@@ -206,7 +209,7 @@ def main() -> int:
             env=env,
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=45,
             check=False,
         )
         assert panel_check.returncode == 0, f"CDP panel / updater check failed: {panel_check.stderr}"
@@ -230,7 +233,7 @@ def main() -> int:
         return 0
     finally:
         subprocess.run(
-            [str(python_exe), str(launcher), "--stop"],
+            [str(launch_exe), str(launcher), "--stop"],
             cwd=str(stage),
             env=env,
             stdout=subprocess.DEVNULL,

@@ -184,7 +184,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (next.ignored) {
           setUpdateHint(`发现新版本 v${next.latest_version}（当前已忽略）`);
         } else {
-          setUpdateHint(`发现新版本 v${next.latest_version}，可直接在右下角点击「现在更新」`);
+          setUpdateHint(`发现新版本 v${next.latest_version}，可直接在顶部点击「现在更新」`);
         }
       } else {
         setUpdateHint(`已是最新版本 v${next.current_version}`);
@@ -800,7 +800,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="font-medium" htmlFor="bilibili-sessdata">
-                    B 站登录凭据（SESSDATA）
+                    B 站登录凭据（可选，仅限需要登录的字幕）
                   </label>
                   <div className="flex items-center gap-2">
                     <a
@@ -970,7 +970,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className="font-medium">应用版本与更新</div>
                       <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                        当前 v{updateStatus?.current_version || '1.0.6'}
+                        {updateStatus ? `当前 v${updateStatus.current_version}` : '正在读取版本…'}
+                        {updateStatus?.checked && !updateStatus.update_available && ' · 已是最新版本'}
                         {updateStatus?.ignored && updateStatus.update_available
                           ? ` · 已忽略 v${updateStatus.latest_version}`
                           : ''}

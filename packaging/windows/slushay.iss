@@ -57,7 +57,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a Desktop shortcut / 创建桌面快捷方式"; GroupDescription: "Additional icons / 快捷方式:"
 
 [Files]
-Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Older --stop kills the installer itself (taskkill /T). Run the new stop code before replacing files.
+Source: "{#StageDir}\launcher\slushay_desktop.py"; DestName: "stop_upgrade.py"; Flags: dontcopy
+Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "__pycache__,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+#if Variant == "Full"
+[InstallDelete]
+Type: files; Name: "{app}\lite.marker"
+#endif
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"""; WorkingDir: "{app}"; IconFilename: "{app}\slushay.ico"; Comment: "Local-first Russian & Spanish intensive listening workbench"
@@ -68,7 +75,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Paramete
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"""; WorkingDir: "{app}"; Description: "Launch {#AppName} now / 立即启动 {#AppName}"; Flags: nowait postinstall skipifsilent
 ; Auto-relaunch silently when triggered by in-app one-click update (/SILENT) so the open browser tab reloads seamlessly
-Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"" --no-browser"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"""; WorkingDir: "{app}"; Flags: nowait skipifnotsilent
 
 [UninstallRun]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\launcher\slushay_desktop.py"" --stop"; WorkingDir: "{app}"; Flags: runhidden; RunOnceId: "StopSlushayBeforeUninstall"
@@ -84,7 +91,9 @@ begin
   LauncherPath := ExpandConstant('{app}\launcher\slushay_desktop.py');
   if FileExists(PyPath) and FileExists(LauncherPath) then
   begin
-    Exec(PyPath, '"' + LauncherPath + '" --stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    ExtractTemporaryFile('stop_upgrade.py');
+    if not Exec(PyPath, '-I "' + ExpandConstant('{tmp}\stop_upgrade.py') + '" --stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+      RaiseException('Please close Slushay and retry setup.');
     Sleep(500);
   end;
 end;

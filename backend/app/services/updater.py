@@ -65,7 +65,7 @@ def _read_build_meta() -> dict[str, Any]:
     for candidate in (ROOT_DIR / "build_meta.json", Path(__file__).resolve().parents[3] / "build_meta.json"):
         if candidate.is_file():
             try:
-                data = json.loads(candidate.read_text(encoding="utf-8"))
+                data = json.loads(candidate.read_text(encoding="utf-8-sig"))
                 if isinstance(data, dict):
                     return data
             except Exception:
@@ -86,7 +86,7 @@ def _detect_git_tag_version() -> str:
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        res = subprocess.run(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"], **kwargs)
+        res = subprocess.run(["git", "describe", "--tags", "--exact-match", "--match", "v[0-9]*"], **kwargs)
         if res.returncode == 0 and res.stdout.strip():
             ver = normalize_version(res.stdout.strip())
             if parse_semver(ver):

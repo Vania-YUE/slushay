@@ -109,7 +109,7 @@ def test_dedicated_youtube_proxy_settings_validation_and_session(tmp_path: Path,
     assert r_clear.json()["youtube_proxy"] == ""
 
 
-def test_word_stream_falls_back_to_ytdlp_on_potoken_and_stops_on_429(tmp_path: Path, monkeypatch):
+def test_word_stream_falls_back_only_when_unrestricted(tmp_path: Path, monkeypatch):
     _setup_isolated_db(tmp_path, monkeypatch)
     ytdlp_calls = []
 
@@ -126,7 +126,7 @@ def test_word_stream_falls_back_to_ytdlp_on_potoken_and_stops_on_429(tmp_path: P
 
     monkeypatch.setattr(yt_svc, "YouTubeTranscriptApi", FakeApi)
 
-    # Case 1: PoTokenRequired -> falls back to yt-dlp word stream
+    # An explicit verification challenge stops optional enrichment.
     def fake_fetch_potoken(*args, **kwargs):
         raise yt_svc.PoTokenRequired("AbCdEfGhIjK")
 
@@ -139,6 +139,12 @@ def test_word_stream_falls_back_to_ytdlp_on_potoken_and_stops_on_429(tmp_path: P
 
     st1: dict = {}
     words = yt_svc.retrieve_asr_word_stream("AbCdEfGhIjK", "en", status_out=st1, allow_in_pytest=True)
+    assert words == []
+    assert st1["error_code"] == "REQUEST_BLOCKED"
+    assert not ytdlp_calls
+
+    # A successful public listing without matching word timings can still fall back.
+    words = yt_svc.retrieve_asr_word_stream("AbCdEfGhIjK", "ru", allow_in_pytest=True)
     assert len(words) == 1
     assert len(ytdlp_calls) == 1
 

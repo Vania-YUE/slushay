@@ -769,7 +769,7 @@
   .study .study-tools > div:first-child {min-width:32px;flex:1 1 32px}
   .study .study-tools > div:first-child input {height:38px}
   .study .study-tools > div:first-child:focus-within {flex-basis:100%;max-width:100%}
-  .study .study-tools > select {width:clamp(92px,27vw,118px);font-size:12.5px;padding:0 24px 0 10px;background-position:right 8px center}
+  .study .study-tools > select {width:clamp(84px,calc(100vw - 274px),118px);font-size:12.5px;padding:0 24px 0 10px;background-position:right 8px center}
   .study .study-tools:not(:has(.study-menu)) > [aria-label="盲听"] {display:none}
   .study .study-tools [aria-label="字幕偏移微调"] button {padding-inline:4px;min-width:38px}
   .study .sample-help {display:flex;flex-wrap:wrap;gap:0 6px;padding:5px 12px 2px;font-size:12px;line-height:1.5}

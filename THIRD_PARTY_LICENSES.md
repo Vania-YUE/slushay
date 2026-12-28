@@ -45,6 +45,7 @@ All bundled fonts are distributed offline under the **SIL Open Font License 1.1 
 - **youtube-transcript-api** — MIT License
 - **yt-dlp** — The Unlicense
 - **faster-whisper** — MIT License
+- **[Whisper base](https://huggingface.co/Systran/faster-whisper-base)** (Windows Full) — MIT, © 2022 OpenAI. See `data/whisper-base/WHISPER-LICENSE.txt`.
 - **PyAV (`av`)** — BSD 3-Clause License
 - **PyJWT** — MIT License
 - **pwdlib** — MIT License

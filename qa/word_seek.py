@@ -33,6 +33,12 @@ def check():
         if url.path.startswith("/api/"):
             fixtures = {
                 "/api/auth/me": {"id": 1, "username": "admin", "role": "admin"},
+                "/api/system/readiness": {
+                    "ru_stress_lexicon": {"installed": True},
+                    "offline_dicts": {"dabruks": {"installed": True}, "openrussian": {"installed": True}},
+                    "translation": {"has_ai_provider": True},
+                    "bilibili": {"configured": False},
+                },
                 "/api/videos": [lesson["video"]],
                 f"/api/videos/{lesson['video']['id']}": lesson,
                 "/api/nlp/analyze": {"candidates": [], "dictionaries": [], "paradigm": []},

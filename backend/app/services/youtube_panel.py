@@ -519,18 +519,27 @@ def _parse_playwright_proxy(proxy_url: str) -> dict[str, str] | None:
     return cfg
 
 
+def _connect_local_browser(url, **kwargs):
+    # websockets 15+ inherits system proxies, even for loopback on some Windows setups.
+    from inspect import signature
+    from websockets.sync.client import connect
+
+    if "proxy" in signature(connect).parameters:
+        kwargs["proxy"] = None
+    return connect(url, **kwargs)
+
+
 class _CdpPage:
     """Minimal synchronous Chrome DevTools Protocol page client (zero Playwright dependency)."""
 
     def __init__(self, browser: "_CdpBrowser", target_id: str, locale: str, proxy_auth: tuple[str, str] | None):
-        from websockets.sync.client import connect
 
         self._browser = browser
         self._target_id = target_id
         self._locale = locale
         self._proxy_auth = proxy_auth
         self._seq = 0
-        self._ws = connect(
+        self._ws = _connect_local_browser(
             f"ws://127.0.0.1:{browser.port}/devtools/page/{target_id}",
             open_timeout=10,
             max_size=32 * 1024 * 1024,
@@ -706,7 +715,6 @@ class _CdpBrowser:
     """Ephemeral headless Chrome/Edge browser controlled over local CDP."""
 
     def __init__(self, executable: str):
-        from websockets.sync.client import connect
 
         self._tmp_dir = Path(tempfile.mkdtemp(prefix="slushay-panel-"))
         self._seq = 0
@@ -762,7 +770,7 @@ class _CdpBrowser:
                 raise TimeoutError("等待本机浏览器调试端口超时")
             self.port = int(lines[0].strip())
             ws_path = lines[1].strip()
-            self._ws = connect(
+            self._ws = _connect_local_browser(
                 f"ws://127.0.0.1:{self.port}{ws_path}",
                 open_timeout=8,
                 max_size=32 * 1024 * 1024,
@@ -1086,7 +1094,9 @@ def _resolve_panel_auto_lang(
             return meta_guess
         if guessed_title in ("ru", "es") and guessed_title in manual_codes:
             return guessed_title
-        if pref in ("ru", "es") and pref in manual_codes and guessed_title != "en":
+        if guessed_sample == "ru" and "ru" in manual_codes:
+            return "ru"
+        if pref in ("ru", "es") and pref in manual_codes and not guessed_title:
             return pref
         if current_lang in manual_codes and guessed_title == current_lang:
             return current_lang
@@ -1106,13 +1116,12 @@ def _resolve_panel_auto_lang(
             preferred_lang=pref,
         )
 
+    # With no selectable tracks, the title may just be localized to the UI locale.
+    if guessed_sample in supported:
+        return guessed_sample
     meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description)
     if meta_guess in ("ru", "es"):
         return meta_guess
-    if guessed_title in ("ru", "es") and guessed_sample == "en":
-        return guessed_title
-    if guessed_sample in supported:
-        return guessed_sample
     if current_lang in supported:
         return current_lang
     return _detect_auto_lang(
@@ -1711,6 +1720,12 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled, preferred_la
     if lang == "auto":
         sample_rows = _extract_rows()[:30]
         sample_text = " ".join(r[1] for r in sample_rows if r and len(r) > 1 and r[1])
+        if not sample_text:
+            for payload in reversed(page.panel_json_payloads):
+                segments = extract_panel_segments_from_json(payload)
+                if segments:
+                    sample_text = " ".join(row[2] for row in segments[:30])
+                    break
         effective_lang = _resolve_panel_auto_lang(
             raw_tracks,
             effective_lang,

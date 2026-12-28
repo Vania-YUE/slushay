@@ -214,3 +214,12 @@ def test_macos_updater_detects_release_without_windows_exe_and_guides_upgrade(
     detail = resp.json().get("detail", "")
     assert "macOS" in detail and "install_macos.sh" in detail
 
+
+
+def test_windows_build_version_survives_powershell_bom(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "ROOT_DIR", tmp_path)
+    monkeypatch.delenv("SLUSHAY_APP_VERSION", raising=False)
+    (tmp_path / "build_meta.json").write_text(
+        '{"version":"8.2.1","install_mode":"windows_installer","variant":"Lite"}', encoding="utf-8-sig"
+    )
+    assert updater.get_current_version() == "8.2.1"

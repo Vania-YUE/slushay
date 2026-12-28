@@ -550,3 +550,21 @@ def test_bundled_dicts_dir_fallback_for_packaged_windows_installer(tmp_path, mon
     with pytest.raises(ValueError, match="不支持删除"):
         local_dicts.delete_pack("dabruks")
     assert fake_db.exists()
+
+
+def test_guest_navigation_metadata_is_not_player_permission(monkeypatch):
+    from app.services.media_sources import bilibili_provider as bili
+
+    provider = BilibiliProvider()
+    monkeypatch.setattr(provider, "_get_buvid_cookies", lambda *_: {})
+    monkeypatch.setattr(bili, "validate_public_url", lambda url: url)
+    response = requests.Response()
+    response.status_code = 200
+    response._content = b'{"code":-101,"data":{"wbi_img":{"img_url":"public"}}}'
+    monkeypatch.setattr(requests.Session, "get", lambda *a, **kw: response)
+    assert provider._request_json("https://api.bilibili.com/x/web-interface/nav", {}, "")["data"]["wbi_img"]
+    with pytest.raises(bili.BilibiliLoginRequiredError):
+        provider._request_json("https://api.bilibili.com/x/player/wbi/v2", {}, "")
+    response._content = b'{"code":-101}'
+    with pytest.raises(bili.BilibiliLoginRequiredError):
+        provider._request_json("https://api.bilibili.com/x/web-interface/nav", {}, "")

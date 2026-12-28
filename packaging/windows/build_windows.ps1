@@ -184,6 +184,19 @@ function Build-Variant([string]$TargetVariant, [string]$UvExe, [string]$Standalo
     Set-Content -Path (Join-Path $stageDir "build_meta.json") -Value $buildMeta -Encoding UTF8
     if ($TargetVariant -eq "Full") {
         Ensure-Lexicons $UvExe
+        # Pin the multilingual model. Copy only runtime assets, never user cache metadata.
+        $modelDir = Join-Path $stageDir "data\whisper-base"
+        New-Item -ItemType Directory -Force -Path $modelDir | Out-Null
+        $modelFiles = @("config.json", "model.bin", "tokenizer.json", "vocabulary.txt")
+        $snapshot = & $stagePyExe -c "from huggingface_hub import snapshot_download; print(snapshot_download('Systran/faster-whisper-base',revision='ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66',allow_patterns=['config.json','model.bin','tokenizer.json','vocabulary.txt']))"
+        if ($LASTEXITCODE -ne 0) { throw "Whisper base model unavailable" }
+        foreach ($file in $modelFiles) {
+            Copy-Item -LiteralPath (Join-Path $snapshot $file) -Destination $modelDir
+        }
+        if ((Get-FileHash (Join-Path $modelDir "model.bin")).Hash -ne "D01C3014881C9C6F3133C182F3D2887EB6CA1C789A7538C5C007196857A0A6A9") {
+            throw "Unexpected Whisper base model hash"
+        }
+        Copy-Item -LiteralPath (Join-Path $PackRoot "WHISPER-LICENSE.txt") -Destination $modelDir
         Copy-Item -Path (Join-Path $RepoRoot "data\ru_stress_lexicon.db") -Destination (Join-Path $stageDir "data\ru_stress_lexicon.db") -Force
         Copy-Item -Path (Join-Path $RepoRoot "data\ru_gloss_lexicon.db") -Destination (Join-Path $stageDir "data\ru_gloss_lexicon.db") -Force
         $srcDicts = Join-Path $RepoRoot "data\dicts"
