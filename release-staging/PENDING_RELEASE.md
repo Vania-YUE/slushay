@@ -8,6 +8,7 @@
 ## Features / 新增功能
 <!-- 格式：- [YYYY-MM-DD] (<short-sha>) 简明面向用户说明（涉及模块） -->
 - [2026-12-29] (7a87760) 首页和精听台新增苏联构成主义与黑白 35mm 电影主题，可独立选择并记住视频封面滤镜，支持减少动态效果（frontend/src/theme、LibraryView、WorkbenchView、Brand）。
+- [2026-12-29] (55f0dd2) 电影主题的 12 格胶片可点击播放三部电影的无声原片片段，隐藏深浅色切换键；构成主义横幅新增双人喇叭和俄语飞字（ThemeToggleButton、Appearance、theme/reels）。
 
 ## Improvements / 体验与界面优化
 - [2026-12-29] (1c0d14d) 重绘构成主义海报与 35mm 电影主题，新增人像拼贴、12 格原创电影画面、逐字笔画与默片字幕卡动效，支持减少动态效果（Brand、Appearance、editions.css）。
