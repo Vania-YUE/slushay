@@ -131,7 +131,14 @@ export const api = {
       throw err;
     }
   },
-  createVideo: (payload: { url: string; title?: string; channel?: string; duration_ms?: number; language_code?: LearningLanguage | 'auto' }) =>
+  createVideo: (payload: {
+    url: string;
+    title?: string;
+    channel?: string;
+    duration_ms?: number;
+    language_code?: LearningLanguage | 'auto';
+    preferred_language?: LearningLanguage;
+  }) =>
     request<VideoItem>('/api/videos', { method: 'POST', body: JSON.stringify(payload) }),
   resolveVideoMeta: (url: string, signal?: AbortSignal) =>
     request<ResolvedVideoMeta>(`/api/videos/resolve-meta?url=${encodeURIComponent(url)}`, { signal }),

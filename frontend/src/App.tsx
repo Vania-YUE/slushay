@@ -76,6 +76,7 @@ export function App({ user }: { user: Account }) {
   const [incomingShare, setIncomingShare] = useState<{ id: number; text: string } | null>(null);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const lastNotifiedVersionRef = React.useRef('');
 
   const [dark, setDark] = useState<boolean>(readInitialDark);
   const darkRef = React.useRef(dark);
@@ -214,22 +215,49 @@ export function App({ user }: { user: Account }) {
     setTourOpen(true);
   }, []);
 
+  const handleUpdateStatusChange = useCallback((next: AppUpdateStatus) => {
+    setUpdateStatus(next);
+    if (
+      next.update_available &&
+      !next.ignored &&
+      next.latest_version &&
+      next.latest_version !== lastNotifiedVersionRef.current
+    ) {
+      lastNotifiedVersionRef.current = next.latest_version;
+      setUpdateBannerDismissed(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (user.role !== 'admin') return;
     let active = true;
-    const timer = window.setTimeout(() => {
+    let lastCheckedAt = 0;
+
+    const runCheck = () => {
+      lastCheckedAt = Date.now();
       api
         .getAppUpdate(false)
         .then((res) => {
-          if (active) setUpdateStatus(res);
+          if (active) handleUpdateStatusChange(res);
         })
         .catch(() => {});
-    }, 1500);
+    };
+
+    const initialTimer = window.setTimeout(runCheck, 800);
+    const intervalTimer = window.setInterval(runCheck, 10 * 60 * 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastCheckedAt > 3 * 60 * 1000) {
+        runCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       active = false;
-      window.clearTimeout(timer);
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [user.role]);
+  }, [user.role, handleUpdateStatusChange]);
 
   const handleSelectLanguage = useCallback((lang: LearningLanguage) => {
     if (lang === 'ru' || lang === 'en' || lang === 'es') {
@@ -290,6 +318,14 @@ export function App({ user }: { user: Account }) {
 
   return (
     <>
+      {user.role === 'admin' && (
+        <UpdateBanner
+          status={updateStatus}
+          dismissed={updateBannerDismissed}
+          onStatusChange={handleUpdateStatusChange}
+          onDismissSession={() => setUpdateBannerDismissed(true)}
+        />
+      )}
       {networkError && <button className="server-warning" onClick={() => {refreshLanguages(); refreshVideos();}}>本地服务连接失败，点击重试</button>}
       <Tooltips/>
       {activeVideoId === null && booting ? <Skeleton/> : activeVideoId === null ? (
@@ -310,6 +346,9 @@ export function App({ user }: { user: Account }) {
           onRefresh={refreshVideos}
           readiness={readiness}
           onReadinessChange={setReadiness}
+          updateStatus={user.role === 'admin' ? updateStatus : null}
+          onUpdateStatusChange={handleUpdateStatusChange}
+          onRevealUpdateBanner={() => setUpdateBannerDismissed(false)}
           forceShelfSignal={forceShelfSignal}
           onStartTour={handleStartTour}
           onOpenSettings={(tab?: SettingsTab) => setSettingsTab(tab || 'account')}
@@ -334,6 +373,9 @@ export function App({ user }: { user: Account }) {
             splashLanded={splashBrandLanded}
             readiness={readiness}
             onReadinessChange={setReadiness}
+            updateStatus={user.role === 'admin' ? updateStatus : null}
+            onUpdateStatusChange={handleUpdateStatusChange}
+            onRevealUpdateBanner={() => setUpdateBannerDismissed(false)}
             onSyncLanguage={handleSelectLanguage}
             onToggleDark={handleToggleDark}
             onBack={() => {
@@ -397,14 +439,6 @@ export function App({ user }: { user: Account }) {
             }}
           />
         </Suspense>
-      )}
-
-      {user.role === 'admin' && !updateBannerDismissed && (
-        <UpdateBanner
-          status={updateStatus}
-          onStatusChange={setUpdateStatus}
-          onDismissSession={() => setUpdateBannerDismissed(true)}
-        />
       )}
 
       {showCorpus && (

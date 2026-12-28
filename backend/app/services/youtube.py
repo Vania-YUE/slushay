@@ -660,8 +660,10 @@ def _detect_auto_lang_from_yta(
     title: str = "",
     channel: str = "",
     description: str = "",
+    preferred_lang: str = "",
 ) -> str:
     """Detect spoken language from YouTube transcript tracks (ASR track first, disambiguated by metadata)."""
+    pref = preferred_lang if preferred_lang in SUPPORTED_LANGS else ""
     asr_codes: list[str] = []
     for t in tracks:
         if getattr(t, "is_generated", False):
@@ -676,6 +678,8 @@ def _detect_auto_lang_from_yta(
         )
         if meta_guess in asr_codes:
             return meta_guess
+        if pref and pref in asr_codes:
+            return pref
         guessed = youtube_panel._guess_text_language(title)
         if guessed in asr_codes:
             return guessed
@@ -693,6 +697,8 @@ def _detect_auto_lang_from_yta(
         )
         if meta_guess in manual_codes:
             return meta_guess
+        if pref and pref in manual_codes:
+            return pref
         guessed = youtube_panel._guess_text_language(title)
         if guessed in manual_codes:
             return guessed
@@ -722,8 +728,9 @@ def _detect_any_spoken_lang_from_yta(
     return ""
 
 
-def _detect_auto_lang_from_ytdlp(info: dict[str, Any]) -> str:
+def _detect_auto_lang_from_ytdlp(info: dict[str, Any], preferred_lang: str = "") -> str:
     """Detect spoken language from yt-dlp metadata (language field, then -orig automatic_captions, then subtitles)."""
+    pref = preferred_lang if preferred_lang in SUPPORTED_LANGS else ""
     meta_lang = base(str(info.get("language") or ""))
     if meta_lang in SUPPORTED_LANGS:
         return meta_lang
@@ -747,6 +754,8 @@ def _detect_auto_lang_from_ytdlp(info: dict[str, Any]) -> str:
             )
             if meta_guess in strict_orig:
                 return meta_guess
+            if pref and pref in strict_orig:
+                return pref
             guessed = youtube_panel._guess_text_language(title)
             if guessed in strict_orig:
                 return guessed
@@ -766,6 +775,8 @@ def _detect_auto_lang_from_ytdlp(info: dict[str, Any]) -> str:
             )
             if meta_guess in orig_codes:
                 return meta_guess
+            if pref and pref in orig_codes:
+                return pref
             guessed = youtube_panel._guess_text_language(title)
             if guessed in orig_codes:
                 return guessed
@@ -783,6 +794,8 @@ def _detect_auto_lang_from_ytdlp(info: dict[str, Any]) -> str:
             )
             if meta_guess in sub_codes:
                 return meta_guess
+            if pref and pref in sub_codes:
+                return pref
             guessed = youtube_panel._guess_text_language(title)
             if guessed in sub_codes:
                 return guessed
@@ -1429,7 +1442,8 @@ def _retrieve_via_ytdlp(
         return None
 
     detected_any = _detect_any_spoken_lang_from_ytdlp(info)
-    effective_lang = _detect_auto_lang_from_ytdlp(info) if lang == "auto" else lang
+    ctx_pref = str((_ACTIVE_JOB_CTX.get() or {}).get("preferred_lang") or "")
+    effective_lang = _detect_auto_lang_from_ytdlp(info, preferred_lang=ctx_pref) if lang == "auto" else lang
     if not effective_lang:
         return TrackBundle(
             video_id=yt_id,
@@ -1891,6 +1905,7 @@ def _probe_auto_lang_from_yta(
     *,
     proxy: str | None = None,
     allow_in_pytest: bool = False,
+    preferred_lang: str = "",
 ) -> tuple[str, dict[str, Any]]:
     """Fast, locale-neutral spoken-language probe via Innertube track metadata.
     Prevents watch-page `hl=en` defaults from selecting a translated English subtitle
@@ -1905,7 +1920,12 @@ def _probe_auto_lang_from_yta(
             tracks = list(YouTubeTranscriptApi(http_client=session).list(yt_id))
             if session.actual_id and session.actual_id != yt_id:
                 return "", {}
-            detected = _detect_auto_lang_from_yta(tracks, title=session.title, channel=session.channel or "")
+            detected = _detect_auto_lang_from_yta(
+                tracks,
+                title=session.title,
+                channel=session.channel or "",
+                preferred_lang=preferred_lang,
+            )
             meta = {
                 "title": session.title or "",
                 "channel": session.channel or "",
@@ -1928,6 +1948,9 @@ def retrieve(yt: str, lang: str):
     update_cb: Callable[[str, int, str], None] | None = ctx.get("update_cb")
     tracer: _JobTracer | None = ctx.get("tracer")
     allow_lang_reconcile = bool(ctx.get("allow_lang_reconcile", False))
+    preferred_lang = str(ctx.get("preferred_lang") or "")
+    hint_title = str(ctx.get("video_title") or "")
+    hint_channel = str(ctx.get("video_channel") or "")
     deadline = time.monotonic() + CAPTION_BUDGET_SEC
     lang_label = _lang_label(lang)
 
@@ -1935,10 +1958,11 @@ def retrieve(yt: str, lang: str):
         raise JobCancelled("cancelled")
     eff_proxy = get_effective_youtube_proxy()
     probed_meta: dict[str, Any] = {}
+    panel_pref_lang = preferred_lang
     if lang == "auto":
         if update_cb:
             update_cb("FETCHING_METADATA", 8, "正在识别视频原语言轨道…")
-        probed_lang, probed_meta = _probe_auto_lang_from_yta(yt, proxy=eff_proxy)
+        probed_lang, probed_meta = _probe_auto_lang_from_yta(yt, proxy=eff_proxy, preferred_lang=preferred_lang)
         if probed_lang in SUPPORTED_LANGS:
             lang = probed_lang
             lang_label = _lang_label(lang)
@@ -1951,15 +1975,31 @@ def retrieve(yt: str, lang: str):
                     language_code=probed_lang,
                     detail=f"自动识别视频原语言为 {probed_lang}（按原语言界面读取字幕）",
                 )
+        else:
+            meta_hint = youtube_panel._infer_spoken_lang_from_meta(
+                str(probed_meta.get("title") or hint_title),
+                channel=str(probed_meta.get("channel") or hint_channel),
+                available_langs=SUPPORTED_LANGS,
+            )
+            if meta_hint in SUPPORTED_LANGS:
+                panel_pref_lang = meta_hint
     if is_cancelled(job_id):
         raise JobCancelled("cancelled")
     if update_cb:
         update_cb("FETCHING_METADATA", 10, f"正在读取 YouTube 公开的{lang_label}文字记录…")
     try:
         def _call_read_panel(target_lang: str):
+            kwargs: dict[str, Any] = {}
             if eff_proxy:
-                return youtube_panel.read_panel(yt, target_lang, lambda: is_cancelled(job_id), proxy=eff_proxy)
-            return youtube_panel.read_panel(yt, target_lang, lambda: is_cancelled(job_id))
+                kwargs["proxy"] = eff_proxy
+            if target_lang == "auto" and panel_pref_lang in SUPPORTED_LANGS:
+                try:
+                    import inspect
+                    if "preferred_lang" in inspect.signature(youtube_panel.read_panel).parameters:
+                        kwargs["preferred_lang"] = panel_pref_lang
+                except (TypeError, ValueError):
+                    pass
+            return youtube_panel.read_panel(yt, target_lang, lambda: is_cancelled(job_id), **kwargs)
 
         try:
             cues, title, channel, duration, panel_track = _call_read_panel(lang)
@@ -1990,7 +2030,13 @@ def retrieve(yt: str, lang: str):
         track, generated, _ = panel_track
         effective_lang = base(track) if lang == "auto" else lang
         if effective_lang not in SUPPORTED_LANGS:
-            effective_lang = "en" if lang == "auto" else lang
+            cue_sample = " ".join(c.text for c in cues[:25])
+            cue_guess = youtube_panel._guess_text_language(cue_sample)
+            effective_lang = (
+                cue_guess
+                if cue_guess in SUPPORTED_LANGS
+                else (panel_pref_lang if panel_pref_lang in SUPPORTED_LANGS else ("en" if lang == "auto" else lang))
+            )
         if tracer:
             tracer.record("FETCHING_CAPTION_BODY", provider="youtube_panel", status="ok",
                           language_code=track, cues_count=len(cues), body_requested=True,
@@ -2088,7 +2134,11 @@ def retrieve(yt: str, lang: str):
             channel = session.channel or channel
 
             detected_spoken_lang = _detect_any_spoken_lang_from_yta(tracks, title=title, channel=channel)
-            p1_lang = _detect_auto_lang_from_yta(tracks, title=title, channel=channel) if lang == "auto" else lang
+            p1_lang = (
+                _detect_auto_lang_from_yta(tracks, title=title, channel=channel, preferred_lang=preferred_lang)
+                if lang == "auto"
+                else lang
+            )
             p1_lang_label = _lang_label(p1_lang or lang)
             ordered_candidates = select_original_language_track(tracks, p1_lang, yt) if p1_lang else []
             manual_cnt = sum(1 for t, _ in ordered_candidates if not t.is_generated)
@@ -2370,17 +2420,44 @@ def retrieve(yt: str, lang: str):
                 scaled = 38 + int(pct * 0.36)
                 update_cb("TRANSCRIBING", scaled, msg)
 
-        asr_lang = "en" if lang == "auto" else lang
+        # Never hardcode English when lang == 'auto' — let Whisper auto-detect spoken language
+        # (or honor clear Cyrillic/Spanish metadata cues) so Russian videos never turn into EN+ZH!
+        req_asr_lang = lang
+        if req_asr_lang == "auto":
+            meta_asr_guess = youtube_panel._infer_spoken_lang_from_meta(
+                title or hint_title,
+                channel=channel or hint_channel,
+                available_langs=SUPPORTED_LANGS,
+            )
+            if meta_asr_guess in SUPPORTED_LANGS:
+                req_asr_lang = meta_asr_guess
+        asr_lang_res: dict[str, Any] = {}
         raw_cues, words, dur_out, avg_conf = asr.transcribe_audio_with_whisper(
             audio_path,
-            asr_lang,
+            req_asr_lang,
             duration_ms=duration_ms,
             progress_cb=_asr_prog,
             cancel_check=lambda: is_cancelled(job_id),
+            language_result=asr_lang_res,
         )
         duration_ms = dur_out or duration_ms
         if not raw_cues or not words:
             raise CaptionFetchError("TRANSCRIPTION_UNAVAILABLE", "本地语音转写未能检测到可辨识的对应语言语音内容。")
+
+        if req_asr_lang == "auto":
+            det_asr = base(str(asr_lang_res.get("detected_language") or ""))
+            cue_sample = " ".join(c.text for c in raw_cues[:25])
+            cue_guess = youtube_panel._guess_text_language(cue_sample)
+            if det_asr in SUPPORTED_LANGS:
+                asr_lang = det_asr
+            elif cue_guess in SUPPORTED_LANGS:
+                asr_lang = cue_guess
+            elif preferred_lang in SUPPORTED_LANGS:
+                asr_lang = preferred_lang
+            else:
+                asr_lang = "en"
+        else:
+            asr_lang = req_asr_lang
 
         sentences = SemanticSentenceSegmenter(asr_lang).segment(raw_cues, words, strict_words=False)
         bundle = TrackBundle(
@@ -3182,12 +3259,23 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
         )
     allow_reconcile = (action == "full") and (not has_existing_sentences)
 
+    pref_lang = ""
+    try:
+        smeta = json.loads(video.get("source_meta_json") or "{}")
+        if isinstance(smeta, dict) and smeta.get("preferred_language") in SUPPORTED_LANGS:
+            pref_lang = str(smeta["preferred_language"])
+    except (TypeError, ValueError):
+        pass
+
     token = _ACTIVE_JOB_CTX.set(
         {
             "job_id": job,
             "update_cb": update_progress,
             "tracer": tracer,
             "allow_lang_reconcile": allow_reconcile,
+            "preferred_lang": pref_lang,
+            "video_title": str(video.get("title") or ""),
+            "video_channel": str(video.get("channel") or ""),
         }
     )
     basic_saved = False

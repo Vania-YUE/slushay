@@ -10,6 +10,7 @@ class VideoCreate(BaseModel):
     channel: str = Field(default="", max_length=120)
     duration_ms: int = 0
     language_code: Literal["auto", "ru", "en", "es"] = "ru"
+    preferred_language: Literal["", "ru", "en", "es"] = ""
 
 
 class VideoUpdate(BaseModel):

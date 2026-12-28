@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUpCircle, CheckCircle2, ExternalLink, RefreshCw, X } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowRight, CheckCircle2, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
 import { api } from '../api/client';
 import { resolveApiUrl } from '../api/session';
 import type { AppUpdateStatus } from '../types';
@@ -7,14 +7,38 @@ import './update-banner.css';
 
 interface UpdateBannerProps {
   status: AppUpdateStatus | null;
+  dismissed?: boolean;
   onStatusChange: (next: AppUpdateStatus) => void;
   onDismissSession: () => void;
 }
 
+export interface UpdateHeaderPillProps {
+  status: AppUpdateStatus | null;
+  onStatusChange: (next: AppUpdateStatus) => void;
+  onRevealBanner?: () => void;
+  compact?: boolean;
+}
+
 const ACTIVE_STATES = new Set(['downloading', 'verifying', 'installing', 'restarting']);
+
+function extractReleaseHighlight(notes: string): string {
+  if (!notes) return '';
+  const lines = notes
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[\s#>*\-•]+/, '').trim())
+    .filter((line) => line.length >= 4 && !/^sha256/i.test(line) && !/^https?:\/\//i.test(line));
+  return lines[0] || '';
+}
+
+export function isUpdateVisible(status: AppUpdateStatus | null): boolean {
+  if (!status) return false;
+  const isActive = ACTIVE_STATES.has(status.state);
+  return (status.update_available && !status.ignored) || isActive || status.state === 'done';
+}
 
 export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   status,
+  dismissed = false,
   onStatusChange,
   onDismissSession,
 }) => {
@@ -22,12 +46,20 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   const [reloading, setReloading] = useState(false);
   const [localError, setLocalError] = useState('');
   const sawDisconnectRef = useRef(false);
+  const barRef = useRef<HTMLElement | null>(null);
 
   const isActive = Boolean(status && ACTIVE_STATES.has(status.state));
   const isRestarting = status?.state === 'restarting';
   const targetVersion = status?.target_version || status?.latest_version || '';
+  const shouldShow = Boolean(
+    status &&
+      (((status.update_available && !status.ignored) && !dismissed) ||
+        isActive ||
+        status.state === 'done' ||
+        reloading),
+  );
 
-  // Poll backend progress while downloading / verifying / installing
+  // Poll backend progress while downloading / verifying / installing (stays active even if banner was dismissed)
   useEffect(() => {
     if (!status || !ACTIVE_STATES.has(status.state) || status.state === 'restarting') return;
     const timer = window.setInterval(() => {
@@ -77,9 +109,33 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
     };
   }, [isRestarting, targetVersion]);
 
-  if (!status) return null;
-  const shouldShow = (status.update_available && !status.ignored) || isActive || status.state === 'done';
-  if (!shouldShow) return null;
+  // Keep --update-topbar-h synced so fixed sidebar rail and 100dvh workbench never overlap or clip
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (!shouldShow || !barRef.current) {
+      root.style.removeProperty('--update-topbar-h');
+      return;
+    }
+    const el = barRef.current;
+    const syncHeight = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) root.style.setProperty('--update-topbar-h', `${h}px`);
+    };
+    syncHeight();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncHeight);
+      ro.observe(el);
+      return () => {
+        ro.disconnect();
+        root.style.removeProperty('--update-topbar-h');
+      };
+    }
+    return () => {
+      root.style.removeProperty('--update-topbar-h');
+    };
+  }, [shouldShow]);
+
+  if (!status || !shouldShow) return null;
 
   const handleApply = async () => {
     setLocalError('');
@@ -108,122 +164,222 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   };
 
   const errMsg = localError || status.error;
+  const highlight = extractReleaseHighlight(status.release_notes);
 
   return (
-    <aside className="update-toast" role="region" aria-label="应用更新通知">
-      <div className="update-toast-head">
-        <div className="update-toast-title-wrap">
-          <span className="update-toast-icon" aria-hidden="true">
-            {status.state === 'done' || reloading ? <CheckCircle2 size={15} /> : <ArrowUpCircle size={15} />}
-          </span>
-          <span className="update-toast-title">
-            {reloading
-              ? `已升级至 v${targetVersion}`
-              : status.state === 'done'
-                ? `更新已就绪 v${targetVersion}`
-                : `发现新版本 v${status.latest_version}`}
-          </span>
-          <span className="update-toast-current">当前 v{status.current_version}</span>
-        </div>
-        {!isActive && (
-          <button
-            type="button"
-            className="update-toast-close"
-            aria-label="暂时关闭更新提示"
-            onClick={onDismissSession}
-          >
-            <X size={15} />
-          </button>
-        )}
-      </div>
-
-      {!isActive && status.state !== 'done' && status.release_notes && (
-        <p className="update-toast-notes">{status.release_notes}</p>
-      )}
-
-      {(isActive || reloading) && (
-        <div className="update-toast-progress" aria-live="polite">
-          <div className="update-toast-bar-track">
-            <div
-              className="update-toast-bar-fill"
-              style={{ width: `${reloading ? 100 : Math.max(4, status.progress)}%` }}
-            />
-          </div>
-          <div className="update-toast-status">
-            <span>{reloading ? '新版本已启动，正在自动刷新页面…' : status.message || '正在准备更新…'}</span>
-            <span>{reloading ? '100%' : `${status.progress}%`}</span>
-          </div>
-        </div>
-      )}
-
-      {status.state === 'done' && status.message && (
-        <div className="update-toast-status" aria-live="polite">
-          <span>{status.message}</span>
-        </div>
-      )}
-
-      {errMsg && (
-        <p className="update-toast-error" role="alert">
-          {errMsg}
-        </p>
-      )}
-
-      {!isActive && !reloading && (
-        <div className="update-toast-actions">
-          {status.state === 'done' ? (
-            <button
-              type="button"
-              className="update-toast-primary"
-              onClick={() => window.location.reload()}
-            >
-              <RefreshCw size={13} />
-              刷新页面
-            </button>
-          ) : status.can_auto_update ? (
-            <button
-              type="button"
-              className="update-toast-primary"
-              disabled={busy}
-              onClick={() => void handleApply()}
-            >
-              {errMsg ? '重试更新' : '现在更新'}
-            </button>
+    <aside
+      ref={barRef}
+      className="update-topbar"
+      role="region"
+      aria-label="应用更新通知栏"
+      data-state={status.state}
+    >
+      <div className="update-topbar-inner">
+        <div className="update-topbar-lead">
+          {status.state === 'done' || reloading ? (
+            <span className="update-topbar-done-icon" aria-hidden="true">
+              <CheckCircle2 size={15} />
+            </span>
           ) : (
-            <a
-              href={status.release_url}
-              target="_blank"
-              rel="noreferrer"
-              className="update-toast-primary"
-            >
-              查看新版本
-              <ExternalLink size={12} />
-            </a>
+            <span className="update-topbar-dot" aria-hidden="true" />
           )}
 
-          {status.state !== 'done' && (
-            <button
-              type="button"
-              className="update-toast-secondary"
-              disabled={busy}
-              onClick={() => void handleIgnore()}
-            >
-              忽略此版本
-            </button>
-          )}
+          <span className="update-topbar-badge">
+            {reloading || status.state === 'done'
+              ? `v${targetVersion}`
+              : `新版本 v${status.latest_version}`}
+          </span>
 
-          {status.release_url && status.can_auto_update && (
-            <a
-              href={status.release_url}
-              target="_blank"
-              rel="noreferrer"
-              className="update-toast-link"
-            >
-              更新详情
-              <ExternalLink size={11} />
-            </a>
+          <span className="update-topbar-text">
+            {reloading
+              ? `已升级至 v${targetVersion}，正在自动刷新页面…`
+              : status.state === 'done'
+                ? status.message || `新版本 v${targetVersion} 已准备就绪，重启页面即可生效`
+                : isActive
+                  ? status.message || '正在下载并准备安装更新…'
+                  : highlight
+                    ? `当前 v${status.current_version} · ${highlight}`
+                    : `发现新版本 v${status.latest_version}（当前 v${status.current_version}），建议立即更新`}
+          </span>
+        </div>
+
+        {(isActive || reloading) && (
+          <div className="update-topbar-progress" aria-live="polite">
+            <div className="update-topbar-track">
+              <div
+                className="update-topbar-fill"
+                style={{ width: `${reloading ? 100 : Math.max(6, status.progress)}%` }}
+              />
+            </div>
+            <span className="update-topbar-pct">{reloading ? '100%' : `${status.progress}%`}</span>
+          </div>
+        )}
+
+        {errMsg && (
+          <span className="update-topbar-error" role="alert">
+            {errMsg}
+          </span>
+        )}
+
+        <div className="update-topbar-actions">
+          {!isActive && !reloading && (
+            <>
+              {status.state === 'done' ? (
+                <button
+                  type="button"
+                  className="update-blue-pill"
+                  onClick={() => window.location.reload()}
+                >
+                  <RefreshCw size={13} />
+                  <span>重启以更新</span>
+                  <ArrowRight size={14} aria-hidden="true" />
+                </button>
+              ) : status.can_auto_update ? (
+                <button
+                  type="button"
+                  className="update-blue-pill"
+                  disabled={busy}
+                  onClick={() => void handleApply()}
+                >
+                  {busy ? (
+                    <Loader2 size={13} className="update-spin" />
+                  ) : null}
+                  <span>{errMsg ? '重试更新' : '立即更新'}</span>
+                  <ArrowRight size={14} aria-hidden="true" />
+                </button>
+              ) : (
+                <a
+                  href={status.release_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="update-blue-pill"
+                >
+                  <span>下载更新</span>
+                  <ArrowRight size={14} aria-hidden="true" />
+                </a>
+              )}
+
+              {status.release_url && status.can_auto_update && status.state !== 'done' && (
+                <a
+                  href={status.release_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="update-topbar-link"
+                >
+                  <span>详情</span>
+                  <ExternalLink size={11} />
+                </a>
+              )}
+
+              {status.state !== 'done' && (
+                <button
+                  type="button"
+                  className="update-topbar-ghost"
+                  disabled={busy}
+                  onClick={() => void handleIgnore()}
+                >
+                  忽略
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="update-topbar-close"
+                aria-label="收起顶部更新通知栏"
+                title="收起通知栏（顶部蓝按钮仍保留）"
+                onClick={onDismissSession}
+              >
+                <X size={15} />
+              </button>
+            </>
           )}
         </div>
-      )}
+      </div>
     </aside>
+  );
+};
+
+export const UpdateHeaderPill: React.FC<UpdateHeaderPillProps> = ({
+  status,
+  onStatusChange,
+  onRevealBanner,
+  compact = false,
+}) => {
+  const [busy, setBusy] = useState(false);
+
+  if (!isUpdateVisible(status) || !status) return null;
+
+  const isActive = ACTIVE_STATES.has(status.state);
+  const targetVersion = status.target_version || status.latest_version || '';
+
+  const handleClick = async () => {
+    onRevealBanner?.();
+    if (status.state === 'done') {
+      window.location.reload();
+      return;
+    }
+    if (isActive || busy) return;
+    if (!status.can_auto_update) return;
+    setBusy(true);
+    try {
+      const next = await api.applyAppUpdate();
+      onStatusChange(next);
+    } catch {
+      // Error surfaces in top notification bar once revealed
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!isActive && status.state !== 'done' && !status.can_auto_update && status.release_url) {
+    return (
+      <a
+        href={status.release_url}
+        target="_blank"
+        rel="noreferrer"
+        className={`update-header-pill${compact ? ' is-compact' : ''}`}
+        aria-label={`更新到新版本 v${status.latest_version}`}
+        data-tip={`发现新版本 v${status.latest_version}（当前 v${status.current_version}），点击前往下载`}
+      >
+        <span>{compact ? `更新 v${status.latest_version}` : `更新 v${status.latest_version}`}</span>
+        <ArrowRight size={14} aria-hidden="true" />
+      </a>
+    );
+  }
+
+  let label = `更新 v${status.latest_version}`;
+  if (status.state === 'done') {
+    label = '重启以更新';
+  } else if (status.state === 'restarting') {
+    label = '正在重启…';
+  } else if (isActive) {
+    label = `更新中 ${status.progress}%`;
+  } else if (busy) {
+    label = '启动更新…';
+  } else if (!compact && status.can_auto_update) {
+    label = `更新至 v${status.latest_version}`;
+  }
+
+  return (
+    <button
+      type="button"
+      className={`update-header-pill${compact ? ' is-compact' : ''}`}
+      disabled={busy}
+      aria-label={
+        status.state === 'done'
+          ? `重启以更新至 v${targetVersion}`
+          : `一键更新至 v${status.latest_version}`
+      }
+      data-tip={
+        status.state === 'done'
+          ? `新版本 v${targetVersion} 已就绪，点击立即刷新重启`
+          : `发现新版本 v${status.latest_version}（当前 v${status.current_version}），点击立即更新`
+      }
+      onClick={() => void handleClick()}
+    >
+      {(isActive || busy) && <Loader2 size={13} className="update-spin" aria-hidden="true" />}
+      <span>{label}</span>
+      {!isActive && !busy && <ArrowRight size={14} aria-hidden="true" />}
+    </button>
   );
 };

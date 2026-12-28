@@ -101,6 +101,8 @@ _RU_HASHTAG_RE = re.compile(r"#(?:russianlanguage|learnrussian|russianpodcast|ru
 _ES_HASHTAG_RE = re.compile(r"#(?:spanishlanguage|learnspanish|spanishpodcast|spanish|español|espanol)\b", re.I)
 _RU_CHANNEL_RE = re.compile(r"\brussian\b|русск", re.I)
 _ES_CHANNEL_RE = re.compile(r"\bspanish\b|español|espanol", re.I)
+_RU_ZH_TAG_RE = re.compile(r"俄语|俄文|俄罗斯语|俄国")
+_ES_ZH_TAG_RE = re.compile(r"西语|西班牙语|西文")
 _SPOKEN_LEARNING_CTX_RE = re.compile(
     r"\b(?:conversation|conversations|dialogue|dialogues|dialog|podcast|radio|listening|"
     r"story|stories|vlog|interview|speech|learn|learning|comprehensible|easy|slow|real|"
@@ -117,14 +119,18 @@ def _infer_spoken_lang_from_meta(
     available_langs: list[str] | set[str] | None = None,
 ) -> str:
     """Infer spoken language ('ru', 'es', 'en') from title, channel, and description.
-    Handles language-learning channels that write English titles for Russian/Spanish
-    spoken videos while providing multi-language manual subtitles."""
+    Handles bilingual titles, Chinese-tagged learning videos, and language-learning
+    channels that write English titles for Russian/Spanish spoken videos."""
     avail = set(available_langs) if available_langs else {"ru", "es", "en"}
     title_s = (title or "").strip()
     channel_s = (channel or "").strip()
     desc_s = (description or "").strip()
 
-    # 1. Explicit script / language in title
+    # 1. Explicit script / language in title (including bilingual titles containing Cyrillic!)
+    if "ru" in avail and title_s:
+        ru_title_cnt = len(re.findall(r"[А-Яа-яЁё]", title_s))
+        if ru_title_cnt >= 4:
+            return "ru"
     title_guess = _guess_text_language(title_s)
     if title_guess in ("ru", "es") and title_guess in avail:
         return title_guess
@@ -138,7 +144,7 @@ def _infer_spoken_lang_from_meta(
         if _guess_text_language(desc_s) == "es":
             return "es"
 
-    # 3. Explicit spoken-content / language-learning metadata cues (when multi-track includes ru/es)
+    # 3. Explicit spoken-content / Chinese-tag / language-learning metadata cues
     ru_cue = False
     es_cue = False
     meta_blob = f"{title_s}\n{desc_s}"
@@ -146,6 +152,8 @@ def _infer_spoken_lang_from_meta(
         if (
             _RU_CHANNEL_RE.search(channel_s)
             or _RU_HASHTAG_RE.search(meta_blob)
+            or _RU_ZH_TAG_RE.search(title_s)
+            or _RU_ZH_TAG_RE.search(channel_s)
             or (re.search(r"\brussian\b", title_s, re.I) and _SPOKEN_LEARNING_CTX_RE.search(title_s))
         ):
             ru_cue = True
@@ -153,6 +161,8 @@ def _infer_spoken_lang_from_meta(
         if (
             _ES_CHANNEL_RE.search(channel_s)
             or _ES_HASHTAG_RE.search(meta_blob)
+            or _ES_ZH_TAG_RE.search(title_s)
+            or _ES_ZH_TAG_RE.search(channel_s)
             or (re.search(r"\b(?:spanish|español|espanol)\b", title_s, re.I) and _SPOKEN_LEARNING_CTX_RE.search(title_s))
         ):
             es_cue = True
@@ -863,7 +873,7 @@ def _serve_pages(queue: Queue):
                     return
             if job is None:
                 return
-            video_id, lang, proxy, cancelled, result = job
+            video_id, lang, proxy, cancelled, result, preferred_lang = job
             if not result.set_running_or_notify_cancel():
                 continue
             try:
@@ -874,9 +884,10 @@ def _serve_pages(queue: Queue):
                         pw.stop()
                     contexts.clear()
                     pw, browser = _open_guest()
-                ctx_key = (lang, proxy or "")
+                eff_locale_lang = preferred_lang if (lang == "auto" and preferred_lang in ("ru", "es", "en")) else lang
+                ctx_key = (eff_locale_lang, proxy or "")
                 if ctx_key not in contexts:
-                    locale = {"ru": "ru-RU", "es": "es-ES", "en": "en-US", "auto": "en-US"}.get(lang, "en-US")
+                    locale = {"ru": "ru-RU", "es": "es-ES", "en": "en-US", "auto": "en-US"}.get(eff_locale_lang, "en-US")
                     ctx_kwargs: dict = {"locale": locale}
                     pw_proxy = _parse_playwright_proxy(proxy)
                     if pw_proxy:
@@ -884,7 +895,10 @@ def _serve_pages(queue: Queue):
                     contexts[ctx_key] = browser.new_context(**ctx_kwargs)
                 page = contexts[ctx_key].new_page()
                 try:
-                    data = _read_page(page, video_id, lang, cancelled)
+                    if preferred_lang and lang == "auto":
+                        data = _read_page(page, video_id, lang, cancelled, preferred_lang=preferred_lang)
+                    else:
+                        data = _read_page(page, video_id, lang, cancelled)
                 finally:
                     page.close()
                 result.set_result(data)
@@ -909,16 +923,17 @@ def close_guest():
 atexit.register(close_guest)
 
 
-def read_panel(video_id: str, lang: str, cancelled, proxy: str = ""):
+def read_panel(video_id: str, lang: str, cancelled, proxy: str = "", preferred_lang: str = ""):
     global _pending
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or lang not in ("ru", "es", "en", "auto"):
         raise PanelInvalid("视频或语言无效")
+    pref = preferred_lang if preferred_lang in ("ru", "es", "en") else ""
     result = Future()
     with _lock:
         if _pending is None:
             _pending = Queue()
             threading.Thread(target=_serve_pages, args=(_pending,), daemon=True, name="public-transcript").start()
-        _pending.put_nowait((video_id, lang, (proxy or "").strip(), cancelled, result))
+        _pending.put_nowait((video_id, lang, (proxy or "").strip(), cancelled, result, pref))
     try:
         return result.result(timeout=95)
     except TimeoutError:
@@ -935,11 +950,13 @@ def _detect_auto_lang(
     channel: str = "",
     description: str = "",
     audio_lang: str = "",
+    preferred_lang: str = "",
 ) -> str:
     """Detect the video's true spoken language from public caption metadata + title/channel/description cues.
     Handles YouTube auto-dubbed videos that expose multiple ASR tracks (e.g. en + ru)
     and language-learning channels with English titles and multi-language manual subtitles."""
     supported = ("en", "ru", "es")
+    pref = preferred_lang if preferred_lang in supported else ""
     audio_base = (audio_lang or "").lower().replace("_", "-").split("-")[0]
     all_codes: list[str] = []
     for t in metadata:
@@ -965,6 +982,8 @@ def _detect_auto_lang(
         meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description, available_langs=asr_codes)
         if meta_guess in asr_codes:
             return meta_guess
+        if pref and pref in asr_codes:
+            return pref
         guessed_title = _guess_text_language(title)
         if guessed_title in asr_codes:
             return guessed_title
@@ -981,6 +1000,8 @@ def _detect_auto_lang(
         meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description, available_langs=manual_codes)
         if meta_guess in manual_codes:
             return meta_guess
+        if pref and pref in manual_codes:
+            return pref
         guessed_title = _guess_text_language(title)
         if guessed_title in manual_codes:
             return guessed_title
@@ -993,6 +1014,8 @@ def _detect_auto_lang(
     guessed = _guess_text_language(sample_text or title)
     if guessed in supported:
         return guessed
+    if pref:
+        return pref
     raise PanelInvalid("未能自动识别视频原语言（仅支持英语/俄语/西语）")
 
 
@@ -1004,10 +1027,12 @@ def _resolve_panel_auto_lang(
     channel: str = "",
     description: str = "",
     audio_lang: str = "",
+    preferred_lang: str = "",
 ) -> str:
     """Resolve effective language in auto mode without letting an hl=en default panel
     override an unambiguous non-English spoken language from track or video metadata."""
     supported = ("en", "ru", "es")
+    pref = preferred_lang if preferred_lang in supported else ""
     audio_base = (audio_lang or "").lower().replace("_", "-").split("-")[0]
     all_codes: list[str] = []
     for t in raw_tracks:
@@ -1039,8 +1064,12 @@ def _resolve_panel_auto_lang(
             return meta_guess
         if guessed_title in ("ru", "es") and guessed_title in asr_codes:
             return guessed_title
+        if pref in ("ru", "es") and pref in asr_codes and meta_guess != "en":
+            return pref
         if guessed_sample in asr_codes:
             return guessed_sample
+        if pref and pref in asr_codes:
+            return pref
         if guessed_title in asr_codes:
             return guessed_title
         return asr_codes[0]
@@ -1057,10 +1086,14 @@ def _resolve_panel_auto_lang(
             return meta_guess
         if guessed_title in ("ru", "es") and guessed_title in manual_codes:
             return guessed_title
+        if pref in ("ru", "es") and pref in manual_codes and guessed_title != "en":
+            return pref
         if current_lang in manual_codes and guessed_title == current_lang:
             return current_lang
         if guessed_sample in manual_codes:
             return guessed_sample
+        if pref and pref in manual_codes:
+            return pref
         if current_lang in supported:
             return current_lang
         return _detect_auto_lang(
@@ -1070,6 +1103,7 @@ def _resolve_panel_auto_lang(
             channel=channel,
             description=description,
             audio_lang=audio_lang,
+            preferred_lang=pref,
         )
 
     meta_guess = _infer_spoken_lang_from_meta(title, channel=channel, description=description)
@@ -1088,6 +1122,7 @@ def _resolve_panel_auto_lang(
         channel=channel,
         description=description,
         audio_lang=audio_lang,
+        preferred_lang=pref,
     )
 
 
@@ -1438,9 +1473,10 @@ def _select_language_modern_cdp(
     return target
 
 
-def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
+def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled, preferred_lang: str = ""):
     # A single ordinary watch page is enough. Do not play the video just to read text.
-    hl = "en" if lang == "auto" else lang
+    pref = preferred_lang if preferred_lang in ("ru", "es", "en") else ""
+    hl = (pref or "en") if lang == "auto" else lang
     page.navigate(f"https://www.youtube.com/watch?v={video_id}&hl={hl}", cancelled, timeout=20.0)
     if page.main_doc_status in (401, 403, 429):
         raise PanelRestricted(f"HTTP {page.main_doc_status}")
@@ -1512,6 +1548,7 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
                 channel=meta.get("channel") or "",
                 description=meta.get("description") or "",
                 audio_lang=meta.get("audioLang") or "",
+                preferred_lang=pref,
             )
             if lang == "auto"
             else lang
@@ -1682,6 +1719,7 @@ def _read_page(page: _CdpPage, video_id: str, lang: str, cancelled):
             channel=meta.get("channel") or "",
             description=meta.get("description") or "",
             audio_lang=meta.get("audioLang") or "",
+            preferred_lang=pref,
         )
         if raw_tracks:
             matched = [

@@ -5,6 +5,7 @@ import { CatalogPublishModal } from './CatalogPublishModal';
 import { ReadinessBanner } from './ReadinessBanner';
 import { StudioTabs, Toast } from './Studio';
 import { ThemeToggleButton } from './ThemeToggleButton';
+import { UpdateHeaderPill } from './UpdateBanner';
 import { RailLiteraryCompanion } from './railCompanion/RailLiteraryCompanion';
 import { HorizonPixelFrieze } from './horizonFrieze/HorizonPixelFrieze';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -35,6 +36,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type {
+  AppUpdateStatus,
   CatalogLesson,
   CatalogTopic,
   CefrLevel,
@@ -68,6 +70,9 @@ interface LibraryViewProps {
   onRefresh: () => Promise<void>;
   readiness?: SystemReadinessStatus | null;
   onReadinessChange?: (next: SystemReadinessStatus) => void;
+  updateStatus?: AppUpdateStatus | null;
+  onUpdateStatusChange?: (next: AppUpdateStatus) => void;
+  onRevealUpdateBanner?: () => void;
   forceShelfSignal?: number;
   onStartTour?: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
@@ -127,6 +132,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onRefresh,
   readiness = null,
   onReadinessChange,
+  updateStatus = null,
+  onUpdateStatusChange,
+  onRevealUpdateBanner,
   forceShelfSignal = 0,
   onStartTour,
   onOpenSettings,
@@ -301,6 +309,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         url: normalized.canonicalInput,
         title: '',
         language_code: 'auto',
+        preferred_language: activeLanguage,
       })
       .then(async (created) => {
         setUrl('');
@@ -333,6 +342,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         channel: metaMatches ? resolvedMeta.channel : '',
         duration_ms: metaMatches && resolvedMeta.duration_ms > 0 ? resolvedMeta.duration_ms : 0,
         language_code: newVideoLang,
+        preferred_language: newVideoLang === 'auto' ? activeLanguage : newVideoLang,
       });
       setUrl('');
       setTitle('');
@@ -672,6 +682,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             ))}
           </StudioTabs>
           <div className="actions">
+            {onUpdateStatusChange && (
+              <UpdateHeaderPill
+                status={updateStatus}
+                onStatusChange={onUpdateStatusChange}
+                onRevealBanner={onRevealUpdateBanner}
+              />
+            )}
             <button
               type="button"
               className="date-pill"

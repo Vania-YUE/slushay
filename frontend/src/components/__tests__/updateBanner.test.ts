@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { isUpdateVisible } from '../UpdateBanner';
+import type { AppUpdateStatus } from '../../types';
+
+function makeStatus(overrides: Partial<AppUpdateStatus> = {}): AppUpdateStatus {
+  return {
+    current_version: '1.0.6',
+    latest_version: '1.0.7',
+    update_available: true,
+    ignored: false,
+    ignored_version: '',
+    release_name: 'Слушай v1.0.7',
+    release_url: 'https://github.com/Vania-YUE/slushay/releases/tag/v1.0.7',
+    release_notes: '顶部新增更新通知栏与俄语原生字幕自动识别修复',
+    published_at: '2026-12-28T12:00:00Z',
+    install_mode: 'windows_installer',
+    variant: 'full',
+    can_auto_update: true,
+    asset_name: 'Slushay-Setup-1.0.7-Full.exe',
+    asset_size: 120000000,
+    checked: true,
+    state: 'idle',
+    progress: 0,
+    target_version: '',
+    message: '',
+    error: '',
+    ...overrides,
+  };
+}
+
+describe('UpdateBanner & UpdateHeaderPill visibility', () => {
+  it('shows when an unignored update is available', () => {
+    expect(isUpdateVisible(makeStatus())).toBe(true);
+  });
+
+  it('hides when null, up-to-date, or ignored while idle', () => {
+    expect(isUpdateVisible(null)).toBe(false);
+    expect(isUpdateVisible(makeStatus({ update_available: false }))).toBe(false);
+    expect(isUpdateVisible(makeStatus({ ignored: true, ignored_version: '1.0.7' }))).toBe(false);
+  });
+
+  it('stays visible during active download/install/restart and when done', () => {
+    for (const state of ['downloading', 'verifying', 'installing', 'restarting', 'done'] as const) {
+      expect(isUpdateVisible(makeStatus({ update_available: false, state }))).toBe(true);
+    }
+  });
+});

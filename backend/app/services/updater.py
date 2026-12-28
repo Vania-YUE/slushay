@@ -23,7 +23,7 @@ from app.tenancy import ADMIN_ID
 from app.version import APP_VERSION, GITHUB_REPO
 
 _UPDATE_PREFS_KEY = "app_update_prefs"
-_CACHE_TTL_SEC = 1800.0  # 30 minutes
+_CACHE_TTL_SEC = 300.0  # 5 minutes
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", re.I)
 _ALLOWED_DOWNLOAD_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
 

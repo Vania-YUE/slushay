@@ -164,7 +164,7 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
             f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg" if platform == "youtube" else ""
         )
         title_hint = (source_ref.title_hint or "").strip()
-        source_meta_json = json.dumps(source_ref.meta or {}, ensure_ascii=False)
+        source_meta = dict(source_ref.meta or {})
     else:
         yt_id = extract_youtube_id(payload.url)
         platform = "youtube"
@@ -172,7 +172,10 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
         canonical_url = f"https://www.youtube.com/watch?v={yt_id}"
         thumb = f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg"
         title_hint = ""
-        source_meta_json = "{}"
+        source_meta = {}
+    if payload.preferred_language in ("ru", "en", "es"):
+        source_meta["preferred_language"] = payload.preferred_language
+    source_meta_json = json.dumps(source_meta, ensure_ascii=False)
 
     channel_hint = payload.channel.strip()
     duration_hint = int(payload.duration_ms or 0)

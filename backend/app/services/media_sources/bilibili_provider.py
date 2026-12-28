@@ -365,14 +365,41 @@ class BilibiliProvider(GenericProvider):
                     "该 B 站视频的 CC 字幕需要登录后获取，请在「设置 → 字幕」配置 B 站 SESSDATA。"
                 )
             return None
-        for track in sorted(tracks, key=lambda t: str(t.get("lan") or "").startswith("ai-")):
+        candidates: list[tuple[tuple[int, int], str, str]] = []
+        avail_codes: set[str] = set()
+        raw_matched: list[tuple[dict, str, bool]] = []
+        for track in tracks:
             lan = str(track.get("lan") or "")
+            is_ai = lan.startswith("ai-")
             code = lan.removeprefix("ai-").split("-")[0]
             if code not in ({"ru", "es", "en"} if lang == "auto" else {lang}):
                 continue
             subtitle_url = str(track.get("subtitle_url") or "").strip()
             if not subtitle_url:
                 continue
+            avail_codes.add(code)
+            raw_matched.append((track, code, is_ai))
+        target_hint = ""
+        if lang == "auto" and len(avail_codes) > 1:
+            from app.services import youtube_panel
+
+            owner_name = str((video.get("owner") or {}).get("name") or "")
+            target_hint = youtube_panel._infer_spoken_lang_from_meta(
+                str(video.get("title") or ""),
+                channel=owner_name,
+                description=str(video.get("desc") or ""),
+                available_langs=avail_codes,
+            )
+            if not target_hint:
+                pref = str((ref.meta or {}).get("preferred_language") or "")
+                if pref in avail_codes:
+                    target_hint = pref
+        for track, code, is_ai in raw_matched:
+            subtitle_url = str(track.get("subtitle_url") or "").strip()
+            lang_prio = 0 if (target_hint and code == target_hint) else 1
+            ai_prio = 1 if is_ai else 0
+            candidates.append(((lang_prio, ai_prio), code, subtitle_url))
+        for _, code, subtitle_url in sorted(candidates, key=lambda x: x[0]):
             url = urljoin("https://www.bilibili.com/", subtitle_url)
             try:
                 cues = parse_cc(self._json(url, {}, proxy))

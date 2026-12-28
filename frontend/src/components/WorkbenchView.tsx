@@ -3,6 +3,7 @@ import { Brand } from './Brand';
 import { CatalogPublishModal } from './CatalogPublishModal';
 import { ModeButtons, Skeleton, Toast } from './Studio';
 import { ThemeToggleButton } from './ThemeToggleButton';
+import { UpdateHeaderPill } from './UpdateBanner';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './workbench.css';
 import { LocalMediaAdapter } from '../media/localMediaAdapter';
@@ -49,6 +50,7 @@ import {
   SubtitleSyncEngine,
 } from '../media/subtitleSyncEngine';
 import type {
+  AppUpdateStatus,
   CatalogTopic,
   CompareTranslationItem,
   DisplayMode,
@@ -88,6 +90,9 @@ interface WorkbenchViewProps {
   splashLanded?: boolean;
   readiness?: SystemReadinessStatus | null;
   onReadinessChange?: (next: SystemReadinessStatus) => void;
+  updateStatus?: AppUpdateStatus | null;
+  onUpdateStatusChange?: (next: AppUpdateStatus) => void;
+  onRevealUpdateBanner?: () => void;
   onSyncLanguage: (lang: LearningLanguage) => void;
   onToggleDark: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onBack: () => void;
@@ -203,6 +208,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   splashLanded = false,
   readiness = null,
   onReadinessChange,
+  updateStatus = null,
+  onUpdateStatusChange,
+  onRevealUpdateBanner,
   onSyncLanguage,
   onToggleDark,
   onBack,
@@ -2642,6 +2650,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onUpdateStatusChange && (
+            <UpdateHeaderPill
+              compact
+              status={updateStatus}
+              onStatusChange={onUpdateStatusChange}
+              onRevealBanner={onRevealUpdateBanner}
+            />
+          )}
           <button
             type="button"
             aria-label={`今日日期 ${todayYmd}，查看学习足迹与观看记录`}
