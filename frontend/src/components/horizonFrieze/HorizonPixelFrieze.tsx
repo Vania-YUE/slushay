@@ -270,7 +270,7 @@ function renderCatherineScene(
   dark: boolean,
 ): void {
   const tSec = elapsedMs / 1000;
-  const saluting = stage > 0 && stageElapsedMs < 2700;
+  const saluting = stage > 0 && stageElapsedMs < 3400;
 
   // Winter Palace St. George Hall fluted Baroque colonnade arches in subtle background
   const archFill = dark ? 'rgba(218, 206, 178, 0.08)' : 'rgba(110, 92, 62, 0.24)';
@@ -286,31 +286,34 @@ function renderCatherineScene(
   ctx.fillStyle = dark ? 'rgba(216, 176, 86, 0.12)' : 'rgba(164, 118, 32, 0.34)';
   ctx.fillRect(46, 3, 228, 1);
 
-  // Two sparkling Winter Palace crystal-and-gold chandeliers (x=76, x=212)
-  const twinkle = Math.floor(elapsedMs / 180) % 2;
+  // Two lively sparkling Winter Palace crystal-and-gold chandeliers (x=76, x=212)
+  const twinkle = Math.floor(elapsedMs / 140) % 2;
+  const glowPulse = 0.5 + 0.5 * Math.sin(tSec * (saluting ? 11 : 4.2));
   for (const chX of [76, 212]) {
     ctx.fillStyle = dark ? '#b98b34' : '#966918';
     ctx.fillRect(chX, 0, 1, 5);
-    ctx.fillRect(chX - 4, 5, 9, 1);
-    ctx.fillRect(chX - 2, 6, 5, 1);
-    // Tiny crystal droplets & flickering candle sparks
-    ctx.fillStyle = dark ? 'rgba(235, 244, 255, 0.55)' : 'rgba(72, 92, 114, 0.72)';
-    ctx.fillRect(chX - 3, 7, 1, 2);
-    ctx.fillRect(chX, 7, 1, 2);
-    ctx.fillRect(chX + 3, 7, 1, 2);
+    ctx.fillRect(chX - 5, 5, 11, 1);
+    ctx.fillRect(chX - 3, 6, 7, 1);
+    // Sparkling crystal droplets & jumping candle flames
+    ctx.fillStyle = dark ? 'rgba(235, 244, 255, 0.65)' : 'rgba(72, 92, 114, 0.78)';
+    ctx.fillRect(chX - 4, 7, 1, 2 + (twinkle === 0 ? 1 : 0));
+    ctx.fillRect(chX, 7, 1, 3 - (twinkle === 0 ? 1 : 0));
+    ctx.fillRect(chX + 4, 7, 1, 2 + (twinkle === 0 ? 1 : 0));
     ctx.fillStyle = dark
-      ? (twinkle === 0 ? '#fff3b0' : '#ffd166')
+      ? (twinkle === 0 ? '#fff6bd' : '#ffd166')
       : (twinkle === 0 ? '#d97706' : '#f59e0b');
-    ctx.fillRect(chX - 4, 4, 1, 1);
-    ctx.fillRect(chX + 4, 4, 1, 1);
-    ctx.fillStyle = dark ? 'rgba(255, 232, 158, 0.08)' : 'rgba(224, 162, 36, 0.2)';
-    ctx.fillRect(chX - 8, 3, 17, 8);
+    ctx.fillRect(chX - 5, 3 + twinkle, 1, 2);
+    ctx.fillRect(chX, 2 + (1 - twinkle), 1, 2);
+    ctx.fillRect(chX + 5, 3 + twinkle, 1, 2);
+    const haloAlpha = (dark ? 0.08 : 0.16) + glowPulse * (saluting ? 0.18 : 0.1);
+    ctx.fillStyle = dark ? `rgba(255, 232, 158, ${haloAlpha})` : `rgba(224, 162, 36, ${haloAlpha})`;
+    ctx.fillRect(chX - 10, 2, 21, 10);
   }
 
   // Imperial crimson-and-gold baldachin drapery behind the throne (x=4..42)
-  ctx.fillStyle = dark ? 'rgba(116, 22, 32, 0.38)' : 'rgba(148, 28, 40, 0.32)';
+  ctx.fillStyle = dark ? 'rgba(116, 22, 32, 0.4)' : 'rgba(148, 28, 40, 0.34)';
   ctx.fillRect(6, 2, 30, BASELINE_Y - 2);
-  ctx.fillStyle = dark ? 'rgba(224, 178, 76, 0.34)' : 'rgba(178, 124, 24, 0.62)';
+  ctx.fillStyle = dark ? 'rgba(224, 178, 76, 0.38)' : 'rgba(178, 124, 24, 0.65)';
   ctx.fillRect(6, 2, 30, 1);
   ctx.fillRect(6, 2, 1, BASELINE_Y - 2);
   ctx.fillRect(35, 2, 1, BASELINE_Y - 2);
@@ -318,7 +321,7 @@ function renderCatherineScene(
   // Crimson imperial carpet leading from throne to guard formation
   ctx.fillStyle = dark ? 'rgba(140, 34, 42, 0.56)' : 'rgba(150, 34, 44, 0.62)';
   ctx.fillRect(10, BASELINE_Y, 256, 2);
-  ctx.fillStyle = dark ? 'rgba(222, 174, 72, 0.5)' : 'rgba(186, 130, 26, 0.72)';
+  ctx.fillStyle = dark ? 'rgba(222, 174, 72, 0.52)' : 'rgba(186, 130, 26, 0.74)';
   ctx.fillRect(10, BASELINE_Y - 1, 256, 1);
 
   // Golden velvet stanchion rope beside throne dais
@@ -329,104 +332,171 @@ function renderCatherineScene(
   ctx.fillRect(43, BASELINE_Y - 6, 7, 1);
   ctx.fillRect(45, BASELINE_Y - 5, 3, 1);
 
-  // Subtle Winter Palace golden chandelier dust motes
-  for (let i = 0; i < 12; i += 1) {
+  // Lively Winter Palace golden chandelier dust motes drifting across the hall
+  for (let i = 0; i < 20; i += 1) {
     const s = SNOW_SEEDS[i];
-    const mx = Math.floor((s.x + Math.sin(tSec * 0.7 + s.phase) * 3 + HORIZON_W) % HORIZON_W);
-    const my = Math.floor((s.y + tSec * 1.5) % (BASELINE_Y - 6)) + 2;
-    const alpha = saluting ? (dark ? 0.55 : 0.72) : (dark ? 0.22 : 0.36) + 0.14 * Math.sin(tSec * 2 + s.phase);
-    ctx.fillStyle = dark ? `rgba(244, 208, 112, ${alpha})` : `rgba(182, 118, 16, ${alpha})`;
-    ctx.fillRect(mx, my, 1, 1);
+    const mx = Math.floor((s.x + Math.sin(tSec * 1.4 + s.phase) * 6 + HORIZON_W) % HORIZON_W);
+    const my = Math.floor((s.y + tSec * (saluting ? 4.2 : 2.4)) % (BASELINE_Y - 6)) + 2;
+    const alpha = saluting ? (dark ? 0.72 : 0.85) : (dark ? 0.3 : 0.45) + 0.2 * Math.sin(tSec * 3.2 + s.phase);
+    ctx.fillStyle = dark ? `rgba(248, 214, 118, ${alpha})` : `rgba(186, 116, 14, ${alpha})`;
+    ctx.fillRect(mx, my, i % 4 === 0 ? 2 : 1, 1);
   }
 
-  // Left: Catherine II stays completely regal and motionless on her Baroque throne (always frame 0!)
+  // Left: Catherine II on her Baroque throne with subtle regal nod & imperial crown diamond sparkle
+  const queenFrame = saluting && Math.floor(stageElapsedMs / 320) % 2 === 0 ? 1 : 0;
   drawGroundShadow(ctx, 8, 28, dark);
-  drawSprite(ctx, CATHERINE_THRONE, 0, 8, BASELINE_Y, 0);
+  drawSprite(ctx, CATHERINE_THRONE, queenFrame, 8, BASELINE_Y, 0);
+  // Crisp sparkling diamond cross on Catherine's imperial crown (rhythmic even at idle, dazzling when saluting!)
+  const crownSpark = saluting ? (Math.floor(elapsedMs / 150) % 2 === 0) : ((elapsedMs % 1800) < 380);
+  if (crownSpark) {
+    ctx.fillStyle = dark ? '#fff8cc' : '#ffcf33';
+    ctx.fillRect(21, BASELINE_Y - 26, 3, 1);
+    ctx.fillRect(22, BASELINE_Y - 27, 1, 3);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(22, BASELINE_Y - 26, 1, 1);
+  }
 
-  // 18th-century Regimental Drummer (барабанщик) stationed in place at x=108; beats drum only when saluting
-  const drumX = 108;
-  const drumBeat = saluting ? Math.floor(elapsedMs / 95) % 2 : 0;
+  // 18th-century Regimental Drummer (барабанщик) actively drumming a crisp march even at idle, frantic roll on click!
+  const drumX = 104;
+  const drumPeriod = saluting ? 75 : 210;
+  const drumPhase = Math.floor(elapsedMs / drumPeriod) % 4;
+  const drumBeat = drumPhase % 2;
+  const drumBounce = drumPhase === 0 ? -1 : 0;
   drawGroundShadow(ctx, drumX, 8, dark);
-  // Tricorne + head + green-red coat
+  // Tricorne + head + green-red coat (bobbing to march rhythm)
   ctx.fillStyle = '#1c2020';
-  ctx.fillRect(drumX + 1, BASELINE_Y - 16, 6, 2);
+  ctx.fillRect(drumX + 1, BASELINE_Y - 16 + drumBounce, 6, 2);
   ctx.fillStyle = '#f0d3be';
-  ctx.fillRect(drumX + 2, BASELINE_Y - 14, 4, 3);
+  ctx.fillRect(drumX + 2, BASELINE_Y - 14 + drumBounce, 4, 3);
   ctx.fillStyle = '#1f543b';
-  ctx.fillRect(drumX + 1, BASELINE_Y - 11, 6, 6);
+  ctx.fillRect(drumX + 1, BASELINE_Y - 11 + drumBounce, 6, 6);
   ctx.fillStyle = '#b53438';
-  ctx.fillRect(drumX + 1, BASELINE_Y - 11, 1, 4);
+  ctx.fillRect(drumX + 1, BASELINE_Y - 11 + drumBounce, 1, 4);
   ctx.fillStyle = '#e8e4d8';
   ctx.fillRect(drumX + 2, BASELINE_Y - 5, 2, 3);
-  ctx.fillRect(drumX + 5, BASELINE_Y - 5, 2, 3);
+  ctx.fillRect(drumX + 5, BASELINE_Y - 5 + (drumBeat === 0 ? -1 : 0), 2, 3);
   ctx.fillStyle = '#1c2020';
   ctx.fillRect(drumX + 2, BASELINE_Y - 2, 2, 2);
-  ctx.fillRect(drumX + 5, BASELINE_Y - 2, 2, 2);
-  // Brass regimental snare drum strapped at waist + animated drumsticks only on click
+  ctx.fillRect(drumX + 5, BASELINE_Y - 2 + (drumBeat === 0 ? -1 : 0), 2, 2);
+  // Brass regimental snare drum + exaggerated animated drumsticks
   ctx.fillStyle = '#d9a43e';
-  ctx.fillRect(drumX - 3, BASELINE_Y - 9, 5, 4);
+  ctx.fillRect(drumX - 3, BASELINE_Y - 9 + drumBounce, 5, 4);
   ctx.fillStyle = '#f2ead8';
-  ctx.fillRect(drumX - 3, BASELINE_Y - 9, 5, 1);
+  ctx.fillRect(drumX - 3, BASELINE_Y - 9 + drumBounce, 5, 1);
   ctx.fillStyle = '#8c222a';
-  ctx.fillRect(drumX - 2, BASELINE_Y - 8, 1, 2);
-  ctx.fillRect(drumX, BASELINE_Y - 8, 1, 2);
-  ctx.fillStyle = '#e8d8b5';
-  ctx.fillRect(drumX - 2, BASELINE_Y - 11 + drumBeat, 3, 1);
-  ctx.fillRect(drumX, BASELINE_Y - 10 - drumBeat, 2, 1);
+  ctx.fillRect(drumX - 2, BASELINE_Y - 8 + drumBounce, 1, 2);
+  ctx.fillRect(drumX, BASELINE_Y - 8 + drumBounce, 1, 2);
+  ctx.fillStyle = '#f4e3b8';
+  ctx.fillRect(drumX - 3, BASELINE_Y - 12 + drumBeat * 3, 4, 1);
+  ctx.fillRect(drumX, BASELINE_Y - 10 - drumBeat * 2, 3, 1);
+  // Rising rhythmic drumbeat notes/sparks above drum (clearly visible at idle, double burst when saluting!)
+  const noteCount = saluting ? 4 : 2;
+  for (let n = 0; n < noteCount; n += 1) {
+    const np = ((tSec * (saluting ? 2.8 : 1.5)) + n * (1 / noteCount)) % 1;
+    const nx = Math.round(drumX - 2 - np * 6 + Math.sin(np * 8 + n) * 2);
+    const ny = Math.round(BASELINE_Y - 13 - np * 13);
+    const nAlpha = Math.max(0, 1 - np);
+    ctx.fillStyle = dark ? `rgba(255, 224, 128, ${nAlpha})` : `rgba(176, 108, 12, ${nAlpha})`;
+    ctx.fillRect(nx, ny, 2, 2);
+    ctx.fillRect(nx + 1, ny - 2, 1, 2);
+  }
 
-  // Center-right: Imperial 18th-century regimental flag-bearer stationed in place at x=136
+  // Center-right: Imperial 18th-century regimental flag-bearer with big, unmistakable billowing 3-segment wave!
   const flagX = 136;
-  const wave = saluting ? Math.floor(elapsedMs / 150) % 2 : 0;
+  const waveSpeed = saluting ? 11.5 : 5.4;
+  const w1 = Math.round(Math.sin(tSec * waveSpeed) * (saluting ? 2 : 1.2));
+  const w2 = Math.round(Math.sin(tSec * waveSpeed - 1.3) * (saluting ? 2.4 : 1.6));
+  const w3 = Math.round(Math.sin(tSec * waveSpeed - 2.5) * (saluting ? 2.6 : 1.8));
+  const poleLift = saluting ? -2 : 0;
   ctx.fillStyle = '#a87d36';
-  ctx.fillRect(flagX + 2, 4, 1, BASELINE_Y - 4);
+  ctx.fillRect(flagX + 2, 3 + poleLift, 1, BASELINE_Y - 3 - poleLift);
   ctx.fillStyle = '#f4d374';
-  ctx.fillRect(flagX + 1, 2, 3, 2);
-  const flagDrop = saluting ? 1 : 0;
-  ctx.fillStyle = '#202226';
-  ctx.fillRect(flagX + 3, 5 + flagDrop, 12, 2);
-  ctx.fillRect(flagX + 15, 5 + flagDrop + wave, 6, 2);
-  ctx.fillStyle = '#e5b54b';
-  ctx.fillRect(flagX + 3, 7 + flagDrop, 12, 2);
-  ctx.fillRect(flagX + 15, 7 + flagDrop + wave, 6, 2);
+  ctx.fillRect(flagX + 1, 1 + poleLift, 3, 2);
+  const fy = 4 + poleLift;
+  // 3 billowing horizontal flag segments (black / Romanov gold / white)
+  const segs: [number, number, number][] = [
+    [flagX + 3, 8, w1],
+    [flagX + 11, 7, w2],
+    [flagX + 18, 6, w3],
+  ];
+  for (const [sx, sw, dy] of segs) {
+    ctx.fillStyle = '#1e2024';
+    ctx.fillRect(sx, fy + dy, sw, 2);
+    ctx.fillStyle = '#e5b54b';
+    ctx.fillRect(sx, fy + 2 + dy, sw, 2);
+    ctx.fillStyle = '#f3eee2';
+    ctx.fillRect(sx, fy + 4 + dy, sw, 2);
+  }
   // Miniature black eagle emblem on the gold stripe
-  ctx.fillStyle = '#1b1d20';
-  ctx.fillRect(flagX + 7, 7 + flagDrop, 3, 2);
-  ctx.fillStyle = '#ebe7dc';
-  ctx.fillRect(flagX + 3, 9 + flagDrop, 12, 2);
-  ctx.fillRect(flagX + 15, 9 + flagDrop + wave, 6, 2);
-  // Golden banner tassel
+  ctx.fillStyle = '#181a1d';
+  ctx.fillRect(flagX + 6, fy + 2 + w1, 3, 2);
+  // Swinging golden banner tassel
   ctx.fillStyle = '#f7d979';
-  ctx.fillRect(flagX + 21, 9 + flagDrop + wave, 1, 2);
+  ctx.fillRect(flagX + 24, fy + 4 + w3, 2, 2);
 
+  const bearerHop = saluting ? (Math.floor(stageElapsedMs / 160) % 2 === 0 ? -2 : 0) : 0;
   drawGroundShadow(ctx, flagX - 2, 10, dark);
-  drawSprite(ctx, GUARD_SOLDIER, 0, flagX - 5, BASELINE_Y, 0);
+  drawSprite(ctx, GUARD_SOLDIER, saluting ? 1 : 0, flagX - 5, BASELINE_Y, bearerHop);
 
-  // Right: 3 Imperial Guard soldiers — completely still at idle; cheer & raise arms IN PLACE when clicked (zero forward shift!)
+  // Right: 3 Imperial Guard soldiers — lively rhythmic parade cadence at idle, big exuberant cheer hops & bayonet salutes on click!
   const soldierXs = [174, 206, 238];
+  const idleWaveTick = Math.floor(elapsedMs / 420);
   for (let i = 0; i < soldierXs.length; i += 1) {
     const sx = soldierXs[i];
-    const cheerHop = saluting && Math.floor((stageElapsedMs + i * 90) / 180) % 2 === 0 ? -1 : 0;
+    let hopY = 0;
+    let frame = 0;
+    if (saluting) {
+      const cheerPhase = Math.floor((stageElapsedMs + i * 95) / 145) % 2;
+      hopY = cheerPhase === 0 ? -3 : -1;
+      frame = 1;
+    } else {
+      // Rhythmic parade-ground inspection drill: crisp staggered salute ripple + foot march cadence
+      const cadence = (idleWaveTick + i) % 6;
+      if (cadence === 0) {
+        hopY = -1;
+        frame = 1;
+      } else if (cadence === 3) {
+        hopY = -1;
+        frame = 0;
+      }
+    }
     drawGroundShadow(ctx, sx + 2, 10, dark);
-    drawSprite(ctx, GUARD_SOLDIER, saluting ? 1 : 0, sx, BASELINE_Y, cheerHop);
-    // Crisp metallic glint along raised bayonet during «На караул!»
-    if (saluting && stageElapsedMs > 180 && stageElapsedMs < 1100) {
-      const glintY = Math.floor(((stageElapsedMs - 180) / 920) * 6);
+    drawSprite(ctx, GUARD_SOLDIER, frame, sx, BASELINE_Y, hopY);
+
+    // Crisp metallic star glint along raised bayonet (periodic at idle, intense rapid sparkle during «Ура!»)
+    const showGlint = saluting
+      ? (Math.floor((stageElapsedMs + i * 110) / 180) % 2 === 0)
+      : (frame === 1);
+    if (showGlint) {
+      const gx = sx + 5;
+      const gy = BASELINE_Y - 21 + hopY;
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(sx + 5, BASELINE_Y - 21 + glintY + cheerHop, 1, 1);
+      ctx.fillRect(gx - 1, gy, 3, 1);
+      ctx.fillRect(gx, gy - 1, 1, 3);
     }
   }
 
-  // Celebratory golden salute sparks above soldiers during «Ура!»
-  if (saluting && stageElapsedMs < 1300) {
-    const p = stageElapsedMs / 1300;
-    for (let i = 0; i < 14; i += 1) {
-      const sx = Math.floor(154 + i * 8 + Math.sin(p * 6 + i) * 3);
-      const sy = Math.floor(20 - p * 16 + (i % 3) * 3);
-      if (sy >= 1 && sy < BASELINE_Y - 2) {
-        ctx.fillStyle = dark
-          ? `rgba(248, 214, 116, ${Math.max(0, 1 - p)})`
-          : `rgba(186, 114, 12, ${Math.max(0, 1 - p)})`;
-        ctx.fillRect(sx, sy, i % 3 === 0 ? 2 : 1, 1);
+  // Celebratory royal cannon-salute flash & grand gold/crimson confetti shower during «Ура!»
+  if (saluting && stageElapsedMs < 2400) {
+    const p = stageElapsedMs / 2400;
+    if (stageElapsedMs < 420) {
+      const flashA = Math.max(0, 1 - stageElapsedMs / 420);
+      ctx.fillStyle = dark ? `rgba(255, 238, 168, ${flashA * 0.42})` : `rgba(234, 162, 24, ${flashA * 0.34})`;
+      ctx.fillRect(156, 2, 114, BASELINE_Y - 4);
+    }
+    for (let i = 0; i < 30; i += 1) {
+      const spread = (i % 10) * 11 + Math.sin(p * 8 + i * 1.3) * 5;
+      const cx = Math.floor(156 + spread);
+      const cy = Math.floor(24 - Math.sin(Math.min(1, p * 1.4) * Math.PI) * (14 + (i % 5) * 3) + p * p * 14);
+      if (cx >= 140 && cx < HORIZON_W - 2 && cy >= 1 && cy < BASELINE_Y - 1) {
+        const alpha = Math.max(0, 1 - p * 0.92);
+        const palette = i % 3 === 0
+          ? (dark ? `rgba(255, 222, 118, ${alpha})` : `rgba(202, 128, 12, ${alpha})`)
+          : i % 3 === 1
+            ? `rgba(196, 46, 56, ${alpha})`
+            : (dark ? `rgba(255, 250, 238, ${alpha})` : `rgba(68, 56, 44, ${alpha})`);
+        ctx.fillStyle = palette;
+        ctx.fillRect(cx, cy, i % 2 === 0 ? 2 : 1, i % 3 === 0 ? 2 : 1);
       }
     }
   }
@@ -538,17 +608,19 @@ function renderOneginDuelScene(
   ctx.fillStyle = '#c89b44';
   ctx.fillRect(128, BASELINE_Y - 2, 3, 1);
 
-  // Zaretsky (the second) in center-background waving handkerchief at stage >= 1
+  // Zaretsky (the second) in center-background waving handkerchief noticeably at idle and dramatically at stage 1
+  const zarPace = stage === 0 ? Math.round(Math.sin(tSec * 2.2) * 2) : 0;
+  const zarX = 136 + zarPace;
   ctx.fillStyle = dark ? '#3c4650' : '#586470';
-  ctx.fillRect(136, BASELINE_Y - 13, 5, 13);
+  ctx.fillRect(zarX, BASELINE_Y - 13, 5, 13);
   ctx.fillStyle = '#e8ceb8';
-  ctx.fillRect(137, BASELINE_Y - 16, 3, 3);
+  ctx.fillRect(zarX + 1, BASELINE_Y - 16, 3, 3);
   ctx.fillStyle = '#252a30';
-  ctx.fillRect(136, BASELINE_Y - 18, 5, 2);
-  if (stage === 1 && stageElapsedMs < 1400) {
-    const waveY = Math.floor(elapsedMs / 140) % 2;
-    ctx.fillStyle = '#f5f2ea';
-    ctx.fillRect(141, BASELINE_Y - 16 - waveY, 3, 2);
+  ctx.fillRect(zarX, BASELINE_Y - 18, 5, 2);
+  if (stage === 0 || (stage === 1 && stageElapsedMs < 1800)) {
+    const waveY = Math.floor(elapsedMs / (stage === 1 ? 110 : 260)) % 2;
+    ctx.fillStyle = '#faf5eb';
+    ctx.fillRect(zarX + 5, BASELINE_Y - 16 - waveY * 2, 4, 2);
   }
 
   // Compute positions with smooth walking interpolation
@@ -556,19 +628,25 @@ function renderOneginDuelScene(
   let lenskyX = 224;
   let oneginFrame = 0;
   let lenskyFrame = 0;
+  let oneginBob = stage === 0 && Math.floor(elapsedMs / 520) % 2 === 0 ? -1 : 0;
+  let lenskyBob = stage === 0 && Math.floor((elapsedMs + 260) / 520) % 2 === 0 ? -1 : 0;
 
   if (stage === 1) {
     const walkP = easeOutCubic(stageElapsedMs / 1000);
     oneginX = 36 + walkP * 48;
     lenskyX = 224 - walkP * 44;
-    const stride = walkP < 0.98 && Math.floor(elapsedMs / 150) % 2 === 1 ? 1 : 0;
+    const stride = walkP < 0.98 && Math.floor(elapsedMs / 140) % 2 === 1 ? 1 : 0;
     oneginFrame = stride;
     lenskyFrame = stride;
+    oneginBob = stride ? -1 : 0;
+    lenskyBob = stride ? -1 : 0;
   } else if (stage === 2) {
     oneginX = 84;
     lenskyX = 180;
     oneginFrame = 2;
-    lenskyFrame = stageElapsedMs > 260 ? 2 : 0;
+    lenskyFrame = stageElapsedMs > 240 ? 2 : 0;
+    oneginBob = stageElapsedMs < 180 ? -1 : 0;
+    lenskyBob = 0;
   }
 
   // Crisp snow footprints left behind Onegin & Lensky as they pace inward
@@ -583,45 +661,45 @@ function renderOneginDuelScene(
   }
 
   drawGroundShadow(ctx, oneginX + 2, 11, dark);
-  drawSprite(ctx, ONEGIN_DUELIST, oneginFrame, oneginX, BASELINE_Y, 0);
+  drawSprite(ctx, ONEGIN_DUELIST, oneginFrame, oneginX, BASELINE_Y, oneginBob);
 
   drawGroundShadow(ctx, lenskyX + 3, 11, dark);
-  drawSprite(ctx, LENSKY_DUELIST, lenskyFrame, lenskyX, BASELINE_Y, 0);
+  drawSprite(ctx, LENSKY_DUELIST, lenskyFrame, lenskyX, BASELINE_Y, lenskyBob);
 
-  // Subtle freezing morning breath mist before the shot
+  // Visible freezing morning breath plumes before the shot
   if (stage < 2) {
-    const breathCycle = (tSec * 2.2) % 3;
-    if (breathCycle < 1.4) {
-      const alpha = (1 - breathCycle / 1.4) * 0.38;
-      ctx.fillStyle = dark ? `rgba(224, 238, 250, ${alpha})` : `rgba(116, 132, 148, ${alpha})`;
-      ctx.fillRect(Math.round(oneginX + 10 + breathCycle * 2), BASELINE_Y - 15, 2, 1);
-      ctx.fillRect(Math.round(lenskyX + 2 - breathCycle * 2), BASELINE_Y - 15, 2, 1);
+    const breathCycle = (tSec * 2.4) % 2.4;
+    if (breathCycle < 1.5) {
+      const alpha = (1 - breathCycle / 1.5) * (dark ? 0.58 : 0.62);
+      ctx.fillStyle = dark ? `rgba(224, 238, 250, ${alpha})` : `rgba(88, 102, 118, ${alpha})`;
+      ctx.fillRect(Math.round(oneginX + 10 + breathCycle * 3.5), BASELINE_Y - 16 - Math.round(breathCycle), 3, 2);
+      ctx.fillRect(Math.round(lenskyX + 1 - breathCycle * 3.5), BASELINE_Y - 16 - Math.round(breathCycle), 3, 2);
     }
   }
 
-  // Muzzle flash & drifting pixel gunpowder smoke on Stage 2
+  // Dramatic muzzle flash & billowing pixel gunpowder smoke on Stage 2
   if (stage === 2) {
-    if (stageElapsedMs < 180) {
-      ctx.fillStyle = dark ? '#fff5b8' : '#ffd24c';
-      ctx.fillRect(oneginX + 15, BASELINE_Y - 13, 5, 3);
+    if (stageElapsedMs < 240) {
+      ctx.fillStyle = dark ? '#fff7c2' : '#ffd24c';
+      ctx.fillRect(oneginX + 15, BASELINE_Y - 14, 8, 5);
       ctx.fillStyle = dark ? '#ff9a3c' : '#e85914';
-      ctx.fillRect(oneginX + 16, BASELINE_Y - 14, 3, 5);
+      ctx.fillRect(oneginX + 17, BASELINE_Y - 16, 4, 9);
     }
-    if (stageElapsedMs < 2600) {
-      const sp = stageElapsedMs / 2600;
-      for (let i = 0; i < 10; i += 1) {
-        const sx = Math.floor(oneginX + 16 + sp * (24 + i * 7));
-        const sy = Math.floor(BASELINE_Y - 13 - sp * (6 + (i % 3) * 3) + Math.sin(i * 1.4) * 2);
-        const alpha = Math.max(0, (1 - sp) * (dark ? 0.68 : 0.78));
+    if (stageElapsedMs < 3000) {
+      const sp = stageElapsedMs / 3000;
+      for (let i = 0; i < 18; i += 1) {
+        const sx = Math.floor(oneginX + 16 + sp * (28 + i * 6.5));
+        const sy = Math.floor(BASELINE_Y - 14 - sp * (8 + (i % 4) * 3) + Math.sin(i * 1.4 + sp * 6) * 2.5);
+        const alpha = Math.max(0, (1 - sp) * (dark ? 0.78 : 0.85));
         ctx.fillStyle = dark
-          ? `rgba(225, 232, 238, ${alpha})`
-          : `rgba(74, 86, 98, ${alpha})`;
-        ctx.fillRect(sx, sy, 3 + (i % 2), 2);
+          ? `rgba(228, 234, 240, ${alpha})`
+          : `rgba(68, 80, 92, ${alpha})`;
+        ctx.fillRect(sx, sy, 4 + (i % 2), 2 + (i % 2));
       }
     }
   }
 
-  drawSnowLayer(ctx, tSec, dark, false, 18);
+  drawSnowLayer(ctx, tSec, dark, false, 24);
 }
 
 function renderTsoiIglaScene(
@@ -751,18 +829,18 @@ function renderTsoiIglaScene(
     ctx.fillRect(66, BASELINE_Y, 6, 2);
   }
 
-  // Draw Viktor Tsoi
-  const tsoiBob = stage === 0 && elapsedMs % 1100 > 550 ? -1 : 0;
+  // Draw Viktor Tsoi (noticeable breathing rhythm + rising smoky breath & cigarette ember at idle)
+  const tsoiBob = stage === 0 && Math.floor(elapsedMs / 560) % 2 === 0 ? -1 : 0;
   drawGroundShadow(ctx, tsoiX + 2, 10, dark);
   drawSprite(ctx, VIKTOR_TSOI, tsoiFrame, tsoiX, BASELINE_Y, tsoiBob);
 
-  // Freezing winter breath mist when Tsoi waits quietly at Stage 0..1
+  // Visible winter smoke & warm breath curling upward even at Stage 0..1
   if (stage <= 1) {
-    const bc = (tSec * 2.1) % 3.2;
-    if (bc < 1.3) {
-      const alpha = (1 - bc / 1.3) * 0.42;
-      ctx.fillStyle = dark ? `rgba(224, 238, 250, ${alpha})` : `rgba(116, 132, 148, ${alpha})`;
-      ctx.fillRect(Math.round(tsoiX + 10 + bc * 2), BASELINE_Y - 17, 2, 1);
+    for (let i = 0; i < 3; i += 1) {
+      const bc = (tSec * 2.4 + i * 0.9) % 2.7;
+      const alpha = Math.max(0, (1 - bc / 2.7) * (dark ? 0.62 : 0.68));
+      ctx.fillStyle = dark ? `rgba(226, 238, 250, ${alpha})` : `rgba(82, 96, 112, ${alpha})`;
+      ctx.fillRect(Math.round(tsoiX + 10 + bc * 2.5 + Math.sin(tSec * 3 + i) * 1.5), Math.round(BASELINE_Y - 17 - bc * 3.5), 2, 2);
     }
   }
 
@@ -984,42 +1062,43 @@ function renderTroikaScene(
   ctx.fillRect(horseChestnutX + 21 + (1 - breath), BASELINE_Y - 12, 2, 1);
   ctx.fillRect(horseBayX + 21 + breath, BASELINE_Y - 11, 2, 1);
 
-  // Flying snow spray behind sleigh runners and all 3 horses' hooves
-  for (let i = 0; i < (boosting ? 15 : 9); i += 1) {
-    const sprayX = Math.floor(sleighX - 2 - (i * 4 + (elapsedMs / 35) % 10));
-    const sprayY = Math.floor(BASELINE_Y - 2 - (i % 4) - (boosting ? 2 : 0));
+  // Flying snow spray behind sleigh runners and all 3 horses' hooves (exaggerated gallop plume!)
+  for (let i = 0; i < (boosting ? 24 : 15); i += 1) {
+    const sprayX = Math.floor(sleighX - 2 - (i * 3.5 + (elapsedMs / 28) % 12));
+    const sprayY = Math.floor(BASELINE_Y - 2 - (i % 5) * 1.4 - (boosting ? 3 : 0));
     if (sprayX >= 0 && sprayX < HORIZON_W) {
       ctx.fillStyle = dark
-        ? 'rgba(232, 240, 248, 0.7)'
-        : (i % 2 === 0 ? 'rgba(255, 255, 255, 0.94)' : 'rgba(72, 92, 112, 0.62)');
-      ctx.fillRect(sprayX, sprayY, i % 3 === 0 ? 2 : 1, 1);
+        ? 'rgba(232, 240, 248, 0.78)'
+        : (i % 2 === 0 ? 'rgba(255, 255, 255, 0.96)' : 'rgba(72, 92, 112, 0.68)');
+      ctx.fillRect(sprayX, sprayY, i % 2 === 0 ? 2 : 1, i % 4 === 0 ? 2 : 1);
     }
   }
 
   // Golden speed wind-streaks, crisp whip-crack spark & Valdai bell chime notes when boosting
   if (boosting) {
     const p = stageElapsedMs / 2200;
-    if (stageElapsedMs < 380 && Math.floor(elapsedMs / 90) % 2 === 0) {
+    if (stageElapsedMs < 520 && Math.floor(elapsedMs / 80) % 2 === 0) {
       ctx.fillStyle = dark ? '#fff4a8' : '#d97706';
-      ctx.fillRect(sleighX + 26, BASELINE_Y - 21, 3, 1);
-      ctx.fillRect(sleighX + 27, BASELINE_Y - 22, 1, 3);
+      ctx.fillRect(sleighX + 25, BASELINE_Y - 22, 5, 1);
+      ctx.fillRect(sleighX + 27, BASELINE_Y - 24, 1, 5);
     }
     ctx.fillStyle = dark
-      ? `rgba(246, 210, 114, ${0.42 * boostFactor})`
-      : `rgba(198, 126, 16, ${0.65 * boostFactor})`;
-    ctx.fillRect(Math.max(0, sleighX - 18), BASELINE_Y - 14, 12, 1);
-    ctx.fillRect(Math.max(0, sleighX - 24), BASELINE_Y - 9, 16, 1);
-    for (let i = 0; i < 4; i += 1) {
-      const bx = Math.floor(dugaX + 2 - i * 4);
-      const by = Math.floor(dugaTopY - 2 - ((p * 18 + i * 4) % 9));
+      ? `rgba(246, 210, 114, ${0.58 * boostFactor})`
+      : `rgba(198, 126, 16, ${0.76 * boostFactor})`;
+    ctx.fillRect(Math.max(0, sleighX - 24), BASELINE_Y - 16, 18, 1);
+    ctx.fillRect(Math.max(0, sleighX - 32), BASELINE_Y - 11, 22, 1);
+    ctx.fillRect(Math.max(0, sleighX - 20), BASELINE_Y - 6, 14, 1);
+    for (let i = 0; i < 6; i += 1) {
+      const bx = Math.floor(dugaX + 2 - i * 4.5);
+      const by = Math.floor(dugaTopY - 2 - ((p * 22 + i * 4) % 12));
       if (bx >= 2 && bx < HORIZON_W - 2 && by >= 1) {
-        ctx.fillStyle = dark ? '#f2c85b' : '#b8720a';
-        ctx.fillRect(bx, by, 2, 1);
+        ctx.fillStyle = dark ? '#f5cf64' : '#b8720a';
+        ctx.fillRect(bx, by, 2, 2);
       }
     }
   }
 
-  drawSnowLayer(ctx, tSec, dark, true, boosting ? 22 : 13);
+  drawSnowLayer(ctx, tSec, dark, true, boosting ? 24 : 18);
 }
 
 function renderCrimePunishmentScene(
@@ -1233,23 +1312,26 @@ function renderCrimePunishmentScene(
     ctx.restore();
   }
 
-  // Draw Raskolnikov (shivers nervously in Stage 3 guilt aftermath)
-  const shiverX = aftermath && Math.floor(elapsedMs / 180) % 2 === 0 ? 1 : 0;
-  const idleBob = stage === 0 && elapsedMs % 1300 > 650 ? -1 : 0;
-  drawGroundShadow(ctx, raskX + 2, 11, dark);
-  drawSprite(ctx, RASKOLNIKOV_SPRITE, raskFrame, raskX + shiverX, BASELINE_Y, idleBob);
+  // Draw Raskolnikov (restless pacing at idle; shivers nervously in Stage 3 guilt aftermath)
+  const shiverX = aftermath && Math.floor(elapsedMs / 150) % 2 === 0 ? 1 : 0;
+  const idlePaceX = stage === 0 ? Math.round(Math.sin(tSec * 2.1) * 4) : 0;
+  const idleBob = stage === 0 && Math.floor(elapsedMs / 360) % 2 === 0 ? -1 : 0;
+  const effectiveRaskFrame = stage === 0 && Math.abs(Math.cos(tSec * 2.1)) > 0.45 && Math.floor(elapsedMs / 240) % 2 === 1 ? 1 : raskFrame;
+  drawGroundShadow(ctx, raskX + idlePaceX + 2, 11, dark);
+  drawSprite(ctx, RASKOLNIKOV_SPRITE, effectiveRaskFrame, raskX + idlePaceX + shiverX, BASELINE_Y, idleBob);
 
-  // Subtle steel glint & feverish heartbeat pulse arcs when axe is raised (Stage 2, 820ms+)
+  // Vivid steel glint & dramatic feverish heartbeat pulse arcs when axe is raised (Stage 2, 820ms+)
   if (stage === 2 && stageElapsedMs >= 820) {
-    if (Math.floor(elapsedMs / 160) % 2 === 0) {
+    if (Math.floor(elapsedMs / 130) % 2 === 0) {
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(Math.round(raskX + 10), BASELINE_Y - 21, 1, 2);
+      ctx.fillRect(Math.round(raskX + 9), BASELINE_Y - 21, 3, 1);
+      ctx.fillRect(Math.round(raskX + 10), BASELINE_Y - 22, 1, 3);
     }
-    const pulse = (tSec * 2.4) % 1;
-    const pAlpha = Math.max(0, (1 - pulse) * (dark ? 0.5 : 0.65));
-    ctx.fillStyle = dark ? `rgba(235, 198, 120, ${pAlpha})` : `rgba(148, 88, 22, ${pAlpha})`;
-    ctx.fillRect(Math.round(raskX + 2 - pulse * 3), BASELINE_Y - 18, 1, 2);
-    ctx.fillRect(Math.round(raskX + 12 + pulse * 3), BASELINE_Y - 18, 1, 2);
+    const pulse = (tSec * 2.8) % 1;
+    const pAlpha = Math.max(0, (1 - pulse) * (dark ? 0.72 : 0.84));
+    ctx.fillStyle = dark ? `rgba(245, 198, 112, ${pAlpha})` : `rgba(176, 86, 18, ${pAlpha})`;
+    ctx.fillRect(Math.round(raskX + 1 - pulse * 6), BASELINE_Y - 20, 2, 4);
+    ctx.fillRect(Math.round(raskX + 13 + pulse * 6), BASELINE_Y - 20, 2, 4);
   }
 
   // Theatrical non-graphic monochrome silhouette flash (160ms..320ms — zero gore!)
@@ -1596,15 +1678,15 @@ function renderChekhovSeagullScene(
       ctx.fillRect(226, 7, 11, 2);
     }
 
-    // Shimmering lake water on right half (x=140..280) with animated moonlight ripples
-    ctx.fillStyle = dark ? 'rgba(66, 98, 128, 0.34)' : 'rgba(62, 102, 140, 0.52)';
+    // Shimmering lake water on right half (x=140..280) with lively animated moonlight ripples
+    ctx.fillStyle = dark ? 'rgba(66, 98, 128, 0.36)' : 'rgba(62, 102, 140, 0.54)';
     ctx.fillRect(140, BASELINE_Y - 3, 140, 4);
-    for (let r = 0; r < 5; r += 1) {
-      const shift = Math.floor(Math.sin(tSec * 2.4 + r * 1.3) * 2);
+    for (let r = 0; r < 6; r += 1) {
+      const shift = Math.floor(Math.sin(tSec * 3.6 + r * 1.3) * 4);
       ctx.fillStyle = dark
-        ? `rgba(226, 238, 250, ${stage <= 1 ? 0.45 : 0.22})`
-        : `rgba(255, 255, 255, ${stage <= 1 ? 0.85 : 0.48})`;
-      ctx.fillRect(226 + shift + (r % 2) * 3, BASELINE_Y - 3 + (r % 3), 8 - r, 1);
+        ? `rgba(226, 238, 250, ${stage <= 1 ? 0.56 : 0.28})`
+        : `rgba(255, 255, 255, ${stage <= 1 ? 0.92 : 0.55})`;
+      ctx.fillRect(222 + shift + (r % 2) * 4, BASELINE_Y - 3 + (r % 3), 10 - r, 1);
     }
 
     // Shoreline white birches & lakeside wooden bench
@@ -1640,15 +1722,18 @@ function renderChekhovSeagullScene(
       }
     }
 
-    // Gliding white seagull over the moonlit lake in Stages 0..1 + Nina gracefully performing on Act I stage!
+    // Gliding white seagulls sweeping broadly over the moonlit lake in Stages 0..1 + Nina gracefully performing on Act I stage!
     if (stage <= 1) {
-      const gx = Math.floor(148 + ((tSec * 22) % 116));
-      const gy = Math.floor(11 + Math.sin(tSec * 2.8) * 2);
-      const wing = Math.floor(elapsedMs / 190) % 2;
+      const gx = Math.floor(136 + ((tSec * 30) % 134));
+      const gy = Math.floor(10 + Math.sin(tSec * 3.6) * 4);
+      const wing = Math.floor(elapsedMs / 160) % 2;
       drawSeagullGlyph(ctx, gx, gy, wing === 0, dark);
+      const gx2 = Math.floor(142 + (((tSec * 24) + 68) % 128));
+      const gy2 = Math.floor(15 + Math.cos(tSec * 3.1) * 3);
+      drawSeagullGlyph(ctx, gx2, gy2, wing === 1, dark);
 
       // Beloved Nina (NINA_SPRITE) reciting Konstantin's symbolist play right on the lakeside stage!
-      const ninaBob = stage === 1 && Math.floor(elapsedMs / 460) % 2 === 0 ? -1 : 0;
+      const ninaBob = Math.floor(elapsedMs / (stage === 1 ? 360 : 540)) % 2 === 0 ? -1 : 0;
       drawSprite(ctx, NINA_SPRITE, 0, 186, BASELINE_Y - 4, ninaBob);
     }
 

@@ -39,7 +39,7 @@
 
   .horizon-canvas {
     display: block;
-    width: clamp(390px, 44vw, 560px);
+    width: clamp(440px, 50vw, 660px);
     height: auto;
     aspect-ratio: 280 / 40;
     image-rendering: pixelated;
@@ -49,21 +49,21 @@
   /* Crisp editorial Russian dialogue bubble floating directly above the active speaker */
   .horizon-bubble {
     position: absolute;
-    bottom: calc(100% - 26px);
+    bottom: calc(100% - 14px);
     transform: translateX(-50%);
-    z-index: 15;
+    z-index: 30;
     pointer-events: none;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 1px;
-    max-width: 240px;
-    padding: 5px 10px 6px;
+    max-width: 250px;
+    padding: 4px 10px 5px;
     border-radius: var(--radius);
     border: 1px solid color-mix(in srgb, var(--frieze-accent, var(--accent)) 62%, var(--border-subtle));
     background: color-mix(in srgb, var(--bg-panel) 96%, transparent);
     backdrop-filter: blur(8px);
-    box-shadow: var(--surface-sheen), 0 4px 16px rgba(17, 24, 39, 0.1);
+    box-shadow: var(--surface-sheen), 0 4px 16px rgba(42, 36, 29, 0.12);
     text-align: center;
     white-space: nowrap;
     animation: horizon-pop 220ms var(--ease-spring) both;

@@ -150,28 +150,36 @@
   white-space: nowrap;
 }
 
-.readiness-btn-primary {
-  background: var(--accent);
-  color: var(--on-accent);
+.readiness-btn-primary,
+.shelf .readiness-btn-primary {
+  background: var(--accent) !important;
+  color: var(--on-accent) !important;
   border: 1px solid transparent;
 }
 
-.readiness-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
+.readiness-btn-primary:hover:not(:disabled),
+.shelf .readiness-btn-primary:hover:not(:disabled) {
+  background: var(--accent-bright) !important;
+  color: var(--on-accent) !important;
 }
 
-.readiness-btn-primary:disabled {
-  opacity: 0.6;
+.readiness-btn-primary:disabled,
+.shelf .readiness-btn-primary:disabled {
+  background: var(--accent) !important;
+  color: var(--on-accent) !important;
+  opacity: 0.55;
   cursor: default;
 }
 
-.readiness-btn-ghost {
+.readiness-btn-ghost,
+.shelf .readiness-btn-ghost {
   background: transparent;
   color: var(--text-secondary);
   border: 1px solid var(--border-subtle);
 }
 
-.readiness-btn-ghost:hover:not(:disabled) {
+.readiness-btn-ghost:hover:not(:disabled),
+.shelf .readiness-btn-ghost:hover:not(:disabled) {
   color: var(--text-primary);
   background: var(--bg-subtle);
 }
@@ -326,28 +334,36 @@
   white-space: nowrap;
 }
 
-.bili-btn-primary {
-  background: var(--accent);
-  color: var(--on-accent);
+.bili-btn-primary,
+.shelf .bili-btn-primary {
+  background: var(--accent) !important;
+  color: var(--on-accent) !important;
   border: 1px solid transparent;
 }
 
-.bili-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
+.bili-btn-primary:hover:not(:disabled),
+.shelf .bili-btn-primary:hover:not(:disabled) {
+  background: var(--accent-bright) !important;
+  color: var(--on-accent) !important;
 }
 
-.bili-btn-primary:disabled {
-  opacity: 0.55;
+.bili-btn-primary:disabled,
+.shelf .bili-btn-primary:disabled {
+  background: var(--accent) !important;
+  color: var(--on-accent) !important;
+  opacity: 0.52;
   cursor: default;
 }
 
-.bili-btn-ghost {
+.bili-btn-ghost,
+.shelf .bili-btn-ghost {
   background: transparent;
   color: var(--text-secondary);
   border: 1px solid var(--border-subtle);
 }
 
-.bili-btn-ghost:hover:not(:disabled) {
+.bili-btn-ghost:hover:not(:disabled),
+.shelf .bili-btn-ghost:hover:not(:disabled) {
   color: var(--text-primary);
   background: var(--bg-subtle);
 }

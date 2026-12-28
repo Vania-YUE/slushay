@@ -145,8 +145,20 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
     else if (orBusy) summaryBits.push(`OpenRussian ${openrussian?.progress ?? 0}%`);
     else summaryBits.push('缺离线词库');
   }
-  if (tr?.mode === 'disabled') summaryBits.push('翻译未启用');
-  else if (tr?.mode === 'builtin_free') summaryBits.push('免费兜底翻译');
+  if (showTranslationItem) {
+    if (tr?.mode === 'disabled') summaryBits.push('翻译未启用');
+    else if (tr?.mode === 'builtin_free') summaryBits.push('免费兜底翻译');
+  }
+  if (showBiliItem && !bili?.configured) {
+    summaryBits.push('B 站未登录');
+  }
+
+  const biliOnly = !showRuStress && !showDictItem && !showTranslationItem && showBiliItem && !anyBusy;
+  const headerTitle = anyBusy
+    ? '正在安装词库'
+    : biliOnly
+      ? 'B 站登录'
+      : '本地环境';
 
   const recommendedPackId =
     activeLanguage === 'ru'
@@ -166,18 +178,87 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
           ? '下载ECDICT英汉'
           : '下载西汉词库';
 
+  if (biliOnly) {
+    return (
+      <section
+        data-tour="readiness-banner"
+        className={`readiness-strip${compact ? ' is-compact' : ''}`}
+        aria-label="B 站登录状态"
+      >
+        <div className="readiness-head">
+          <div className="readiness-head-info">
+            {bili?.configured ? (
+              <CheckCircle2 size={14} className="readiness-item-icon is-ok" aria-hidden="true" />
+            ) : (
+              <KeyRound size={14} className="readiness-item-icon" aria-hidden="true" />
+            )}
+            <strong className="readiness-title">B 站登录</strong>
+            <span className="readiness-summary">
+              {biliSuccess || (bili?.configured ? `已连接 (${bili.masked})` : '未连接 · 仅登录字幕需要')}
+            </span>
+          </div>
+          <div className="readiness-head-actions">
+            {!bili?.configured && (
+              <button
+                type="button"
+                className="readiness-btn-primary"
+                aria-expanded={biliGuideOpen}
+                onClick={() => setBiliGuideOpen((v) => !v)}
+              >
+                <QrCode size={12} />
+                {biliGuideOpen ? '收起' : '扫码登录'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="readiness-icon-btn"
+              aria-label="关闭 B 站登录提示"
+              onClick={handleDismiss}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+
+        {biliGuideOpen && !bili?.configured && (
+          <div className="readiness-bili-guide">
+            <BilibiliLoginPanel
+              compact
+              autoStartQr
+              settings={
+                bili
+                  ? {
+                      configured: bili.configured,
+                      saved_in_db: bili.source === 'db',
+                      using_env_fallback: bili.source === 'env',
+                      source: bili.source,
+                      masked: bili.masked,
+                    }
+                  : null
+              }
+              onManageInSettings={() => onOpenSettings('sync')}
+              onReadinessChange={onReadinessChange}
+              onConnected={(saved) => {
+                setBiliGuideOpen(false);
+                setBiliSuccess(`已连接 (${saved.masked})`);
+              }}
+            />
+          </div>
+        )}
+      </section>
+    );
+  }
+
   return (
     <section
       data-tour="readiness-banner"
       className={`readiness-strip${compact ? ' is-compact' : ''}${collapsed ? ' is-collapsed' : ''}`}
-      aria-label="初始化就绪状态"
+      aria-label="本地环境状态"
     >
       <div className="readiness-head">
         <div className="readiness-head-info">
           <span className="readiness-dot" data-warn={missingCount > 0 ? 'true' : 'false'} aria-hidden="true" />
-          <strong className="readiness-title">
-            {anyBusy ? '正在初始化本地词库' : missingCount > 0 ? '冷启动就绪引导' : '翻译与词库状态'}
-          </strong>
+          <strong className="readiness-title">{headerTitle}</strong>
           {collapsed && summaryBits.length > 0 && (
             <span className="readiness-summary">{summaryBits.join(' · ')}</span>
           )}
@@ -187,16 +268,16 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
             type="button"
             className="readiness-icon-btn"
             aria-expanded={!collapsed}
-            aria-label={collapsed ? '展开就绪引导' : '折叠就绪引导'}
+            aria-label={collapsed ? '展开本地环境状态' : '收起本地环境状态'}
             onClick={handleToggleCollapse}
           >
             {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-            <span>{collapsed ? '展开' : '折叠'}</span>
+            <span>{collapsed ? '展开' : '收起'}</span>
           </button>
           <button
             type="button"
             className="readiness-icon-btn"
-            aria-label="关闭就绪引导"
+            aria-label="关闭本地环境提示"
             onClick={handleDismiss}
           >
             <X size={14} />
@@ -284,10 +365,7 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                     <KeyRound size={14} className="readiness-item-icon" aria-hidden="true" />
                   )}
                   <span>
-                    <strong>B 站登录凭据</strong>：
-                    {biliSuccess
-                      ? biliSuccess
-                      : '可选，仅在字幕提示需要登录时使用手机扫码一键配置'}
+                    <strong>B 站登录</strong> · {biliSuccess || (bili?.configured ? `已连接 (${bili.masked})` : '未连接')}
                   </span>
                 </div>
                 {!bili?.configured && (
@@ -341,12 +419,9 @@ export const ReadinessBanner: React.FC<ReadinessBannerProps> = ({
                 ) : (
                   <Languages size={14} className="readiness-item-icon" aria-hidden="true" />
                 )}
-                <span>
-                  <strong>翻译引擎</strong>：
-                  {tr.mode === 'builtin_free'
-                    ? '当前使用内置免费翻译兜底'
-                    : '未配置 API Key 且已关闭免费兜底'}
-                </span>
+                    <span>
+                      <strong>翻译引擎</strong> · {tr.mode === 'builtin_free' ? '免费兜底' : '未启用'}
+                    </span>
               </div>
               <div className="readiness-item-ops">
                 {tr.mode === 'disabled' && (

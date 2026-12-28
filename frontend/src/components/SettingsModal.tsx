@@ -1,4 +1,4 @@
-import type { Account } from '../api/session';
+import { hasPersistentSession, type Account } from '../api/session';
 import { AccountPanel } from './AccountPanel';
 import { BilibiliLoginPanel } from './BilibiliLoginPanel';
 import {StudioTabs} from './Studio';
@@ -58,8 +58,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const admin = user.role === 'admin';
+  const localMode = !hasPersistentSession();
   const tabs = [
-    ['account', '账号与额度', '账号'],
+    ['account', localMode ? '本地运行' : '账号与额度', localMode ? '本地' : '账号'],
     ['ai', 'AI 翻译接口', 'AI 翻译'],
     ['dict', '专业词典配置', '词典'],
     ['sync', '字幕代理与逐词', '字幕'],
