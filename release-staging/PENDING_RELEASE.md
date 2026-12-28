@@ -13,6 +13,7 @@
 ## Improvements / 体验与界面优化
 - [2026-12-29] (1c0d14d) 重绘构成主义海报与 35mm 电影主题，新增人像拼贴、12 格原创电影画面、逐字笔画与默片字幕卡动效，支持减少动态效果（Brand、Appearance、editions.css）。
 - [2026-12-29] (a0ee030) 电影主题移除工具和字幕方框，加入跳动胶片颗粒并更换精选发现背景；构成主义横幅支持悬停联动、点击换构图和键盘操作（Appearance、editions.css、grain.svg）。
+- [2026-12-29] (8271581) 三部电影的 12 个画格支持点击放大、邻格让位和移出复位，原片延长到 14–15 秒；构成主义横幅与标志改用六张老海报的撕纸拼字（Appearance、Brand、editions.css、reels、paper）。
 
 ## Fixes / 缺陷修复
 - [2026-12-29] (f32437d) 修复 YouTube 嵌入报错 `101/150/153` 与 B 站视频无法播放：为 YouTube iframe 补齐 `referrerPolicy` 并在嵌入受限时自动切换为本地直连流播放（支持代理与视频→音频自动降级），同时为 B 站实现免登录、免 ffmpeg 的 WBI 直链 MP4 视频播放（bilibili_provider、youtube_provider、catalog、playerAdapter、streamMediaAdapter、WorkbenchView）。
