@@ -114,11 +114,11 @@ export function loadYouTubeIframeAPI(): Promise<void> {
 }
 
 export function mapYouTubeError(code: number): PlayerErrorInfo {
-  if (code === 101 || code === 150 || code === 153) {
+  if (code === 101 || code === 150 || code === 152 || code === 153) {
     return {
       code,
       embedBlocked: true,
-      message: '该 YouTube 视频在嵌入播放器中受限（错误码 101/150/153），正在自动尝试本地直连播放；若仍受限可在右侧精读字幕或点击下方链接在 YouTube 原站打开。',
+      message: '该 YouTube 视频在嵌入播放器中受限（错误码 101/150/152/153），正在自动尝试本地直连播放；若仍受限可在右侧精读字幕或点击下方链接在 YouTube 原站打开。',
     };
   }
   if (code === 100) {

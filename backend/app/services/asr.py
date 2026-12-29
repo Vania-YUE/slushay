@@ -199,10 +199,19 @@ def classify_ytdlp_error(raw: str, *, context: str = "caption") -> str:
         return "该视频存在地区访问限制，无法在当前网络获取。"
     if "members-only" in low or "join this channel" in low:
         return "该视频为频道会员专享内容，无法自动获取。"
-    if "live event will begin" in low or "is a live" in low and "soon" in low:
-        return "直播尚未开始或仍在直播中，暂无法提取完整字幕。"
-    if "video unavailable" in low or "removed" in low:
+    if (
+        "live event will begin" in low
+        or "live stream recording is not available" in low
+        or "is currently live" in low
+        or "正在直播" in low
+        or "直播流" in low
+        or ("is a live" in low and ("soon" in low or "event" in low or "stream" in low))
+    ):
+        return "该视频为正在直播或未结束的直播流，暂不支持下载或自动提取完整字幕。"
+    if "video unavailable" in low or "video is unavailable" in low or "removed" in low:
         return "视频不可用、已删除或已下架。"
+    if "ffmpeg is not installed" in low or "ffmpeg not found" in low:
+        return "本机未安装 ffmpeg，无法合并高画质音视频流。"
     if "429" in low or "too many requests" in low:
         return "YouTube 暂时限流，请稍后重试。"
     return f"无法读取该视频信息（{(raw or '').strip()[:120]}）"
@@ -270,8 +279,14 @@ def download_youtube_audio(
         ydl_opts["cookiefile"] = cookies_file
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            probe = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=False)
+            if isinstance(probe, dict):
+                if probe.get("is_live") or probe.get("live_status") in ("is_live", "is_upcoming"):
+                    raise AudioDownloadError("该视频为正在直播或未开始的直播流，暂不支持自动下载。")
             info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=True)
             filename = ydl.prepare_filename(info)
+    except AudioDownloadError:
+        raise
     except Exception as exc:
         raise AudioDownloadError(classify_ytdlp_error(str(exc), context=error_context)) from exc
 

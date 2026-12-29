@@ -283,7 +283,7 @@ class SemanticSentenceSegmenter:
             prev_ended = terminal or bool(re.search(r'[?!…]["»”]*$', current))
             turn = bool(
                 re.search(r'[?!]["»”]*$', current)
-                or nxt.startswith(("¿", "¡"))
+                or (nxt.startswith(("¿", "¡")) and (prev_ended or a not in JOIN))
                 or (change and nxt.startswith(("—", "–", "-")) and (prev_ended or gap >= 1200))
             )
             filler = current.endswith("...") and nxt[0].islower()
@@ -446,8 +446,12 @@ class SemanticSentenceSegmenter:
                 emit(i + 1)
                 safe = None
             elif is_en_es and not is_punctuated and word_count >= 24:
-                emit(safe if safe and safe > begin else i + 1)
-                safe = None
+                if safe and safe > begin:
+                    emit(safe)
+                    safe = None
+                elif a not in JOIN or word_count >= 30:
+                    emit(i + 1)
+                    safe = None
         return out
 
 

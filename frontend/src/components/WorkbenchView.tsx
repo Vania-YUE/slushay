@@ -903,8 +903,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     setStreamSwitching(true);
     try {
       await adapter.switchMode(nextMode);
-      setStreamMode(nextMode);
+      const actualMode = adapter.getMode();
+      setStreamMode(actualMode);
+      if (nextMode === 'video' && actualMode !== 'video') {
+        setNotice('当前课程暂无可用视频画面，已保持省流音频模式');
+      }
     } catch {
+      setStreamMode(adapter.getMode());
       setNotice(nextMode === 'video' ? '当前课程暂无视频画面，已保持省流音频模式' : '切换音画模式失败，请稍后重试');
     } finally {
       setStreamSwitching(false);
@@ -935,6 +940,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             initialMode,
             resolveMedia: (mode) => api.resolveVideoMedia(video.id, mode),
             onModeChange: (m) => setStreamMode(m),
+            onDowngrade: (reason) => setNotice(reason),
           })
         : new YouTubeAdapter(playerContainerRef.current);
     playerStateRef.current = 'unstarted';
@@ -960,22 +966,33 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       }
       if (err) {
         const isYtPlatform = !video.source_platform || video.source_platform === 'youtube';
+        const isKnownUnavailable = video.caption_error_code === 'VIDEO_UNAVAILABLE';
         const shouldAutoFallbackToStream =
           !useStream &&
           !localFile &&
           isYtPlatform &&
+          !isKnownUnavailable &&
           video.channel !== 'Слушай Built-in Fixture' &&
           ytStreamFallbackRef.current !== video.id &&
           (err.embedBlocked || err.code === -1 || err.code === -3);
+        if (err.embedBlocked) {
+          api.updateVideo(video.id, { embed_status: 'blocked' }).catch(() => {});
+          setVideo((prev) => (prev && prev.id === video.id ? { ...prev, embed_status: 'blocked' } : prev));
+        }
         if (shouldAutoFallbackToStream) {
-          setNotice('YouTube 嵌入受限，已自动切换为本地直连播放…');
+          setNotice(
+            err.embedBlocked
+              ? 'YouTube 嵌入受限，已自动切换为本地直连播放…'
+              : 'YouTube 播放器加载超时，已自动尝试本地直连播放…',
+          );
           setYtStreamFallbackVideoId(video.id);
           return;
         }
-        setPlayerError(err);
-        if (err.embedBlocked) {
-          api.updateVideo(video.id, { embed_status: 'blocked' }).catch(() => {});
-        }
+        const effectiveErr =
+          useStream && isYtPlatform && video.embed_status === 'blocked' && !err.embedBlocked
+            ? { ...err, embedBlocked: true }
+            : err;
+        setPlayerError(effectiveErr);
       }
       if (st === 'playing' || st === 'paused' || st === 'buffering' || st === 'ended' || st === 'cued') {
         syncFrameRef.current({ forceUiTime: true, resetAnchor: true });
@@ -2976,7 +2993,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             className="text-xs flex items-center gap-0.5 shrink-0 hover:underline"
             style={{ color: 'var(--text-muted)' }}
           >
-            YouTube <ExternalLink size={11} />
+            {video.source_platform === 'bilibili'
+              ? 'B 站原视频'
+              : (!video.source_platform || video.source_platform === 'youtube')
+                ? 'YouTube'
+                : '原链接'} <ExternalLink size={11} />
           </a>
         </div>
 

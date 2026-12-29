@@ -12,6 +12,7 @@ export interface StreamMediaOptions {
   initialMode?: StreamMediaMode;
   resolveMedia: (mode: StreamMediaMode) => Promise<MediaResolveResponse>;
   onModeChange?: (mode: StreamMediaMode) => void;
+  onDowngrade?: (reason: string) => void;
 }
 
 type Listener = (state: PlayerState, error?: PlayerErrorInfo) => void;
@@ -112,6 +113,7 @@ export class StreamMediaAdapter implements PlayerAdapter {
 
     if (this.options.coverUrl) {
       const img = document.createElement('img');
+      img.referrerPolicy = 'no-referrer';
       img.src = resolveApiUrl(this.options.coverUrl);
       img.alt = '';
       img.style.cssText = 'width:84px;height:56px;object-fit:cover;border-radius:10px;flex:none;box-shadow:0 4px 16px rgba(0,0,0,0.45)';
@@ -219,14 +221,30 @@ export class StreamMediaAdapter implements PlayerAdapter {
   }
 
   async switchMode(nextMode: StreamMediaMode): Promise<void> {
-    if (this.destroyed || nextMode === this.mode) return;
+    if (this.destroyed || nextMode === this.mode || this.switching) return;
+    const prevMode = this.mode;
+    const prevSrc = this.media.currentSrc || this.media.src || '';
     const posMs = this.getCurrentTime();
     const rate = this.getPlaybackRate();
     const wasPlaying = !this.media.paused && !this.media.ended;
-    this.mode = nextMode;
-    this.renderAudioBanner();
-    this.options.onModeChange?.(nextMode);
-    await this.loadModeInternal(nextMode, posMs, rate, wasPlaying);
+    try {
+      await this.loadModeInternal(nextMode, posMs, rate, wasPlaying);
+    } catch (err) {
+      if (!this.destroyed) {
+        this.mode = prevMode;
+        this.renderAudioBanner();
+        this.options.onModeChange?.(prevMode);
+        if (prevSrc && this.media.src !== prevSrc) {
+          this.switching = true;
+          this.attachSource(prevSrc, posMs, rate, wasPlaying)
+            .catch(() => {})
+            .finally(() => {
+              this.switching = false;
+            });
+        }
+      }
+      throw err;
+    }
   }
 
   private setLoadingHint(text: string | null) {
@@ -250,14 +268,23 @@ export class StreamMediaAdapter implements PlayerAdapter {
     try {
       const resolved = await this.options.resolveMedia(mode);
       if (this.destroyed) return;
-      if ((resolved.mode === 'audio' || resolved.mode === 'video') && resolved.mode !== this.mode) {
-        this.mode = resolved.mode;
-        this.renderAudioBanner();
-        this.options.onModeChange?.(resolved.mode);
-      }
+      const effectiveMode: StreamMediaMode =
+        resolved.mode === 'audio' || resolved.mode === 'video' ? resolved.mode : mode;
       const srcUrl = resolveApiUrl(resolved.url);
       this.scheduleRenewal(resolved.expires_in);
       await this.attachSource(srcUrl, startMs, rate, autoResume);
+      if (this.destroyed) return;
+      const modeChanged = effectiveMode !== this.mode;
+      this.mode = effectiveMode;
+      this.renderAudioBanner();
+      if (modeChanged) {
+        this.options.onModeChange?.(effectiveMode);
+      }
+      if (mode === 'video' && effectiveMode === 'audio') {
+        this.options.onDowngrade?.(
+          resolved.downgrade_reason || '当前课程暂无可用视频画面流，已自动切换为省流音频模式',
+        );
+      }
     } finally {
       this.switching = false;
       this.setLoadingHint(null);
@@ -268,7 +295,16 @@ export class StreamMediaAdapter implements PlayerAdapter {
     this.start = Math.max(0, Math.round(startMs));
     const v = this.media;
     return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const timeoutId = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('媒体流缓冲超时，请稍后重试或切换省流音频模式。'));
+      }, 25_000);
       const onMeta = () => {
+        if (settled) return;
+        settled = true;
         cleanup();
         this.seek(this.start);
         if (Number.isFinite(rate) && rate > 0) v.playbackRate = rate;
@@ -279,10 +315,13 @@ export class StreamMediaAdapter implements PlayerAdapter {
         resolve();
       };
       const onErr = () => {
+        if (settled) return;
+        settled = true;
         cleanup();
         reject(new Error('media load error'));
       };
       const cleanup = () => {
+        window.clearTimeout(timeoutId);
         v.removeEventListener('loadedmetadata', onMeta);
         v.removeEventListener('error', onErr);
       };
@@ -311,13 +350,13 @@ export class StreamMediaAdapter implements PlayerAdapter {
       const shouldTryAudioFallback =
         this.mode === 'video' && status !== 403 && status !== 502 && status !== 503;
       if (shouldTryAudioFallback) {
-        this.mode = 'audio';
-        this.renderAudioBanner();
-        this.options.onModeChange?.('audio');
         try {
           await this.loadModeInternal('audio', startMs, rate, false);
+          this.options.onDowngrade?.('当前视频流加载失败，已自动切换为省流音频模式');
           return;
         } catch (audioErr) {
+          this.audioBanner.hidden = true;
+          this.audioBanner.style.display = 'none';
           this.emit('error', {
             code: -6,
             embedBlocked: false,
@@ -326,6 +365,8 @@ export class StreamMediaAdapter implements PlayerAdapter {
           return;
         }
       }
+      this.audioBanner.hidden = true;
+      this.audioBanner.style.display = 'none';
       this.emit('error', {
         code: -6,
         embedBlocked: false,

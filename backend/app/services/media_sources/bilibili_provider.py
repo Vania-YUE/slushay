@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import time
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
@@ -505,8 +506,15 @@ class BilibiliProvider(GenericProvider):
         player = self._json("https://api.bilibili.com/x/player/wbi/v2", params, proxy)
         pdata = player.get("data") or {}
         tracks = (pdata.get("subtitle") or {}).get("subtitles") or []
+        has_sessdata = bool(get_effective_bilibili_sessdata())
+        login_mid = int(pdata.get("login_mid") or 0)
+        needs_valid_login = bool(pdata.get("need_login_subtitle")) and (not has_sessdata or login_mid == 0)
         if not tracks:
-            if pdata.get("need_login_subtitle") and not get_effective_bilibili_sessdata():
+            if needs_valid_login:
+                if has_sessdata and login_mid == 0:
+                    raise BilibiliLoginRequiredError(
+                        "当前配置的 B 站 SESSDATA 已失效或未生效，请重新扫码登录或在「设置 → 字幕」更新 SESSDATA。"
+                    )
                 raise BilibiliLoginRequiredError(
                     "该 B 站视频的 CC 字幕需要登录后获取，请在「设置 → 字幕」配置 B 站 SESSDATA。"
                 )
@@ -525,7 +533,11 @@ class BilibiliProvider(GenericProvider):
                 continue
             avail_codes.add(code)
             raw_matched.append((track, code, is_ai))
-        if not raw_matched and pdata.get("need_login_subtitle") and not get_effective_bilibili_sessdata():
+        if not raw_matched and needs_valid_login:
+            if has_sessdata and login_mid == 0:
+                raise BilibiliLoginRequiredError(
+                    "当前配置的 B 站 SESSDATA 已失效或未生效，请重新扫码登录或在「设置 → 字幕」更新 SESSDATA。"
+                )
             raise BilibiliLoginRequiredError("该 B 站视频的 CC 字幕需要登录，请在「设置 → 字幕」配置 B 站 SESSDATA。")
         target_hint = ""
         if lang == "auto" and len(avail_codes) > 1:
@@ -565,6 +577,8 @@ class BilibiliProvider(GenericProvider):
         dest: Path,
         referer: str,
         proxy: str,
+        *,
+        require_mp4: bool = False,
     ) -> Path | None:
         headers = {
             "Referer": referer,
@@ -572,6 +586,7 @@ class BilibiliProvider(GenericProvider):
             "Accept": "*/*",
             "Range": "bytes=0-",
         }
+        part = dest.with_name(dest.name + ".part")
         for raw_url in urls:
             if not raw_url:
                 continue
@@ -584,19 +599,33 @@ class BilibiliProvider(GenericProvider):
                     with session.get(safe_url, headers=headers, stream=True, timeout=(10, 45)) as resp:
                         if resp.status_code not in (200, 206):
                             continue
+                        resp_headers = getattr(resp, "headers", None) or {}
+                        expected_len = 0
+                        raw_cl = resp_headers.get("Content-Length") or resp_headers.get("content-length")
+                        if raw_cl and str(raw_cl).strip().isdigit():
+                            expected_len = int(str(raw_cl).strip())
                         written = 0
-                        with dest.open("wb") as fh:
+                        header_head = bytearray()
+                        with part.open("wb") as fh:
                             for chunk in resp.iter_content(chunk_size=65536):
                                 if chunk:
+                                    if len(header_head) < 12:
+                                        need = 12 - len(header_head)
+                                        header_head.extend(chunk[:need])
                                     fh.write(chunk)
                                     written += len(chunk)
-                        if written > 1024:
-                            return dest
+                        if written <= 1024:
+                            continue
+                        if expected_len > 0 and written < expected_len:
+                            continue
+                        if require_mp4 and (len(header_head) < 8 or bytes(header_head[4:8]) != b"ftyp"):
+                            continue
+                        part.replace(dest)
+                        return dest
             except (requests.RequestException, OSError):
                 continue
             finally:
-                if dest.exists() and dest.stat().st_size <= 1024:
-                    dest.unlink(missing_ok=True)
+                part.unlink(missing_ok=True)
         return None
 
     def _bilibili_meta(self, video: dict, page: dict) -> MediaMetadata:
@@ -610,6 +639,17 @@ class BilibiliProvider(GenericProvider):
             meta={"description": str(video.get("desc") or "")},
         )
 
+    def _playurl_id_params(self, ident: str, video: dict | None = None) -> dict[str, int | str]:
+        bvid = str((video or {}).get("bvid") or "").strip()
+        if bvid.startswith("BV"):
+            return {"bvid": bvid}
+        if ident.startswith("BV"):
+            return {"bvid": ident}
+        aid = (video or {}).get("aid")
+        if aid is not None and str(aid).strip().isdigit():
+            return {"avid": int(aid)}
+        return {"avid": ident[2:] if ident.lower().startswith("av") else ident}
+
     def _download_wbi_durl_mp4(
         self,
         ident: str,
@@ -618,14 +658,15 @@ class BilibiliProvider(GenericProvider):
         referer: str,
         proxy: str,
         qns: tuple[int, ...] = (64, 32, 16),
+        video: dict | None = None,
     ) -> Path | None:
-        """Download progressive muxed MP4 via Bilibili WBI playurl (fnval=0, zero login, zero ffmpeg)."""
-        base = {"bvid": ident} if ident.startswith("BV") else {"aid": ident[2:]}
+        """Download progressive muxed MP4 via Bilibili WBI playurl (fnval=1, zero login, zero ffmpeg)."""
+        base = self._playurl_id_params(ident, video)
         for qn in qns:
             try:
                 play_durl = self._json(
                     "https://api.bilibili.com/x/player/wbi/playurl",
-                    {**base, "cid": cid, "qn": qn, "fnval": 0, "try_look": 1},
+                    {**base, "cid": cid, "qn": qn, "fnval": 1, "try_look": 1},
                     proxy,
                 )
             except (BilibiliRequestBlockedError, BilibiliLoginRequiredError):
@@ -639,7 +680,9 @@ class BilibiliProvider(GenericProvider):
             urls = [str(first.get("url") or "").strip()] + [
                 str(u or "").strip() for u in (first.get("backup_url") or [])
             ]
-            got = self._download_stream_with_range(urls, stem.with_suffix(".mp4"), referer, proxy)
+            got = self._download_stream_with_range(
+                urls, stem.with_suffix(".mp4"), referer, proxy, require_mp4=True
+            )
             if got is not None:
                 return got
         return None
@@ -651,9 +694,10 @@ class BilibiliProvider(GenericProvider):
             video, page = self._view(ref, proxy)
             meta = self._bilibili_meta(video, page)
             ident, _, _ = ref.source_id.partition(":p")
-            base_params = {"bvid": ident} if ident.startswith("BV") else {"aid": ident[2:]}
+            base_params = self._playurl_id_params(ident, video)
             base_params.update({"cid": page["cid"], "qn": 16, "try_look": 1})
-            referer = f"https://www.bilibili.com/video/{ident}"
+            referer_id = str(video.get("bvid") or ident)
+            referer = f"https://www.bilibili.com/video/{referer_id}"
 
             # 1. Lightweight DASH audio stream (e.g. 30216 ~35-65kbps) — fast, small, ideal for 16kHz ASR
             play_dash = self._json(
@@ -680,8 +724,8 @@ class BilibiliProvider(GenericProvider):
                 if got is not None:
                     return got, meta
 
-            # 2. Progressive durl fallback (fnval=0) when DASH audio isn't exposed
-            got = self._download_wbi_durl_mp4(ident, page["cid"], stem, referer, proxy, qns=(16, 32))
+            # 2. Progressive durl fallback (fnval=1) when DASH audio isn't exposed
+            got = self._download_wbi_durl_mp4(ident, page["cid"], stem, referer, proxy, qns=(16, 32), video=video)
             if got is not None:
                 return got, meta
         except (BilibiliRequestBlockedError, BilibiliLoginRequiredError):
@@ -700,9 +744,10 @@ class BilibiliProvider(GenericProvider):
             video, page = self._view(ref, proxy)
             meta = self._bilibili_meta(video, page)
             ident, _, _ = ref.source_id.partition(":p")
-            referer = f"https://www.bilibili.com/video/{ident}"
+            referer_id = str(video.get("bvid") or ident)
+            referer = f"https://www.bilibili.com/video/{referer_id}"
             qns = (64, 32, 16) if max_height >= 720 else (32, 16)
-            got = self._download_wbi_durl_mp4(ident, page["cid"], stem, referer, proxy, qns=qns)
+            got = self._download_wbi_durl_mp4(ident, page["cid"], stem, referer, proxy, qns=qns, video=video)
             if got is not None:
                 return got, meta
         except (BilibiliRequestBlockedError, BilibiliLoginRequiredError):
@@ -710,5 +755,9 @@ class BilibiliProvider(GenericProvider):
         except Exception:
             pass
 
+        if shutil.which("ffmpeg") is None:
+            raise MediaUnavailableError(
+                "当前 B 站视频未提供直链 MP4（且本机未安装 ffmpeg 无法合并高画质流），暂无法加载视频画面。"
+            )
         self._get_buvid_cookies(proxy)
         return super().download_video(ref, dest_dir, job_id, max_height=max_height, proxy=proxy)

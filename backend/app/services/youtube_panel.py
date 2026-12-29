@@ -47,6 +47,10 @@ class PanelNoBrowser(PanelInvalid):
     """No local Chrome, Edge, or Chromium executable was found."""
 
 
+class PanelProxyError(PanelInvalid):
+    """Navigation failed due to a broken or unreachable proxy server."""
+
+
 class PanelLanguageMismatch(PanelInvalid):
     """Public watch page explicitly showed tracks only in another supported language."""
 
@@ -672,7 +676,13 @@ class _CdpPage:
 
     def navigate(self, url: str, cancelled, timeout: float = 20.0) -> None:
         self.main_doc_status = None
-        self.send("Page.navigate", {"url": url}, timeout=timeout)
+        nav = self.send("Page.navigate", {"url": url}, timeout=timeout)
+        nav_err = str((nav or {}).get("errorText") or "").strip() if isinstance(nav, dict) else ""
+        if nav_err:
+            upper_err = nav_err.upper()
+            if any(tok in upper_err for tok in ("ERR_PROXY", "ERR_TUNNEL", "ERR_SOCKS")):
+                raise PanelProxyError(nav_err)
+            raise PanelInvalid(f"公开页面加载失败（{nav_err}）")
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             if cancelled():
@@ -685,6 +695,12 @@ class _CdpPage:
             if isinstance(state, dict):
                 href = str(state.get("href") or "")
                 ready = str(state.get("ready") or "")
+                if href.startswith("chrome-error://"):
+                    from app.services.youtube import get_effective_youtube_proxy
+
+                    if get_effective_youtube_proxy():
+                        raise PanelProxyError("chrome-error")
+                    raise PanelInvalid("公开页面加载失败（浏览器错误页）")
                 if href and href != "about:blank" and ready in ("interactive", "complete"):
                     return
         raise PanelInvalid("公开页面加载超时")

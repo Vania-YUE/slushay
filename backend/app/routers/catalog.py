@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
@@ -394,12 +395,38 @@ def toggle_catalog_shelf(video_id: int, payload: CatalogShelfToggleRequest):
     return {"video_id": video_id, "in_shelf": bool(payload.in_shelf)}
 
 
-def _find_cached_media(cache_dir: Path, video_id: int, mode: str) -> Path | None:
-    prefix = f"v{video_id}_{mode}."
+def _media_cache_key(video: dict[str, Any]) -> str:
+    platform = (video.get("source_platform") or "youtube").strip().lower()
+    sid = (video.get("source_id") or video.get("youtube_id") or str(video.get("id") or "")).strip()
+    digest = hashlib.sha1(f"{platform}:{sid}".encode("utf-8")).hexdigest()[:16]
+    return f"m_{digest}"
+
+
+def _find_cached_media(cache_dir: Path, video: dict[str, Any], mode: str) -> Path | None:
+    prefix = f"{_media_cache_key(video)}_{mode}."
     for item in cache_dir.iterdir():
         if item.is_file() and item.name.startswith(prefix) and not item.name.endswith(".part"):
             return item
     return None
+
+
+def cleanup_video_media_cache(video: dict[str, Any], *, remove_shared_source: bool = True) -> int:
+    """Remove stale media cache files for a deleted lesson (both legacy v{id}_* and source-keyed files)."""
+    cache_dir = _media_cache_dir()
+    prefixes = [f"v{int(video['id'])}_"]
+    if remove_shared_source:
+        prefixes.append(f"{_media_cache_key(video)}_")
+    removed = 0
+    for item in cache_dir.iterdir():
+        if not item.is_file():
+            continue
+        if any(item.name.startswith(p) for p in prefixes):
+            try:
+                item.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 _NON_RETRYABLE_MEDIA_ERROR_MARKERS = (
@@ -413,6 +440,8 @@ _NON_RETRYABLE_MEDIA_ERROR_MARKERS = (
     "不可用、已删除或已下架",
     "暂时限流",
     "直播尚未开始",
+    "正在直播",
+    "直播流",
 )
 
 
@@ -425,7 +454,7 @@ def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str) -> tu
     if mode not in ("audio", "video"):
         return None, ""
     cache_dir = _media_cache_dir()
-    existing = _find_cached_media(cache_dir, int(video["id"]), mode)
+    existing = _find_cached_media(cache_dir, video, mode)
     if existing and existing.is_file():
         try:
             existing.touch(exist_ok=True)
@@ -455,9 +484,10 @@ def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str) -> tu
     if not url:
         return None, ""
 
-    lock = _get_cache_lock(f"{video['id']}:{mode}")
+    cache_key = _media_cache_key(video)
+    lock = _get_cache_lock(f"{cache_key}:{mode}")
     with lock:
-        existing = _find_cached_media(cache_dir, int(video["id"]), mode)
+        existing = _find_cached_media(cache_dir, video, mode)
         if existing and existing.is_file():
             try:
                 existing.touch(exist_ok=True)
@@ -533,7 +563,7 @@ def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str) -> tu
                 except Exception:
                     pass
         suffix = downloaded.suffix.lower() or (".m4a" if mode == "audio" else ".mp4")
-        target = cache_dir / f"v{video['id']}_{mode}{suffix}"
+        target = cache_dir / f"{cache_key}_{mode}{suffix}"
         if downloaded.resolve() != target.resolve():
             shutil.move(str(downloaded), str(target))
         _evict_media_cache(cache_dir, keep_path=target)
@@ -601,22 +631,30 @@ def get_video_media(
 
     cached_path, fetch_err = _ensure_cached_personal_media_result(video, mode)
     effective_mode = mode
+    downgraded_reason = ""
     if not (cached_path and cached_path.is_file()) and mode == "video" and not _is_fatal_media_fetch_error(fetch_err):
         # If muxed progressive video stream is unavailable (e.g. audio-only source or format gap), fall back to audio cleanly
+        video_err = fetch_err
         cached_path, audio_err = _ensure_cached_personal_media_result(video, "audio")
         if cached_path and cached_path.is_file():
             effective_mode = "audio"
+            downgraded_reason = video_err or "当前课程暂无可用视频画面流，已自动切换为省流音频模式"
         elif audio_err:
             fetch_err = audio_err
     if cached_path and cached_path.is_file():
         if resolve == "json" and not request.headers.get("range"):
             local_url, ttl = _local_media_url(video_id, effective_mode, include_redirect=True)
-            return {
+            payload: dict[str, Any] = {
                 "url": local_url,
                 "expires_in": ttl,
                 "mode": effective_mode,
                 "source": "local",
             }
+            if effective_mode != mode:
+                payload["downgraded_from"] = mode
+                if downgraded_reason:
+                    payload["downgrade_reason"] = downgraded_reason
+            return payload
         return _serve_range_file(cached_path, request, effective_mode)
 
     if fetch_err:

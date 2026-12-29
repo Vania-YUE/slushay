@@ -920,17 +920,36 @@ def update_video(video_id: int, payload: VideoUpdate):
 
 @router.delete("/{video_id}")
 def delete_video(video_id: int):
+    deleted_video: dict | None = None
+    remaining_same_source = 0
     with get_conn() as conn:
         row, is_owner, is_catalog = fetch_accessible_video(conn, video_id)
         if not row:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
         if (not is_owner) and is_catalog:
             raise HTTPException(status_code=403, detail="精选课程不可删除")
+        deleted_video = dict(row)
         if row["caption_job"]:
             cancel_job(conn, video_id, row["caption_job"])
         cur = conn.execute("DELETE FROM main.videos WHERE user_id=current_user_id() AND id = ?", (video_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="视频学习单元不存在")
+    if deleted_video is not None:
+        try:
+            with get_conn(system=True) as sys_conn:
+                platform = (deleted_video.get("source_platform") or "youtube").strip().lower()
+                sid = (deleted_video.get("source_id") or deleted_video.get("youtube_id") or "").strip()
+                if sid:
+                    cnt_row = sys_conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM main.videos WHERE LOWER(COALESCE(source_platform, 'youtube')) = ? AND COALESCE(NULLIF(source_id, ''), youtube_id) = ?",
+                        (platform, sid),
+                    ).fetchone()
+                    remaining_same_source = int(cnt_row["cnt"]) if cnt_row else 0
+            from app.routers.catalog import cleanup_video_media_cache
+
+            cleanup_video_media_cache(deleted_video, remove_shared_source=(remaining_same_source == 0))
+        except Exception:
+            pass
     return {"deleted": True, "video_id": video_id}
 
 @router.post("/{video_id}/captions/transcribe-cloud")

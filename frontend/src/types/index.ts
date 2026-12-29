@@ -242,6 +242,8 @@ export interface MediaResolveResponse {
   expires_in: number;
   mode: 'audio' | 'video' | 'cover';
   source: 's3' | 'local';
+  downgraded_from?: 'audio' | 'video';
+  downgrade_reason?: string;
 }
 
 export type StressConfidence = 'VERIFIED' | 'MULTIPLE_ACCEPTED' | 'AMBIGUOUS' | 'PREDICTED' | 'UNKNOWN';
@@ -663,6 +665,8 @@ export interface AppUpdateStatus {
   published_at: string;
   asset_name: string;
   asset_size: number;
+  update_kind?: 'patch' | 'full' | '';
+  full_asset_size?: number;
   checked: boolean;
   state: AppUpdateJobState;
   progress: number;

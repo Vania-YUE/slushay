@@ -62,8 +62,17 @@ class YouTubeProvider(GenericProvider):
             ydl_opts["cookiefile"] = cookies_file
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                probe = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=False)
+                if isinstance(probe, dict):
+                    if probe.get("is_live") or probe.get("live_status") in ("is_live", "is_upcoming"):
+                        raise MediaUnavailableError("该视频为正在直播或未开始的直播流，暂不支持下载播放。")
+                    dur_s = float(probe.get("duration") or 0)
+                    if dur_s > 7200:
+                        raise MediaUnavailableError("该视频超过 2 小时，暂不支持自动下载为本地视频流，请改用 YouTube 嵌入或本地文件。")
                 info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=True)
                 filename = Path(ydl.prepare_filename(info))
+        except MediaUnavailableError:
+            raise
         except Exception as exc:
             raise MediaUnavailableError(asr.classify_ytdlp_error(str(exc), context="playback")) from exc
 

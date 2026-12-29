@@ -2119,6 +2119,17 @@ def retrieve(yt: str, lang: str):
             f"检测到该视频原语言为{det_label}，与当前课程语言（{lang_label}）不符。可点击「切换为{det_label}并获取」，或手动导入字幕。",
             detected_language=det_base,
         ) from mm
+    except youtube_panel.PanelProxyError as exc:
+        message = "代理连接失败，请检查「设置 → 代理」中的代理地址与端口是否可用，或清空代理改用直连。"
+        if tracer:
+            tracer.record(
+                "FETCHING_CAPTION_BODY",
+                provider="youtube_panel",
+                status="error",
+                error_code="PROXY_ERROR",
+                detail=f"{message} ({_sanitize_text(str(exc), 80)})",
+            )
+        raise CaptionFetchError("PROXY_ERROR", message, detail=str(exc)) from exc
     except youtube_panel.PanelRestricted as exc:
         reason = str(exc)
         code = "RATE_LIMITED" if reason == "HTTP 429" else "REQUEST_BLOCKED"
@@ -3153,7 +3164,11 @@ def _retrieve_media(video, lang, job, tracer, progress):
         except (BilibiliRequestBlockedError, BilibiliLoginRequiredError) as exc:
             tracer.fallback_reason = f"{exc.error_code}: {_sanitize_text(str(exc), 120)}"
             asr_caps = asr.get_asr_capabilities()
-            if not (asr_caps.get("installed") and asr_caps.get("model_cached")):
+            # LOGIN_REQUIRED means native CC exists on Bilibili once logged in — always prompt fast QR/SESSDATA login
+            # instead of hanging for minutes on slow CPU Whisper transcription.
+            if isinstance(exc, BilibiliLoginRequiredError) or not (
+                asr_caps.get("installed") and asr_caps.get("model_cached")
+            ):
                 base_msg = _sanitize_text(str(exc), 140)
                 if not base_msg:
                     base_msg = (

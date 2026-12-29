@@ -259,9 +259,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [resolvingMeta, setResolvingMeta] = useState(false);
   const handledShareIdRef = useRef<number>(0);
 
-  // Auto-resolve lightweight metadata (title, channel, cover) when pasting a YouTube link
+  // Auto-resolve lightweight metadata (title, channel, cover) when pasting a YouTube or Bilibili link
   useEffect(() => {
-    if (!parsedInput?.ok || parsedInput.platform !== 'youtube' || !parsedInput.canonicalInput) {
+    const canPreview = parsedInput?.platform === 'youtube' || parsedInput?.platform === 'bilibili';
+    if (!parsedInput?.ok || !canPreview || !parsedInput.canonicalInput) {
       setResolvedMeta(null);
       setResolvingMeta(false);
       return;
@@ -998,16 +999,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </label>
               </div>
             </form>
-            {parsedInput?.ok && parsedInput.platform === 'youtube' && (resolvingMeta || resolvedMeta?.title) && (
+            {parsedInput?.ok && (parsedInput.platform === 'youtube' || parsedInput.platform === 'bilibili') && (resolvingMeta || resolvedMeta?.title) && (
               <div className="meta-preview" aria-live="polite">
-                {resolvedMeta?.thumbnail_url && <img src={resolvedMeta.thumbnail_url} alt="" />}
+                {resolvedMeta?.thumbnail_url && <img referrerPolicy="no-referrer" src={resolvedMeta.thumbnail_url} alt="" />}
                 <div className="meta-preview-info">
                   <strong>
-                    {resolvedMeta?.title || '正在获取 YouTube 视频信息…'}
+                    {resolvedMeta?.title || (parsedInput.platform === 'bilibili' ? '正在获取 B 站视频信息…' : '正在获取 YouTube 视频信息…')}
                   </strong>
                   {resolvedMeta?.title && (
                     <span>
-                      {[resolvedMeta.channel || 'YouTube', resolvedMeta.duration_ms > 0 ? formatMs(resolvedMeta.duration_ms) : '']
+                      {[resolvedMeta.channel || (parsedInput.platform === 'bilibili' ? 'B 站' : 'YouTube'), resolvedMeta.duration_ms > 0 ? formatMs(resolvedMeta.duration_ms) : '']
                         .filter(Boolean)
                         .join(' · ')}
                     </span>
@@ -1067,6 +1068,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       {thumbSrc && !fixture(v) && (
                         <img
                           loading="lazy"
+                          referrerPolicy="no-referrer"
                           src={thumbSrc}
                           alt=""
                           onError={(e) => {

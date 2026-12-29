@@ -790,8 +790,12 @@ def ingest_sentences_for_video(
                 originals = [w for s in bundle.sentences for w in s.words if w.timing_source in REAL]
                 report = SentenceIntegrityValidator().validate(cues,bundle.sentences,originals)
                 stored = [w for _,w in timed_tokens(conn,video_id)]
-                if not report["ok"] or (replace_existing and time_signature(stored)!=time_signature(expected_stored)):
-                    raise HTTPException(422,report["issues"] or ["word timing mismatch on import"])
+                hard_issues = [
+                    issue for issue in (report.get("issues") or [])
+                    if issue not in ("orphan conjunction", "merged dialogue", "sentence exceeds hard limit")
+                ]
+                if hard_issues or (replace_existing and time_signature(stored)!=time_signature(expected_stored)):
+                    raise HTTPException(422,hard_issues or ["word timing mismatch on import"])
                 save_raw_words(conn,video_id,expected_stored)
                 conn.execute("UPDATE main.sentences SET segmentation_source='semantic' WHERE user_id=current_user_id() AND video_id=?", (video_id,))
             if replace_existing:

@@ -137,6 +137,7 @@ describe('StreamMediaAdapter', () => {
   it('syncs audio mode when backend downgrades unavailable video stream and recognizes YouTube 153 embed block', async () => {
     expect(mapYouTubeError(101).embedBlocked).toBe(true);
     expect(mapYouTubeError(150).embedBlocked).toBe(true);
+    expect(mapYouTubeError(152).embedBlocked).toBe(true);
     expect(mapYouTubeError(153).embedBlocked).toBe(true);
 
     vi.stubGlobal('document', {
@@ -237,6 +238,64 @@ describe('StreamMediaAdapter', () => {
     await adapter.load('', 0);
     expect(resolveMedia).toHaveBeenCalledTimes(2);
     expect(errors).toEqual(['音频流同样受限']);
+    adapter.destroy();
+  });
+
+  it('rolls back to audio mode when switching to video fails and fires onDowngrade on backend fallback', async () => {
+    const createdVideos: FakeElement[] = [];
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => {
+        const el = new FakeElement(tag);
+        if (tag === 'video') createdVideos.push(el);
+        return el;
+      },
+    });
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
+
+    const container = new FakeElement('div') as unknown as HTMLElement;
+    const downgrades: string[] = [];
+    let failVideo = false;
+    const resolveMedia = vi.fn(async (mode: 'audio' | 'video') => {
+      if (mode === 'video' && failVideo) {
+        throw new Error('视频流加载失败');
+      }
+      if (mode === 'video') {
+        return {
+          url: '/api/videos/5/media?mode=audio&resolve=redirect',
+          expires_in: 0,
+          mode: 'audio' as const,
+          source: 'local' as const,
+          downgraded_from: 'video' as const,
+          downgrade_reason: '无直链 MP4，已自动切省流音频',
+        };
+      }
+      return {
+        url: '/api/videos/5/media?mode=audio&resolve=redirect',
+        expires_in: 0,
+        mode: 'audio' as const,
+        source: 'local' as const,
+      };
+    });
+
+    const adapter = new StreamMediaAdapter(container, {
+      videoId: 5,
+      title: 'Bilibili Downgrade',
+      initialMode: 'video',
+      resolveMedia,
+      onDowngrade: (reason) => downgrades.push(reason),
+    });
+
+    await adapter.load('', 0);
+    expect(adapter.getMode()).toBe('audio');
+    expect(downgrades).toEqual(['无直链 MP4，已自动切省流音频']);
+
+    failVideo = true;
+    await expect(adapter.switchMode('video')).rejects.toThrow('视频流加载失败');
+    expect(adapter.getMode()).toBe('audio');
+    expect(createdVideos[0].src).toContain('mode=audio');
     adapter.destroy();
   });
 });
