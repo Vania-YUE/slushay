@@ -188,6 +188,7 @@ export const api = {
       diagnostics?: CaptionDiagnostics;
       sentence_count: number;
       translated_count: number;
+      asr_preview?: { start_ms: number; end_ms: number; text: string }[];
       translations?: { id: number; text_zh: string; text_en: string }[];
     }>(`/api/videos/${id}/captions/status?study=${study}`, { cache: 'no-store' }),
   cancelCaptions: (id: number) =>

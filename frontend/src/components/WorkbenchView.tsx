@@ -256,6 +256,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [isOffline, setIsOffline] = useState(() => typeof navigator !== 'undefined' && !navigator.onLine);
   const [rates, setRates] = useState(RATES);
   const [attempt, setAttempt] = useState(0);
+  const [asrPreview, setAsrPreview] = useState<Awaited<ReturnType<typeof api.getPipelineStatus>>['asr_preview']>();
   const [rawLines, setRawLines] = useState(false);
   const rawLinesRef = useRef(false);
   const [readingOptions, setReadingOptions] = useState(false);
@@ -658,6 +659,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   }, [videoId, initialSeekMs, armGrace, clearGrace, commitActiveHighlight]);
 
   useEffect(() => {
+    setAsrPreview(undefined);
     rawLinesRef.current = false;
     setRawLines(false);
     rowHeightsRef.current.clear();
@@ -1865,6 +1867,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     let timer = 0;
 
     const patchVideo = (data: Awaited<ReturnType<typeof api.getPipelineStatus>>) => {
+      setAsrPreview(data.asr_preview);
       if (data.language_code) {
         onSyncLanguage(data.language_code);
       }
@@ -2599,6 +2602,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 {notesOnly ? '没有匹配的笔记' : '没有匹配的字幕'}
                 <button className="ml-3 underline" onClick={() => {setSearchText('');setNotesOnly(false);}}>清除筛选</button>
               </div>
+            ) : displayMode !== 'blind' && !sentences.length && pollingActive && asrPreview?.length ? (
+              <section aria-label="识别中的原文预览" className="px-4 py-3">
+                <p className="mb-2 text-xs opacity-75">原文预览 · 识别完成后自动分句</p>
+                {asrPreview.map((cue, index) => (
+                  <button key={index} type="button" onClick={() => seekToMs(cue.start_ms + subtitleOffsetMsRef.current)}
+                    className="flex w-full items-baseline gap-3 rounded px-2 py-2 text-left hover:bg-current/5 focus-visible:outline">
+                    <span className="shrink-0 text-xs tabular-nums opacity-70">{formatMs(cue.start_ms)}</span>
+                    <span lang={videoLang} className="leading-relaxed">{cue.text}</span>
+                  </button>
+                ))}
+              </section>
             ) : filteredSentences.length === 0 ? (
               <section className="caption-empty" aria-busy={pollingActive}>
                 <BookOpenText size={25}/>
@@ -2870,7 +2884,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 )}
               </>
             )}
-  </>), [video, pollingActive, enhancing, status, detectedMismatchLang, biliConfigured, starting, openImportModal, filteredSentences, virtualWindow.startIndex, virtualWindow.endIndex, virtualWindow.topPadPx, virtualWindow.bottomPadPx, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
+  </>), [video, asrPreview, seekToMs, pollingActive, enhancing, status, detectedMismatchLang, biliConfigured, starting, openImportModal, filteredSentences, virtualWindow.startIndex, virtualWindow.endIndex, virtualWindow.topPadPx, virtualWindow.bottomPadPx, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
     focusedWord, wordLoopWindow, singleLoop, playbackRate, editingSentenceId, editDraft, noteId, noteDraft, noteBusy,
     displayMode, revealedSentences, collapsedTransIds, stressMode, showAmbiguousHint, copyWithStress, showMasteryColors, ruFontSize,
     setRowRef, handlePlaySentenceRow, handleCopySentence, handleClickWord, handleOpenWordContextMenu, handlePlayWordOnly, handleToggleWordLoop, handlePlayWordContext, handleToggleSentenceLoopRow, handleChangePlaybackRate, handleQuickSaveWord, handleOpenWordInspectorRow, handleDismissFocusedWord,

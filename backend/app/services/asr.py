@@ -167,6 +167,21 @@ def get_whisper_model(model_size: str | None = None):
         return model
 
 
+def warm_bundled_model() -> None:
+    # Only warm a local model. Cloud preferences and Lite installs must not start downloads.
+    size = os.getenv("SLUSHAY_WHISPER_MODEL", "base").strip() or "base"
+    if size in _MODELS or not _bundled_model(size) or _cloud_provider():
+        return
+
+    def load():
+        try:
+            get_whisper_model(size)
+        except TranscriptionUnavailableError:
+            pass  # The actual transcription call reports any persistent failure.
+
+    threading.Thread(target=load, daemon=True, name="whisper-warmup").start()
+
+
 def cleanup_audio_file(path: Path | None) -> None:
     if not path:
         return
@@ -389,6 +404,7 @@ def transcribe_audio_with_whisper(
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     *, language_result: dict | None = None,
+    preview_cb: Callable[[ParsedCue], None] | None = None,
 ) -> tuple[list[ParsedCue], list[TimedWord], int, float]:
     """Run CPU INT8 / GPU faster-whisper transcription with word timestamps and cooperative cancellation."""
     if cancel_check and cancel_check():
@@ -435,6 +451,9 @@ def transcribe_audio_with_whisper(
         s_ms = max(0, round(seg.start * 1000))
         e_ms = max(s_ms + 150, round(seg.end * 1000))
         cues.append(ParsedCue(cue_index=len(cues), start_ms=s_ms, end_ms=e_ms, text=text))
+
+        if preview_cb is not None:
+            preview_cb(cues[-1])
 
         seg_words = getattr(seg, "words", None) or []
         if seg_words:
@@ -497,7 +516,7 @@ def _cloud_provider():
 
 def transcribe_audio_auto(
     audio_path: Path, lang: str, *, video: dict[str, Any] | None = None, duration_ms: int = 0,
-    progress_cb=None, cancel_check=None,
+    progress_cb=None, cancel_check=None, preview_cb=None,
 ) -> tuple[list[ParsedCue], list[TimedWord], int, float, str]:
     from fastapi import HTTPException
 
@@ -520,6 +539,8 @@ def transcribe_audio_auto(
     if disabled:
         raise TranscriptionUnavailableError("本地语音转写已禁用，且未配置云端转写")
     options = {"language_result": video} if lang == "auto" else {}
+    if preview_cb is not None:
+        options["preview_cb"] = preview_cb
     result = transcribe_audio_with_whisper(audio_path, lang, duration_ms=duration_ms,
                                            progress_cb=progress_cb, cancel_check=cancel_check, **options)
     return (*result, "local")

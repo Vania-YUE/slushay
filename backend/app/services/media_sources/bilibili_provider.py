@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import time
+import threading
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 import requests
@@ -333,7 +334,56 @@ def parse_cc(data: dict) -> list[ParsedCue]:
     return cues
 
 
+class ProgressiveMP4:
+    """Expose only a validated, contiguous prefix while a single cache writer runs."""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.path: Path | None = None
+        self.total = self.available = 0
+        self.done = False
+        self.error = ""
+        self.generation = 0
+
+    def publish(self, part: Path, size: int, written: int) -> None:
+        with self.changed:
+            self.path, self.total, self.available = part, size, written
+            self.changed.notify_all()
+
+    def reset(self) -> None:
+        with self.changed:
+            self.generation += 1
+            self.path = None
+            self.total = self.available = 0
+            self.changed.notify_all()
+
+    def finish(self, path: Path | None, error: str) -> None:
+        with self.changed:
+            self.path, self.error, self.done = path, error, True
+            self.changed.notify_all()
+
+    def read(self, start: int, end: int, generation: int):
+        while start <= end:
+            with self.changed:
+                ready = self.changed.wait_for(
+                    lambda: self.done or self.generation != generation or self.available > start, timeout=50
+                )
+                if not ready or not self.path or generation != self.generation:
+                    raise OSError("视频流已中断，请重新加载")
+                # Close each handle before releasing the lock so Windows can rename the file.
+                with self.path.open("rb") as fh:
+                    fh.seek(start)
+                    chunk = fh.read(min(128 * 1024, end + 1 - start, self.available - start))
+            if not chunk:
+                raise OSError("视频流提前结束")
+            start += len(chunk)
+            yield chunk
+
+
 class BilibiliProvider(GenericProvider):
+    progressive: ProgressiveMP4 | None = None
+    _last_view: tuple[str, str, float, dict, dict] | None = None
+
     def _configure(self, ydl):
         value = get_effective_bilibili_sessdata()
         if value:
@@ -479,6 +529,10 @@ class BilibiliProvider(GenericProvider):
         return self._request_json(url, req_params, proxy)
 
     def _view(self, ref, proxy):
+        # Caption lookup and its audio fallback share this per-request provider.
+        cached = self._last_view
+        if cached and cached[:2] == (ref.source_id, proxy) and time.monotonic() - cached[2] < 30:
+            return cached[3], cached[4]
         ident, _, page = ref.source_id.partition(":p")
         params = {"bvid": ident} if ident.startswith("BV") else {"aid": ident[2:]}
         payload = self._json("https://api.bilibili.com/x/web-interface/view", params, proxy)
@@ -487,6 +541,7 @@ class BilibiliProvider(GenericProvider):
         idx = int(page or 1) - 1
         if not isinstance(data, dict) or not isinstance(pages, list) or not (0 <= idx < len(pages)):
             raise ValueError("B 站视频元数据不完整或分 P 不存在")
+        self._last_view = (ref.source_id, proxy, time.monotonic(), data, pages[idx])
         return data, pages[idx]
 
     def fetch_metadata(self, ref, *, proxy=""):
@@ -587,6 +642,7 @@ class BilibiliProvider(GenericProvider):
             "Range": "bytes=0-",
         }
         part = dest.with_name(dest.name + ".part")
+        stream = self.progressive if require_mp4 else None
         for raw_url in urls:
             if not raw_url:
                 continue
@@ -604,6 +660,14 @@ class BilibiliProvider(GenericProvider):
                         raw_cl = resp_headers.get("Content-Length") or resp_headers.get("content-length")
                         if raw_cl and str(raw_cl).strip().isdigit():
                             expected_len = int(str(raw_cl).strip())
+                        publish_prefix = bool(stream and expected_len > 1024)
+                        if stream and resp.status_code == 206:
+                            cr = resp_headers.get("Content-Range", "")
+                            if cr != f"bytes 0-{expected_len - 1}/{expected_len}":
+                                # Unknown or partial lengths are never advertised to the player.
+                                if cr:
+                                    continue
+                                publish_prefix = False
                         written = 0
                         header_head = bytearray()
                         with part.open("wb") as fh:
@@ -614,17 +678,29 @@ class BilibiliProvider(GenericProvider):
                                         header_head.extend(chunk[:need])
                                     fh.write(chunk)
                                     written += len(chunk)
+                                    if publish_prefix and written > 1024:
+                                        if header_head[4:8] != b"ftyp" or written > expected_len:
+                                            break
+                                        fh.flush()
+                                        stream.publish(part, expected_len, written)
                         if written <= 1024:
                             continue
-                        if expected_len > 0 and written < expected_len:
+                        if expected_len > 0 and written != expected_len:
                             continue
                         if require_mp4 and (len(header_head) < 8 or bytes(header_head[4:8]) != b"ftyp"):
                             continue
-                        part.replace(dest)
+                        if stream:
+                            with stream.changed:
+                                part.replace(dest)
+                                stream.path = dest
+                        else:
+                            part.replace(dest)
                         return dest
             except (requests.RequestException, OSError):
                 continue
             finally:
+                if stream and stream.path == part:
+                    stream.reset()
                 part.unlink(missing_ok=True)
         return None
 

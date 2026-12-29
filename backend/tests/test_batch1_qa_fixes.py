@@ -288,3 +288,81 @@ def test_ytdlp_unavailable_error_and_live_stream_guards(tmp_path, monkeypatch):
         YouTubeProvider().download_video(ref, tmp_path, "job_live")
     with pytest.raises(asr.AudioDownloadError, match="直播"):
         asr.download_youtube_audio("gCNeDWCI0vo", "job_live", dest_dir=tmp_path)
+
+
+def test_first_video_range_before_download_finishes(tmp_path, monkeypatch):
+    import threading
+    from contextlib import nullcontext
+
+    provider = bili.BilibiliProvider()
+    monkeypatch.setattr(registry, "get_provider", lambda _: provider)
+    monkeypatch.setattr(provider, "_view", lambda *_: ({"aid": 42}, {"cid": 71, "duration": 60}))
+    monkeypatch.setattr(provider, "_json", lambda *_: {"data": {"durl": [{"url": "https://example.org/file"}]}})
+    monkeypatch.setattr(bili, "validate_public_url", lambda url: url)
+    monkeypatch.setattr(videos, "enqueue", lambda *_: None)
+    payload = b"0000ftypisom" + bytes(range(256)) * 32
+    release = threading.Event()
+    finished = threading.Event()
+
+    def chunks(chunk_size):
+        yield payload[:4096]
+        assert release.wait(8)
+        yield payload[4096:]
+        finished.set()
+
+    upstream = Mock(status_code=206, headers={
+        "Content-Length": str(len(payload)), "Content-Range": f"bytes 0-{len(payload)-1}/{len(payload)}"
+    })
+    upstream.iter_content = chunks
+    get = Mock(return_value=nullcontext(upstream))
+    monkeypatch.setattr(requests.Session, "get", get)
+    with TestClient(app) as client:
+        vid = client.post("/api/videos", json={"url": "av12345678", "language_code": "ru"}).json()["id"]
+        try:
+            resolved = client.get(f"/api/videos/{vid}/media?mode=video&resolve=json").json()
+            url = resolved["url"]
+            assert resolved["mode"] == "video" and "example.org" not in url
+            first = client.get(url, headers={"Range": "bytes=0-2047"})
+            assert first.status_code == 206 and first.content == payload[:2048]
+            assert first.headers["content-range"] == f"bytes 0-2047/{len(payload)}"
+            assert client.get(url, headers={"Range": "bytes=999999-"}).status_code == 416
+            assert not finished.is_set()
+        finally:
+            release.set()
+        assert finished.wait(3)
+        assert client.get(url, headers={"Range": "bytes=-128"}).content == payload[-128:]
+        assert get.call_count == 1
+
+
+def test_preview_cues_are_immediate_job_scoped_and_cancel_safe(monkeypatch):
+    from types import SimpleNamespace
+
+    first = SimpleNamespace(text="Привет", start=0.4, end=1.1, words=[])
+    second = SimpleNamespace(text="Как дела?", start=1.3, end=2, words=[])
+    job = "preview-regression"
+
+    def generate():
+        yield first
+        assert yt.asr_preview(job) == [{"start_ms": 400, "end_ms": 1100, "text": "Привет"}]
+        assert yt.asr_preview("different-job") == []
+        yield second
+
+    model = Mock()
+    model.transcribe.return_value = generate(), SimpleNamespace(language="ru")
+    monkeypatch.setattr(asr, "get_whisper_model", lambda: model)
+    monkeypatch.setattr(asr, "_decode_audio_window", lambda *_: bytes(32000))
+    monkeypatch.setattr(asr, "_detect_asr_device", lambda: ("cpu", "int8"))
+    try:
+        cues, *_ = asr.transcribe_audio_with_whisper(
+            Path("sample"), "ru", preview_cb=lambda cue: yt._preview_cue(job, cue)
+        )
+        assert [c.text for c in cues] == [item["text"] for item in yt.asr_preview(job)]
+        with TestClient(app):
+            from app.db import get_conn
+            with get_conn() as conn:
+                yt.cancel_job(conn, 999, job)
+            yt._preview_cue(job, cues[0])
+            assert not yt.asr_preview(job)
+    finally:
+        yt._CANCELLED_JOBS.discard(job)
+        yt._ASR_PREVIEWS.pop(job, None)

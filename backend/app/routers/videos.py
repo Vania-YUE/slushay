@@ -326,7 +326,7 @@ def caption_status(video_id: int, study: bool = False):
             recover_stale_job(conn, video_id)
         row = conn.execute(
             """
-            SELECT language_code, caption_state AS state,
+            SELECT language_code, caption_job, caption_state AS state,
                    caption_message AS message,
                    pipeline_stage,
                    pipeline_progress,
@@ -349,6 +349,11 @@ def caption_status(video_id: int, study: bool = False):
         if not row:
             raise HTTPException(404, "课程不存在")
         d = dict(row)
+        job = d.pop("caption_job")
+        if job and is_owner and not d["sentence_count"] and d["state"] == "fetching":
+            preview = yt_service.asr_preview(job)
+            if preview:
+                d["asr_preview"] = preview
         try:
             d["diagnostics"] = json.loads(d.pop("caption_diagnostics_json", "{}") or "{}")
         except Exception:

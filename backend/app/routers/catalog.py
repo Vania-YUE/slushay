@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextvars import copy_context
 import hashlib
 import json
 import mimetypes
@@ -27,6 +28,7 @@ from app.schemas import (
     CatalogUnpublishRequest,
 )
 from app.tenancy import fetch_accessible_video, local_mode, user_id
+from app.services.media_sources.bilibili_provider import BilibiliProvider, ProgressiveMP4
 
 router = APIRouter(prefix="/api", tags=["catalog"])
 
@@ -86,7 +88,7 @@ def _evict_media_cache(cache_dir: Path, keep_path: Path | None = None) -> None:
     entries: list[tuple[float, int, Path]] = []
     total = 0
     for item in cache_dir.iterdir():
-        if not item.is_file():
+        if not item.is_file() or item.name.endswith(".part"):
             continue
         try:
             st = item.stat()
@@ -138,11 +140,16 @@ def _iter_file_range(path: Path, start: int, end: int) -> Iterator[bytes]:
             yield chunk
 
 
-def _serve_range_file(path: Path, request: Request, mode: str) -> Response:
+def _serve_range_file(path: Path, request: Request, mode: str, stream: ProgressiveMP4 | None = None) -> Response:
     if not path.is_file():
         raise HTTPException(404, "媒体文件不存在")
-    file_size = path.stat().st_size
-    media_type = _guess_mime(path, mode)
+    file_size = stream.total if stream else path.stat().st_size
+    media_type = "video/mp4" if stream else _guess_mime(path, mode)
+    generation = stream.generation if stream else 0
+
+    def chunks(start: int, end: int):
+        return stream.read(start, end, generation) if stream else _iter_file_range(path, start, end)
+
     range_header = (request.headers.get("range") or "").strip()
 
     if not range_header:
@@ -154,7 +161,7 @@ def _serve_range_file(path: Path, request: Request, mode: str) -> Response:
                 headers={"Accept-Ranges": "bytes", "Content-Length": "0"},
             )
         return StreamingResponse(
-            _iter_file_range(path, 0, file_size - 1),
+            chunks(0, file_size - 1),
             status_code=200,
             media_type=media_type,
             headers={
@@ -203,7 +210,7 @@ def _serve_range_file(path: Path, request: Request, mode: str) -> Response:
 
     length = end - start + 1
     return StreamingResponse(
-        _iter_file_range(path, start, end),
+        chunks(start, end),
         status_code=206,
         media_type=media_type,
         headers={
@@ -450,7 +457,7 @@ def _is_fatal_media_fetch_error(detail: str) -> bool:
     return any(marker in low for marker in _NON_RETRYABLE_MEDIA_ERROR_MARKERS)
 
 
-def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str) -> tuple[Path | None, str]:
+def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str, stream: ProgressiveMP4 | None = None) -> tuple[Path | None, str]:
     if mode not in ("audio", "video"):
         return None, ""
     cache_dir = _media_cache_dir()
@@ -501,6 +508,8 @@ def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str) -> tu
             return None, ""
 
         provider = get_provider(platform)
+        if stream and isinstance(provider, BilibiliProvider):
+            provider.progressive = stream
         ref = MediaSourceRef(
             platform=platform,
             source_id=video.get("source_id") or video.get("youtube_id") or str(video["id"]),
@@ -565,7 +574,12 @@ def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str) -> tu
         suffix = downloaded.suffix.lower() or (".m4a" if mode == "audio" else ".mp4")
         target = cache_dir / f"{cache_key}_{mode}{suffix}"
         if downloaded.resolve() != target.resolve():
-            shutil.move(str(downloaded), str(target))
+            if stream:
+                with stream.changed:
+                    shutil.move(str(downloaded), str(target))
+                    stream.path = target
+            else:
+                shutil.move(str(downloaded), str(target))
         _evict_media_cache(cache_dir, keep_path=target)
         return target, ""
 
@@ -573,6 +587,29 @@ def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str) -> tu
 def _ensure_cached_personal_media(video: dict[str, Any], mode: str) -> Path | None:
     path, _ = _ensure_cached_personal_media_result(video, mode)
     return path
+
+
+_IN_FLIGHT: dict[tuple[Path, str], ProgressiveMP4] = {}
+
+
+def _progressive_video(video: dict[str, Any]) -> ProgressiveMP4:
+    key = (_media_cache_dir(), _media_cache_key(video))
+    with _CACHE_LOCK_GUARD:
+        if key in _IN_FLIGHT:
+            return _IN_FLIGHT[key]
+        stream = _IN_FLIGHT[key] = ProgressiveMP4()
+
+    def download():
+        try:
+            stream.finish(*_ensure_cached_personal_media_result(video, "video", stream))
+        except Exception:
+            stream.finish(None, "视频缓存失败")
+        finally:
+            with _CACHE_LOCK_GUARD:
+                _IN_FLIGHT.pop(key, None)
+
+    threading.Thread(target=copy_context().run, args=(download,), daemon=True, name="bili-cache").start()
+    return stream
 
 
 @router.get("/videos/{video_id}/media")
@@ -629,7 +666,20 @@ def get_video_media(
             }
         return _serve_range_file(local_path, request, mode)
 
-    cached_path, fetch_err = _ensure_cached_personal_media_result(video, mode)
+    if (mode == "video" and video.get("source_platform") == "bilibili"
+            and not _find_cached_media(_media_cache_dir(), video, mode)):
+        stream = _progressive_video(video)
+        with stream.changed:
+            if not stream.changed.wait_for(lambda: stream.done or stream.available, timeout=60):
+                raise HTTPException(504, "B 站视频连接超时，请稍后重试或切换音频")
+            if not stream.done and stream.path:
+                if resolve == "json" and not request.headers.get("range"):
+                    url, ttl = _local_media_url(video_id, mode, include_redirect=True)
+                    return {"url": url, "expires_in": ttl, "mode": mode, "source": "local"}
+                return _serve_range_file(stream.path, request, mode, stream)
+            cached_path, fetch_err = stream.path, stream.error
+    else:
+        cached_path, fetch_err = _ensure_cached_personal_media_result(video, mode)
     effective_mode = mode
     downgraded_reason = ""
     if not (cached_path and cached_path.is_file()) and mode == "video" and not _is_fatal_media_fetch_error(fetch_err):
@@ -791,6 +841,8 @@ def _resolve_publish_source(video: dict[str, Any], work_dir: Path, payload: Cata
 
     try:
         provider = get_provider(platform)
+        if stream and isinstance(provider, BilibiliProvider):
+            provider.progressive = stream
         ref = MediaSourceRef(
             platform=platform,
             source_id=video.get("source_id") or video.get("youtube_id") or str(video["id"]),

@@ -54,6 +54,24 @@ from app.services.segmenter import SemanticSentenceSegmenter
 _ACTIVE_JOB_CTX: ContextVar[dict[str, Any] | None] = ContextVar("_ACTIVE_JOB_CTX", default=None)
 _CANCEL_LOCK = threading.Lock()
 _CANCELLED_JOBS: set[str] = set()
+# Transient ASR output only. Never insert unverified rows into the study database.
+_ASR_PREVIEWS: dict[str, list[dict[str, Any]]] = {}
+
+
+def _preview_cue(job: str, cue) -> None:
+    with _CANCEL_LOCK:
+        if job in _CANCELLED_JOBS:
+            return
+        if cue.cue_index == 0:
+            _ASR_PREVIEWS[job] = []
+        _ASR_PREVIEWS.setdefault(job, []).append(
+            {"start_ms": cue.start_ms, "end_ms": cue.end_ms, "text": cue.text}
+        )
+
+
+def asr_preview(job: str) -> list[dict[str, Any]]:
+    with _CANCEL_LOCK:
+        return list(_ASR_PREVIEWS.get(job, ()))
 
 CONNECT_TIMEOUT_SEC = 8.0
 READ_TIMEOUT_SEC = 20.0
@@ -109,6 +127,7 @@ def cancel_job(conn: sqlite3.Connection, video_id: int, job_id: str | None) -> b
     if job_id:
         with _CANCEL_LOCK:
             _CANCELLED_JOBS.add(job_id)
+            _ASR_PREVIEWS.pop(job_id, None)
     now = utc_now()
     cur = conn.execute(
         """
@@ -3223,6 +3242,8 @@ def _retrieve_media(video, lang, job, tracer, progress):
             25,
             "正在下载直链音频并准备转写…" if ref.platform == "direct" else "未找到可用字幕，正在下载音轨…",
         )
+        if ref.platform == "bilibili" and asr_caps.get("installed"):
+            asr.warm_bundled_model()
         with TemporaryDirectory(prefix="slushay_asr_") as tmp:
             try:
                 path, meta = provider.download_audio(ref, Path(tmp), job)
@@ -3247,8 +3268,9 @@ def _retrieve_media(video, lang, job, tracer, progress):
                 )
                 if inferred in SUPPORTED_LANGS:
                     asr_lang = inferred
+            preview = (lambda cue: _preview_cue(job, cue)) if ref.platform == "bilibili" else None
             cues, words, duration, _, engine = asr.transcribe_audio_auto(
-                path, asr_lang, video=video, duration_ms=meta.duration_ms or duration,
+                path, asr_lang, preview_cb=preview, video=video, duration_ms=meta.duration_ms or duration,
                 progress_cb=lambda pct, msg: progress("TRANSCRIBING", 35 + int(pct * .38), msg),
                 cancel_check=lambda: is_cancelled(job),
             )
@@ -3259,7 +3281,7 @@ def _retrieve_media(video, lang, job, tracer, progress):
                 elif pref_lang in SUPPORTED_LANGS:
                     progress("TRANSCRIBING", 36, f"检测到片头非目标语言，改用{_lang_label(pref_lang)}重新识别…")
                     cues, words, duration, _, engine = asr.transcribe_audio_auto(
-                        path, pref_lang, video=video, duration_ms=meta.duration_ms or duration,
+                        path, pref_lang, preview_cb=preview, video=video, duration_ms=meta.duration_ms or duration,
                         progress_cb=lambda pct, msg: progress("TRANSCRIBING", 36 + int(pct * .37), msg),
                         cancel_check=lambda: is_cancelled(job),
                     )
@@ -3768,6 +3790,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                     )
         with _CANCEL_LOCK:
             _CANCELLED_JOBS.discard(job)
+            _ASR_PREVIEWS.pop(job, None)
         _ACTIVE_JOB_CTX.reset(token)
 
 
