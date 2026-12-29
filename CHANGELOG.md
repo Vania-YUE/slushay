@@ -1,5 +1,19 @@
 # CHANGELOG.md — Слушай 版本演进记录
 
+## [v1.0.13] 2026-12-29 · 打包提速与 5.6 MB 增量热更新 + YouTube/B 站/西语稳定度全面加固 + 苏联主题媒体栏精简
+### 架构升级：Windows 打包提速 + 应用层 5.6 MB 增量秒更引擎
+- `packaging/windows/build_windows.ps1` & `slushay.iss`：引入按 `deps_hash` 分桶缓存的 Python 3.12 运行时（移除 `--no-cache`）与 `robocopy /MIR /MT:16` 增量同步；Inno Setup 切为 `lzma2/fast` + 4 线程并行压缩 + `SolidCompression=no`，并对 138 MB 高熵 Whisper `model.bin` 启用 `nocompression` 免重压；新增 `-PatchOnly` 模式与常规构建同步产出 `Slushay-AppPatch-{ver}.zip`（约 5.6 MB）+ `patch-manifest.json`。
+- `packaging/windows/apply_patch.py` & `backend/app/services/updater.py`：实现支持严格路径白名单/防软链/防穿越校验、双 SHA-256 核验、SQLite 更新前自动热备、保端口停服务、事务目录替换与失败自动回滚的增量热更新引擎；从 `v1.0.13` 起，当依赖指纹 `deps_hash` 一致时，后续小版本自动走 ~5.6 MB 增量补丁秒更（相比 314+ MB 完整 `.exe` 缩小 98%+），依赖变化或旧版客户端无缝回退完整安装包。
+- `frontend/src/components/UpdateBanner.tsx`、`SettingsModal.tsx` & `types/index.ts`：克制展示增量更新体积提示与增量秒更阶段文案，兼容 `-PatchOnly` 发布的不兼容旧版引导。
+
+### 修复：YouTube 嵌入防锁死 + Batch 1 10-Agent 真实用户模拟第一批核心修复
+- `backend/app/routers/catalog.py`、`videos.py`、`services/asr.py`、`youtube_provider.py`、`frontend/src/media/{playerAdapter.ts,streamMediaAdapter.ts}` & `WorkbenchView.tsx`：修复 YouTube 视频曾被标 `embed_status='blocked'` 后永久跳过嵌入播放器并陷入「媒体加载失败」死循环的问题，优先重试嵌入并自动修复状态，透传人机验证/限流真实原因（HTTP 502）与 `SLUSHAY_YOUTUBE_COOKIES` 支持，错误层提供「重试 YouTube 嵌入」与「选择本地音视频」一键恢复入口；媒体缓存改为按平台+源 ID 隔离并支持删课自动清理，修复精选课发布查询缓存键传参缺陷。
+- `backend/app/services/media_sources/bilibili_provider.py`：修复 B 站 `av` 号解析与 WBI `playurl` 切换 `fnval=1` 直链 MP4 完整性校验，无 `ffmpeg` 时快速降级并由媒体接口明确回传降级原因，过期 `SESSDATA` 与缓存 Whisper 场景准确提示重新登录。
+- `backend/app/services/segmenter.py`、`captions.py`、`youtube.py` & `youtube_panel.py`：修复西班牙语连词后问句完整保留全部字幕不截断；将 YouTube 面板代理故障准确归类为代理错误而非封锁；补齐 `yt-dlp` 不可用与直播流防护提示。
+
+### 视觉与交互优化：苏联主题桌面工作台媒体栏紧凑布局
+- `frontend/src/theme/editions.css`：优化苏联黑白 35mm 电影与苏联构成主义主题桌面工作台媒体栏留白与紧凑单行播放控制，查词面板展开时自适应收窄视频最大高度并精简词卡吸顶头部与手写体行高，确保释义与掌握度栏完整可见不遮挡。
+
 ## [v1.0.12] 2026-12-29 · YouTube/B 站跨机播放彻底修复 + 苏联黑白 35mm 电影与构成主义海报交互升级
 ### 修复：YouTube 嵌入受限自动本地直连播放 + B 站免登录免 ffmpeg 视频画面播放
 - `backend/app/services/media_sources/bilibili_provider.py`、`youtube_provider.py` & `catalog.py`：实现 B 站免登录、免 `ffmpeg` 的 WBI `playurl` 音画合一 MP4 直链视频播放（清晰度自动回退 `64 → 32 → 16`），个人导入的 B 站视频默认直接展示视频画面而非停留在「省流音频精听」；开放 YouTube 本地直连流缓存，优先拉取单文件音画合一 MP4 并在视频流受限时自动降级为音频流不断播。
