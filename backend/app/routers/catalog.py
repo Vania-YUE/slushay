@@ -452,9 +452,28 @@ _NON_RETRYABLE_MEDIA_ERROR_MARKERS = (
 )
 
 
+_RAW_MEDIA_CLI_MARKERS = (
+    "error:",
+    "--list-formats",
+    "requested format",
+    "yt-dlp",
+    "traceback (most recent call last)",
+)
+
+
 def _is_fatal_media_fetch_error(detail: str) -> bool:
     low = (detail or "").lower()
     return any(marker in low for marker in _NON_RETRYABLE_MEDIA_ERROR_MARKERS)
+
+
+def _friendly_downgrade_reason(raw: str) -> str:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return "当前课程暂无可用视频画面流，已自动切换为省流音频模式"
+    low = cleaned.lower()
+    if "ffmpeg" not in low and any(marker in low for marker in _RAW_MEDIA_CLI_MARKERS):
+        return "当前视频画面流暂不可用，已自动切换为省流音频模式"
+    return cleaned
 
 
 def _ensure_cached_personal_media_result(video: dict[str, Any], mode: str, stream: ProgressiveMP4 | None = None) -> tuple[Path | None, str]:
@@ -688,7 +707,7 @@ def get_video_media(
         cached_path, audio_err = _ensure_cached_personal_media_result(video, "audio")
         if cached_path and cached_path.is_file():
             effective_mode = "audio"
-            downgraded_reason = video_err or "当前课程暂无可用视频画面流，已自动切换为省流音频模式"
+            downgraded_reason = _friendly_downgrade_reason(video_err)
         elif audio_err:
             fetch_err = audio_err
     if cached_path and cached_path.is_file():

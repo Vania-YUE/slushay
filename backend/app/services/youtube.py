@@ -49,7 +49,7 @@ from app.services.captions import (
     parse_vtt_with_words,
     sanitize_cues,
 )
-from app.services.segmenter import SemanticSentenceSegmenter
+from app.services.segmenter import REAL, SemanticSentenceSegmenter, SentenceIntegrityValidator
 
 _ACTIVE_JOB_CTX: ContextVar[dict[str, Any] | None] = ContextVar("_ACTIVE_JOB_CTX", default=None)
 _CANCEL_LOCK = threading.Lock()
@@ -2106,6 +2106,14 @@ def retrieve(yt: str, lang: str):
             aux_zh=[], aux_en=[], title=title, channel=channel, duration_ms=duration,
             job_id=job_id, tracer=tracer,
         )
+        panel_originals = [w for s in bundle.sentences for w in s.words if w.timing_source in REAL]
+        panel_report = SentenceIntegrityValidator().validate(bundle.raw_cues, bundle.sentences, panel_originals)
+        panel_hard_issues = [
+            issue for issue in (panel_report.get("issues") or [])
+            if issue not in ("orphan conjunction", "merged dialogue", "sentence exceeds hard limit")
+        ]
+        if panel_hard_issues:
+            raise InvalidTrack(f"YouTube 文字记录完整性校验未通过 ({', '.join(panel_hard_issues)})")
         if bundle.word_timing_source == "caption" and bundle.word_timing_coverage > 0:
             bundle.verification_summary = (
                 f"YouTube 文字记录 · {len(bundle.sentences)} 句 · "
@@ -2170,7 +2178,7 @@ def retrieve(yt: str, lang: str):
         if tracer:
             tracer.record("FETCHING_CAPTION_BODY", provider="youtube_panel", status="error",
                           exception_type=type(exc).__name__,
-                          detail=str(exc) if isinstance(exc, youtube_panel.PanelInvalid) else "未取得完整的原语言文字记录，检查独立字幕轨")
+                          detail=str(exc) if isinstance(exc, (youtube_panel.PanelInvalid, InvalidTrack)) else "未取得完整的原语言文字记录，检查独立字幕轨")
     if update_cb:
         update_cb("FETCHING_METADATA", 10, "正在读取视频信息…")
     # Caption listings already carry the title and channel. Defer oEmbed to
@@ -3181,13 +3189,12 @@ def _retrieve_media(video, lang, job, tracer, progress):
         try:
             native = provider.fetch_captions(ref, lang)
         except (BilibiliRequestBlockedError, BilibiliLoginRequiredError) as exc:
-            tracer.fallback_reason = f"{exc.error_code}: {_sanitize_text(str(exc), 120)}"
             asr_caps = asr.get_asr_capabilities()
-            # LOGIN_REQUIRED means native CC exists on Bilibili once logged in — always prompt fast QR/SESSDATA login
-            # instead of hanging for minutes on slow CPU Whisper transcription.
-            if isinstance(exc, BilibiliLoginRequiredError) or not (
-                asr_caps.get("installed") and asr_caps.get("model_cached")
-            ):
+            can_local_asr = bool(asr_caps.get("installed") and asr_caps.get("model_cached"))
+            # Expired SESSDATA must fail fast so users who configured credentials know their token expired.
+            # Unauthenticated Bilibili CC login walls automatically fall back to cached local Whisper ASR.
+            if getattr(exc, "expired", False) or not can_local_asr:
+                tracer.fallback_reason = f"{exc.error_code}: {_sanitize_text(str(exc), 120)}"
                 base_msg = _sanitize_text(str(exc), 140)
                 if not base_msg:
                     base_msg = (
@@ -3200,6 +3207,12 @@ def _retrieve_media(video, lang, job, tracer, progress):
                 if "导入" not in base_msg:
                     base_msg = base_msg.rstrip("。.") + "，或手动导入字幕。"
                 raise CaptionFetchError(exc.error_code, base_msg, detail=str(exc)) from exc
+            if isinstance(exc, BilibiliLoginRequiredError):
+                tracer.fallback_reason = (
+                    f"{exc.error_code}: 未登录状态下 B 站 CC 字幕需登录，已自动回退本地语音转写"
+                )
+            else:
+                tracer.fallback_reason = f"{exc.error_code}: {_sanitize_text(str(exc), 120)}"
             native = None
         except (RequestException, MediaUnavailableError, ValueError, OSError) as exc:
             err_code, _ = classify_caption_error(exc)

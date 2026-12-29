@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.routers import captions, catalog, videos
 from app.services import asr, youtube as yt, youtube_panel
-from app.services.captions import ParsedCue, PreparedSentence
+from app.services.captions import ParsedCue, PreparedSentence, TimedWord, fill_estimated_token_timings
 from app.services.media_sources import bilibili_provider as bili
 from app.services.media_sources import registry
 from app.services.media_sources.base import MediaMetadata, MediaUnavailableError
@@ -158,8 +158,9 @@ def test_bilibili_expired_sessdata_and_cached_whisper_always_surface_login_requi
 
     monkeypatch.setattr(provider, "_json", api)
     ref = registry.detect_media_source("BV1xx411c7mD")
-    with pytest.raises(bili.BilibiliLoginRequiredError, match="已失效"):
+    with pytest.raises(bili.BilibiliLoginRequiredError, match="已失效") as exc_info:
         provider.fetch_captions(ref, "ru")
+    assert exc_info.value.expired is True
 
     # 2. Even when local Whisper model IS cached, BilibiliLoginRequiredError must fast-fail with LOGIN_REQUIRED
     download_mock = Mock(side_effect=AssertionError("must not blindly download audio for LOGIN_REQUIRED"))
@@ -366,3 +367,180 @@ def test_preview_cues_are_immediate_job_scoped_and_cancel_safe(monkeypatch):
     finally:
         yt._CANCELLED_JOBS.discard(job)
         yt._ASR_PREVIEWS.pop(job, None)
+
+
+def test_bilibili_unauthenticated_login_required_auto_falls_back_to_cached_whisper(tmp_path, monkeypatch):
+    provider = bili.BilibiliProvider()
+
+    def api(url, params, proxy):
+        if url.endswith("/view"):
+            return {
+                "data": {
+                    "aid": 456,
+                    "bvid": "BV1xx411c7mD",
+                    "title": "Bili Russian Talk",
+                    "duration": 12,
+                    "owner": {"name": "UP"},
+                    "pages": [{"cid": 78, "duration": 12}],
+                }
+            }
+        return {"data": {"need_login_subtitle": True, "login_mid": 0, "subtitle": {"subtitles": []}}}
+
+    monkeypatch.setattr(provider, "_json", api)
+    ref = registry.detect_media_source("BV1xx411c7mD")
+    with pytest.raises(bili.BilibiliLoginRequiredError) as exc_info:
+        provider.fetch_captions(ref, "ru")
+    assert exc_info.value.expired is False
+
+    download_calls: list[str] = []
+
+    def fake_download_audio(ref_, dest_dir, job_id, *, proxy=""):
+        download_calls.append(ref_.source_id)
+        p = Path(dest_dir) / f"{job_id}.m4a"
+        p.write_bytes(b"\x00\x00\x00\x18ftypM4A " + b"\x00" * 512)
+        return p, MediaMetadata("Bili Russian Talk", "UP", 12_000, "")
+
+    def fake_transcribe(audio_path, language_code, **kwargs):
+        return (
+            [ParsedCue(0, 0, 3200, "Привет мир, это тест.")],
+            [
+                TimedWord("Привет", 0, 800, "asr"),
+                TimedWord("мир,", 850, 1500, "asr"),
+                TimedWord("это", 1600, 2100, "asr"),
+                TimedWord("тест.", 2200, 3200, "asr"),
+            ],
+            12_000,
+            "ru",
+            "local_whisper",
+        )
+
+    monkeypatch.setattr(provider, "download_audio", fake_download_audio)
+    monkeypatch.setattr(
+        asr,
+        "get_asr_capabilities",
+        lambda: {"installed": True, "model_cached": True, "device": "cpu", "model_size": "base"},
+    )
+    monkeypatch.setattr(asr, "warm_bundled_model", lambda *a, **k: None)
+    monkeypatch.setattr(asr, "transcribe_audio_auto", fake_transcribe)
+    monkeypatch.setattr(registry, "get_provider", lambda platform: provider)
+
+    with TestClient(app) as client:
+        vid = client.post("/api/videos", json={"url": "BV1xx411c7mD", "language_code": "ru"}).json()["id"]
+        detail = client.get(f"/api/videos/{vid}").json()
+        assert detail["video"]["caption_state"] == "ready", detail["video"]
+        assert len(detail["sentences"]) == 1
+        assert download_calls == ["BV1xx411c7mD"]
+
+
+def test_segmenter_smooths_overlapping_and_nested_cues_preserving_real_words(monkeypatch):
+    # Real-world manual/bilingual overlap (>250ms) + nested cue (cur.end_ms < prev.end_ms) + 3-cue chain
+    cues = [
+        ParsedCue(0, 0, 10000, "Привет мир."),
+        ParsedCue(1, 2000, 5000, "Как твои дела?"),
+        ParsedCue(2, 2400, 2500, "Хорошо."),
+        ParsedCue(3, 4900, 8000, "Мы идём дальше."),
+    ]
+    words = [
+        TimedWord("Привет", 0, 900, "caption"),
+        TimedWord("мир.", 950, 1800, "caption"),
+        TimedWord("Как", 2000, 2300, "caption"),
+        TimedWord("твои", 2350, 2700, "caption"),
+        TimedWord("дела?", 2750, 3200, "caption"),
+        TimedWord("Хорошо.", 3300, 4000, "caption"),
+        TimedWord("Мы", 4900, 5200, "caption"),
+        TimedWord("идём", 5250, 6000, "caption"),
+        TimedWord("дальше.", 6100, 7900, "caption"),
+    ]
+    segs = SemanticSentenceSegmenter("ru").segment(cues, words)
+    report = SentenceIntegrityValidator().validate(cues, segs, words)
+    assert report["ok"], report
+    assert report["word_timing_preservation_rate"] == 1.0
+    for prev_s, cur_s in zip(segs, segs[1:]):
+        assert cur_s.start_ms >= prev_s.start_ms
+        assert cur_s.start_ms >= prev_s.end_ms - 250
+        assert cur_s.end_ms >= prev_s.end_ms
+        assert cur_s.end_ms > cur_s.start_ms
+    # Real word timestamps must never be altered by sentence boundary smoothing
+    assert [(w.text, w.start_ms, w.end_ms) for s in segs for w in s.words] == [
+        (w.text, w.start_ms, w.end_ms) for w in words
+    ]
+
+    # If youtube_panel still produces a bundle failing SentenceIntegrityValidator, retrieve() falls back to YTA
+    bad_bundle = yt.TrackBundle(
+        video_id="M7lc1UVf-VE",
+        course_lang="en",
+        language_code="en",
+        is_generated=False,
+        extractor_level="youtube_panel",
+        raw_cues=[ParsedCue(0, 0, 5000, "Hello world."), ParsedCue(1, 1000, 2000, "Second line.")],
+        sentences=[
+            PreparedSentence(0, 5000, "Hello world.", [0]),
+            PreparedSentence(1000, 2000, "Second line.", [1]),
+        ],
+    )
+    good_bundle = yt.TrackBundle(
+        video_id="M7lc1UVf-VE",
+        course_lang="en",
+        language_code="en",
+        is_generated=False,
+        extractor_level="L1_manual",
+        raw_cues=[ParsedCue(0, 0, 2500, "Hello world."), ParsedCue(1, 2600, 5000, "Second line.")],
+        sentences=[
+            PreparedSentence(0, 2500, "Hello world.", [0]),
+            PreparedSentence(2600, 5000, "Second line.", [1]),
+        ],
+    )
+
+    monkeypatch.setattr(
+        youtube_panel,
+        "read_panel",
+        lambda *a, **k: (bad_bundle.raw_cues, "Title", "Channel", 6000, ("en", False, "English")),
+    )
+    monkeypatch.setattr(yt, "retrieve_asr_word_stream", lambda *a, **k: [])
+    call_count = {"n": 0}
+
+    def fake_build_bundle(**kwargs):
+        call_count["n"] += 1
+        if kwargs["extractor_level"] == "youtube_panel":
+            return bad_bundle
+        return good_bundle
+
+    class _FakeTrack:
+        language_code = "en"
+        is_generated = False
+        is_translatable = False
+        _url = "https://www.youtube.com/api/timedtext?v=M7lc1UVf-VE&lang=en"
+
+    class _FakeYTA:
+        def __init__(self, http_client=None):
+            pass
+
+        def list(self, vid):
+            return [_FakeTrack()]
+
+    monkeypatch.setattr(yt, "_build_bundle_from_tracks", fake_build_bundle)
+    monkeypatch.setattr(yt, "YouTubeTranscriptApi", _FakeYTA)
+    monkeypatch.setattr(yt, "_fetch_yta_track", lambda *a, **k: (good_bundle.raw_cues, [], "json3"))
+    monkeypatch.setattr(yt, "fetch_youtube_metadata", lambda *a, **k: {"title": "Title", "channel": "Channel"})
+    res = yt.retrieve("M7lc1UVf-VE", "en")
+    assert res.extractor_level == "L1_manual"
+    assert call_count["n"] == 2
+
+
+def test_fill_estimated_token_timings_overlapping_anchors_no_backward_jump():
+    tokens = [
+        {"surface": "first", "is_punctuation": False, "start_ms": 1000, "end_ms": 1600, "timing_source": "caption"},
+        {"surface": "gap1", "is_punctuation": False, "start_ms": None, "end_ms": None, "timing_source": "estimated"},
+        {"surface": "gap2", "is_punctuation": False, "start_ms": None, "end_ms": None, "timing_source": "estimated"},
+        {"surface": "next", "is_punctuation": False, "start_ms": 1400, "end_ms": 1900, "timing_source": "caption"},
+    ]
+    out = fill_estimated_token_timings(1000, 2000, tokens)
+    non_punct = [t for t in out if not t["is_punctuation"]]
+    for a, b in zip(non_punct, non_punct[1:]):
+        assert a["start_ms"] <= b["start_ms"], (a, b)
+    # Gap tokens sit at 1400..1400 (not 1600..1600 after "next")
+    assert non_punct[1]["start_ms"] == non_punct[1]["end_ms"] == 1400
+    assert non_punct[2]["start_ms"] == non_punct[2]["end_ms"] == 1400
+    # Real anchors remain unchanged
+    assert non_punct[0]["start_ms"] == 1000 and non_punct[0]["end_ms"] == 1600
+    assert non_punct[3]["start_ms"] == 1400 and non_punct[3]["end_ms"] == 1900

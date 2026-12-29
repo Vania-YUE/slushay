@@ -18,6 +18,7 @@ import {
   SkipBack,
   SkipForward,
   ExternalLink,
+  Download,
   EyeOff,
   FileUp,
   Languages,
@@ -386,6 +387,56 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [stressReverifying, setStressReverifying] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchStatus, setBatchStatus] = useState('');
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowExportMenu(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showExportMenu]);
+
+  const handleExportCaptions = useCallback(
+    async (
+      format: 'srt' | 'vtt' | 'txt',
+      mode: 'bilingual' | 'source' | 'zh' | 'en',
+      label: string,
+    ) => {
+      if (!video || exportBusy) return;
+      setExportBusy(true);
+      setShowExportMenu(false);
+      try {
+        const { blob, filename } = await api.exportCaptions(video.id, format, mode);
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(href), 1500);
+        setNotice(`已导出 ${label}：${filename}`);
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : '导出字幕失败，请稍后重试');
+      } finally {
+        setExportBusy(false);
+      }
+    },
+    [video, exportBusy],
+  );
 
   // Word-level intensive listening drill state & right-click menu
   const [focusedWord, setFocusedWord] = useState<{
@@ -3692,15 +3743,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </div>
 
             </div>}
-            {sentences.length > 0 && !isReadOnlyContent && <div className="caption-actions" role="group" aria-label="字幕管理">
-            {readingOptions && <button
+            {sentences.length > 0 && <div className="caption-actions" role="group" aria-label="字幕管理">
+            {!isReadOnlyContent && readingOptions && <button
               onClick={() => openImportModal(video.source_platform && video.source_platform !== 'youtube' ? 'file' : 'youtube_transcript')} data-tip="手动添加字幕" aria-label="导入字幕"
               className="px-2.5 py-1 rounded border flex items-center gap-1 cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               <FileUp size={13} />导入字幕
             </button>}
-            <button
+            {!isReadOnlyContent && <button
               onClick={handleBatchTranslate} data-tip="批量翻译" aria-label="批量翻译"
               aria-busy={batchBusy || isTranslating} disabled={batchBusy || starting || pollingActive || sentences.length === 0}
               className="px-2.5 py-1 rounded border flex items-center gap-1 cursor-pointer disabled:opacity-50"
@@ -3708,7 +3759,76 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             >
               <Languages size={13} />
               {batchBusy || isTranslating ? '翻译中...' : '批量翻译'}
-            </button>
+            </button>}
+            <div ref={exportMenuRef} className="relative inline-flex">
+              <button
+                type="button"
+                onClick={() => setShowExportMenu((v) => !v)}
+                data-tip="导出字幕文件（SRT / VTT / 双语文本）"
+                aria-label="导出字幕"
+                aria-expanded={showExportMenu}
+                aria-haspopup="menu"
+                disabled={exportBusy || sentences.length === 0}
+                className="px-2.5 py-1 rounded border flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <Download size={13} />
+                {exportBusy ? '导出中...' : '导出字幕'}
+              </button>
+              {showExportMenu && (
+                <div
+                  role="menu"
+                  aria-label="导出字幕格式"
+                  className="absolute right-0 top-full mt-1 z-40 min-w-[178px] rounded-md border py-1 shadow-lg text-xs"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated, var(--bg-page))',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleExportCaptions('srt', 'bilingual', 'SRT 双语字幕')}
+                    className="w-full px-3 py-1.5 text-left cursor-pointer hover:bg-[var(--bg-subtle)]"
+                  >
+                    SRT 双语字幕（.srt）
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleExportCaptions('srt', 'source', 'SRT 仅原文')}
+                    className="w-full px-3 py-1.5 text-left cursor-pointer hover:bg-[var(--bg-subtle)]"
+                  >
+                    SRT 仅原文（.srt）
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleExportCaptions('srt', 'zh', 'SRT 仅中文')}
+                    className="w-full px-3 py-1.5 text-left cursor-pointer hover:bg-[var(--bg-subtle)]"
+                  >
+                    SRT 仅中文（.srt）
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleExportCaptions('vtt', 'bilingual', 'WebVTT 双语字幕')}
+                    className="w-full px-3 py-1.5 text-left cursor-pointer hover:bg-[var(--bg-subtle)]"
+                  >
+                    WebVTT 双语（.vtt）
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleExportCaptions('txt', 'bilingual', '双语文本讲义')}
+                    className="w-full px-3 py-1.5 text-left cursor-pointer hover:bg-[var(--bg-subtle)]"
+                  >
+                    双语精读文本（.txt）
+                  </button>
+                </div>
+              )}
+            </div>
 
             </div>}
             {batchStatus && (

@@ -6,12 +6,14 @@ import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import asdict
 from time import perf_counter
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi.responses import Response
 
 from app.db import get_conn, utc_now
 from app.languages.registry import get_adapter
-from app.tenancy import fetch_accessible_sentence, user_id
+from app.tenancy import fetch_accessible_sentence, fetch_accessible_video, user_id
 from app.schemas import (
     CaptionImportRequest,
     CaptionPreviewRequest,
@@ -1698,4 +1700,148 @@ def reverify_stress(video_id: int):
         ambiguous=counts["ambiguous"],
         unknown=counts["unknown"],
         elapsed_ms=round((perf_counter() - start) * 1000, 2),
+    )
+
+
+_EXPORT_FORMATS = {
+    "srt": "application/x-subrip; charset=utf-8",
+    "vtt": "text/vtt; charset=utf-8",
+    "txt": "text/plain; charset=utf-8",
+}
+_EXPORT_MODES = ("bilingual", "source", "zh", "en")
+_UNSAFE_FILENAME_RE = re.compile(r'[\\/:*?"<>|\r\n]+')
+
+
+def _format_caption_ts(ms: int, sep: str) -> str:
+    clamped = max(0, int(ms or 0))
+    hours, rem = divmod(clamped, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}{sep}{millis:03d}"
+
+
+def _format_txt_ts(ms: int) -> str:
+    total_sec = max(0, int(ms or 0)) // 1000
+    hours, rem = divmod(total_sec, 3600)
+    minutes, seconds = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes:02d}:{seconds:02d}"
+
+
+def _safe_export_stem(title: str) -> str:
+    cleaned = _UNSAFE_FILENAME_RE.sub(" ", title or "").strip()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(". ")
+    if len(cleaned) > 60:
+        cleaned = cleaned[:60].rstrip(". ")
+    return cleaned or "slushay-captions"
+
+
+def _export_lines_for_sentence(row: sqlite3.Row, export_mode: str, language_code: str) -> list[str]:
+    text_src = (row["text_ru"] or "").strip()
+    text_zh = (row["text_zh"] or "").strip()
+    text_en = (row["text_en"] or "").strip()
+    lang = (language_code or "ru").strip().lower()
+
+    if export_mode == "source":
+        raw_parts = [text_src]
+    elif export_mode == "zh":
+        raw_parts = [text_zh or text_src]
+    elif export_mode == "en":
+        raw_parts = [text_src] if lang == "en" else [text_en or text_src]
+    else:
+        raw_parts = [text_src]
+        if text_zh:
+            raw_parts.append(text_zh)
+        if lang != "en" and text_en:
+            raw_parts.append(text_en)
+
+    lines: list[str] = []
+    for part in raw_parts:
+        for sub in part.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            cleaned = sub.strip()
+            if cleaned:
+                lines.append(cleaned)
+    return lines
+
+
+@router.get("/videos/{video_id}/captions/export")
+def export_video_captions(
+    video_id: int,
+    format: str = "srt",
+    mode: str = "bilingual",
+):
+    fmt = (format or "").strip().lower()
+    if fmt not in _EXPORT_FORMATS:
+        raise HTTPException(400, "不支持的导出格式，仅支持 srt、vtt、txt")
+
+    export_mode = (mode or "").strip().lower()
+    if export_mode not in _EXPORT_MODES:
+        raise HTTPException(400, "不支持的导出模式，仅支持 bilingual、source、zh、en")
+
+    with get_conn() as conn:
+        video, _, _ = fetch_accessible_video(conn, video_id)
+        if not video:
+            raise HTTPException(404, "课程不存在")
+        rows = conn.execute(
+            """
+            SELECT start_ms, end_ms, text_ru, text_zh, text_en
+            FROM main.sentences
+            WHERE video_id = ?
+            ORDER BY seq_index ASC, id ASC
+            """,
+            (video_id,),
+        ).fetchall()
+
+    if not rows:
+        raise HTTPException(400, "该课程暂无可导出的字幕")
+
+    language_code = (video["language_code"] or "ru").strip().lower()
+    entries: list[tuple[int, int, list[str]]] = []
+    for row in rows:
+        lines = _export_lines_for_sentence(row, export_mode, language_code)
+        if not lines:
+            continue
+        start_ms = max(0, int(row["start_ms"] or 0))
+        end_ms = max(start_ms + 1, int(row["end_ms"] or 0))
+        entries.append((start_ms, end_ms, lines))
+
+    if not entries:
+        raise HTTPException(400, "该课程暂无可导出的字幕")
+
+    if fmt == "srt":
+        blocks = []
+        for idx, (start_ms, end_ms, lines) in enumerate(entries, start=1):
+            ts_line = f"{_format_caption_ts(start_ms, ',')} --> {_format_caption_ts(end_ms, ',')}"
+            blocks.append("\n".join([str(idx), ts_line, *lines]))
+        body = "\n\n".join(blocks) + "\n"
+    elif fmt == "vtt":
+        blocks = []
+        for start_ms, end_ms, lines in entries:
+            ts_line = f"{_format_caption_ts(start_ms, '.')} --> {_format_caption_ts(end_ms, '.')}"
+            blocks.append("\n".join([ts_line, *lines]))
+        body = "WEBVTT\n\n" + "\n\n".join(blocks) + "\n"
+    else:
+        title_text = (video["title"] or "").strip() or f"Video {video_id}"
+        blocks = []
+        for start_ms, _end_ms, lines in entries:
+            head = f"[{_format_txt_ts(start_ms)}] {lines[0]}"
+            if len(lines) > 1:
+                rest = "\n".join(f"  {line}" for line in lines[1:])
+                blocks.append(f"{head}\n{rest}")
+            else:
+                blocks.append(head)
+        body = f"# {title_text}\n\n" + "\n\n".join(blocks) + "\n"
+
+    stem = _safe_export_stem(video["title"] or "")
+    encoded_stem = quote(stem, safe="-_.")
+    content_disposition = (
+        f'attachment; filename="slushay-captions.{fmt}"; '
+        f"filename*=UTF-8''{encoded_stem}-{export_mode}.{fmt}"
+    )
+
+    return Response(
+        content=body.encode("utf-8"),
+        media_type=_EXPORT_FORMATS[fmt],
+        headers={"Content-Disposition": content_disposition},
     )

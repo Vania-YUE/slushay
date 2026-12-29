@@ -38,7 +38,7 @@ import type {
   YouTubeSettingsResponse,
 } from '../types';
 
-import { request, type Account, type AuthTokenResult, type Quota } from './session';
+import { getAccessToken, request, resolveApiUrl, type Account, type AuthTokenResult, type Quota } from './session';
 import { offlineCache } from '../offline/offlineCache';
 
 export const api = {
@@ -496,8 +496,45 @@ export const api = {
     return request<VocabStats>(`/api/corpus/stats${qs ? `?${qs}` : ''}`);
   },
 
-  // Backup
+  // Backup & Subtitle Export
   exportBackup: () => request<Record<string, unknown>>('/api/backup/export'),
+  exportCaptions: async (
+    videoId: number,
+    format: 'srt' | 'vtt' | 'txt' = 'srt',
+    mode: 'bilingual' | 'source' | 'zh' | 'en' = 'bilingual',
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const usp = new URLSearchParams({ format, mode });
+    const url = resolveApiUrl(`/api/videos/${videoId}/captions/export?${usp.toString()}`);
+    const headers: Record<string, string> = {};
+    const token = getAccessToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      let detail = `导出字幕失败（HTTP ${res.status}）`;
+      try {
+        const body = await res.json();
+        if (body && typeof body.detail === 'string' && body.detail) detail = body.detail;
+      } catch {
+        // Keep HTTP fallback message
+      }
+      throw new Error(detail);
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    const utf8Match = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    const asciiMatch = cd.match(/filename="([^"]+)"/i);
+    let filename = `slushay-${videoId}-${mode}.${format}`;
+    if (utf8Match?.[1]) {
+      try {
+        filename = decodeURIComponent(utf8Match[1].trim());
+      } catch {
+        // Fallback to default filename
+      }
+    } else if (asciiMatch?.[1]) {
+      filename = asciiMatch[1].trim();
+    }
+    const blob = await res.blob();
+    return { blob, filename };
+  },
   restoreBackup: (payload: Record<string, unknown>) =>
     request<{ restored: boolean; counts: Record<string, number> }>('/api/backup/restore', {
       method: 'POST',

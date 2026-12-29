@@ -248,6 +248,10 @@ class BilibiliLoginRequiredError(RuntimeError):
 
     error_code = "LOGIN_REQUIRED"
 
+    def __init__(self, message: str = "", *, expired: bool = False):
+        super().__init__(message)
+        self.expired = bool(expired)
+
 
 def _mixin_key(img_key: str, sub_key: str) -> str:
     raw = img_key + sub_key
@@ -568,7 +572,8 @@ class BilibiliProvider(GenericProvider):
             if needs_valid_login:
                 if has_sessdata and login_mid == 0:
                     raise BilibiliLoginRequiredError(
-                        "当前配置的 B 站 SESSDATA 已失效或未生效，请重新扫码登录或在「设置 → 字幕」更新 SESSDATA。"
+                        "当前配置的 B 站 SESSDATA 已失效或未生效，请重新扫码登录或在「设置 → 字幕」更新 SESSDATA。",
+                        expired=True,
                     )
                 raise BilibiliLoginRequiredError(
                     "该 B 站视频的 CC 字幕需要登录后获取，请在「设置 → 字幕」配置 B 站 SESSDATA。"
@@ -591,7 +596,8 @@ class BilibiliProvider(GenericProvider):
         if not raw_matched and needs_valid_login:
             if has_sessdata and login_mid == 0:
                 raise BilibiliLoginRequiredError(
-                    "当前配置的 B 站 SESSDATA 已失效或未生效，请重新扫码登录或在「设置 → 字幕」更新 SESSDATA。"
+                    "当前配置的 B 站 SESSDATA 已失效或未生效，请重新扫码登录或在「设置 → 字幕」更新 SESSDATA。",
+                    expired=True,
                 )
             raise BilibiliLoginRequiredError("该 B 站视频的 CC 字幕需要登录，请在「设置 → 字幕」配置 B 站 SESSDATA。")
         target_hint = ""

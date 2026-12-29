@@ -172,6 +172,37 @@ def tokens(text):
     return re.findall(r"[\w\u0301]+|[^\s]", text)
 
 
+def _smooth_sentence_boundaries(sentences):
+    """Conservative monotonic smoothing on sentence [start_ms, end_ms] without touching real word timings."""
+    for s in sentences:
+        if s.start_ms < 0:
+            s.start_ms = 0
+        if s.end_ms <= s.start_ms:
+            s.end_ms = s.start_ms + 80
+    for i in range(1, len(sentences)):
+        prev = sentences[i - 1]
+        cur = sentences[i]
+        prev_floor = max(
+            prev.start_ms + 1,
+            min(prev.end_ms, prev.start_ms + 80),
+            sentences[i - 2].end_ms if i >= 2 else 0,
+        )
+        if cur.start_ms < prev.start_ms:
+            cur.start_ms = prev.start_ms
+        if cur.start_ms < prev.end_ms - 200:
+            prev.end_ms = max(prev_floor, min(prev.end_ms, cur.start_ms + 200))
+            if cur.start_ms < prev.end_ms - 200:
+                cur.start_ms = max(cur.start_ms, prev.end_ms - 200)
+        if cur.end_ms <= cur.start_ms:
+            cur.end_ms = cur.start_ms + 80
+        if cur.end_ms < prev.end_ms:
+            if cur.end_ms >= prev_floor:
+                prev.end_ms = min(prev.end_ms, cur.end_ms)
+            else:
+                prev.end_ms = prev_floor
+                cur.end_ms = max(cur.start_ms + 80, prev.end_ms)
+
+
 class SemanticSentenceSegmenter:
     def __init__(
         self,
@@ -232,20 +263,10 @@ class SemanticSentenceSegmenter:
             group = units[begin:stop]
             timed = [w for u in group for w in u[3]]
             source = timed[0].timing_source if timed and all(u[3] for u in group) else "estimated"
-            s_start = group[0][0]
+            s_start = max(0, group[0][0])
             s_end = max(u[1] for u in group)
-            if out:
-                prev_s = out[-1]
-                if s_start < prev_s.start_ms:
-                    s_start = prev_s.end_ms
-                elif s_start < prev_s.end_ms - 200:
-                    s_start = max(prev_s.start_ms, prev_s.end_ms - 150)
-                if s_end <= s_start:
-                    s_end = s_start + 150
-                if s_end < prev_s.end_ms:
-                    s_end = max(prev_s.end_ms, s_start + 150)
-            elif s_end <= s_start:
-                s_end = s_start + 150
+            if s_end <= s_start:
+                s_end = s_start + 80
             out.append(
                 PreparedSentence(
                     s_start,
@@ -452,6 +473,7 @@ class SemanticSentenceSegmenter:
                 elif a not in JOIN or word_count >= 30:
                     emit(i + 1)
                     safe = None
+        _smooth_sentence_boundaries(out)
         return out
 
 

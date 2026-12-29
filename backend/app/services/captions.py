@@ -1185,7 +1185,11 @@ def align_words_to_sentences(
                 (w.end_ms for w in prev_s.words if w.timing_source == source_tag),
                 default=prev_s.start_ms + 100,
             )
-            if prev_last_real <= cur_s.start_ms and cur_s.start_ms >= prev_s.start_ms + 100:
+            if (
+                prev_last_real <= cur_s.start_ms
+                and cur_s.start_ms >= prev_s.start_ms + 100
+                and (idx < 2 or cur_s.start_ms >= sentences[idx - 2].end_ms)
+            ):
                 prev_s.end_ms = cur_s.start_ms
                 prev_tok_end = prev_s.start_ms
                 for w in prev_s.words:
@@ -1198,7 +1202,7 @@ def align_words_to_sentences(
         if cur_s.end_ms < prev_s.end_ms:
             cur_s.end_ms = max(prev_s.end_ms, cur_s.start_ms + 100)
         if cur_s.end_ms - cur_s.start_ms > 24900:
-            cur_s.end_ms = cur_s.start_ms + 24900
+            cur_s.end_ms = max(prev_s.end_ms, cur_s.start_ms + 24900)
         # Keep estimated words inside refined sentence bounds without moving real anchors
         prev_end = cur_s.start_ms
         for w in cur_s.words:
@@ -1321,7 +1325,11 @@ def rebalance_prepared_sentence_boundaries(sentences: list[PreparedSentence]) ->
                 prev_s.end_ms,
                 cur_s.start_ms,
             )
-            if trimmed is not None and trimmed >= prev_s.start_ms + 100:
+            if (
+                trimmed is not None
+                and trimmed >= prev_s.start_ms + 100
+                and (idx < 2 or trimmed >= sentences[idx - 2].end_ms)
+            ):
                 prev_s.words[-1].end_ms = trimmed
                 prev_s.end_ms = trimmed
             continue
@@ -1349,6 +1357,15 @@ def rebalance_prepared_sentence_boundaries(sentences: list[PreparedSentence]) ->
         if not res:
             continue
         tail_est, head_est, new_prev_end, new_cur_start = res
+        min_prev_end = sentences[idx - 2].end_ms if idx >= 2 else 0
+        if (
+            new_prev_end < min_prev_end
+            or new_prev_end > cur_s.end_ms
+            or new_cur_start < prev_s.start_ms
+            or new_cur_start < new_prev_end - 200
+            or (idx + 1 < len(sentences) and new_cur_start > sentences[idx + 1].start_ms)
+        ):
+            continue
         for w, tw in zip(prev_s.words[tail_idx:], tail_est):
             w.start_ms, w.end_ms = tw.start_ms, tw.end_ms
         for w, tw in zip(cur_s.words[:head_idx], head_est):
@@ -1620,16 +1637,22 @@ def fill_estimated_token_timings(
             while j < n and (non_punct[j].get("start_ms") is None or non_punct[j].get("end_ms") is None):
                 j += 1
             left_ms = int(non_punct[k - 1]["end_ms"]) if k > 0 else lo_bound
-            right_ms = int(non_punct[j]["start_ms"]) if j < n else hi_bound
+            raw_right = int(non_punct[j]["start_ms"]) if j < n else hi_bound
             left_ms = max(lo_bound, min(hi_bound, left_ms))
-            right_ms = max(left_ms, min(hi_bound, right_ms))
-            if right_ms <= left_ms:
+            clamped_right = max(lo_bound, min(hi_bound, raw_right))
+            if clamped_right <= left_ms:
+                anchor_ms = min(left_ms, clamped_right)
+                if k > 0:
+                    prev_start = max(lo_bound, min(hi_bound, int(non_punct[k - 1]["start_ms"])))
+                    anchor_ms = max(prev_start, anchor_ms)
+                if j < n:
+                    anchor_ms = max(0, min(anchor_ms, raw_right))
                 for idx_m in range(k, j):
-                    non_punct[idx_m]["start_ms"] = left_ms
-                    non_punct[idx_m]["end_ms"] = left_ms
+                    non_punct[idx_m]["start_ms"] = anchor_ms
+                    non_punct[idx_m]["end_ms"] = anchor_ms
                     non_punct[idx_m]["timing_source"] = "estimated"
             else:
-                _apply_slice(k, j, left_ms, right_ms)
+                _apply_slice(k, j, left_ms, clamped_right)
             k = j
         return tokens
 
