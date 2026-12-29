@@ -45,6 +45,27 @@ _BUVID_TTL_SECONDS = 3600
 _BUVID_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
 
 
+def _audio_stream_rank(item: dict) -> tuple[int, int]:
+    """Rank Bilibili DASH audio streams for speech recognition clarity (lower tuple wins)."""
+    try:
+        sid = int(item.get("id") or 0)
+    except (TypeError, ValueError):
+        sid = 0
+    try:
+        bw = int(item.get("bandwidth") or 0)
+    except (TypeError, ValueError):
+        bw = 0
+    if sid == 30232:
+        return (0, -bw)
+    if sid == 30280:
+        return (1, -bw)
+    if sid not in (30250, 30251) and 96_000 <= bw <= 384_000:
+        return (2, abs(bw - 132_000))
+    if sid == 30216 or (0 < bw < 96_000 and sid not in (30250, 30251)):
+        return (3, -bw)
+    return (4, bw)
+
+
 def _clean_sessdata(raw: str) -> str:
     val = (raw or "").strip()
     if val.upper().startswith("SESSDATA="):
@@ -781,7 +802,7 @@ class BilibiliProvider(GenericProvider):
             referer_id = str(video.get("bvid") or ident)
             referer = f"https://www.bilibili.com/video/{referer_id}"
 
-            # 1. Lightweight DASH audio stream (e.g. 30216 ~35-65kbps) — fast, small, ideal for 16kHz ASR
+            # 1. Speech-clarity-first DASH audio stream (30232 ~132kbps -> 30280 ~192kbps -> standard AAC -> 30216)
             play_dash = self._json(
                 "https://api.bilibili.com/x/player/wbi/playurl",
                 {**base_params, "fnval": 16, "fourk": 0},
@@ -789,7 +810,7 @@ class BilibiliProvider(GenericProvider):
             )
             dash_audios = sorted(
                 ((play_dash.get("data") or {}).get("dash") or {}).get("audio") or [],
-                key=lambda item: int(item.get("bandwidth") or 0),
+                key=_audio_stream_rank,
             )
             for stream in dash_audios:
                 urls: list[str] = []
@@ -807,7 +828,7 @@ class BilibiliProvider(GenericProvider):
                     return got, meta
 
             # 2. Progressive durl fallback (fnval=1) when DASH audio isn't exposed
-            got = self._download_wbi_durl_mp4(ident, page["cid"], stem, referer, proxy, qns=(16, 32), video=video)
+            got = self._download_wbi_durl_mp4(ident, page["cid"], stem, referer, proxy, qns=(32, 64, 16), video=video)
             if got is not None:
                 return got, meta
         except (BilibiliRequestBlockedError, BilibiliLoginRequiredError):

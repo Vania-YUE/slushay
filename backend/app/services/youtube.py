@@ -286,7 +286,28 @@ class _JobTracer:
         self.final_source = ""
         self.fallback_reason = ""
         self.detected_language = ""
+        self.asr_provider = ""
+        self.asr_model = ""
+        self.asr_avg_confidence: float | None = None
+        self.asr_beam_size: int = 0
         self.events: list[dict[str, Any]] = []
+
+    def set_asr_meta(
+        self,
+        *,
+        provider: str = "",
+        model: str = "",
+        avg_confidence: float | None = None,
+        beam_size: int = 0,
+    ) -> None:
+        if provider:
+            self.asr_provider = str(provider)
+        if model:
+            self.asr_model = str(model)
+        if isinstance(avg_confidence, (int, float)):
+            self.asr_avg_confidence = round(float(avg_confidence), 3)
+        if isinstance(beam_size, int) and beam_size > 0:
+            self.asr_beam_size = beam_size
 
     def record(
         self,
@@ -374,6 +395,14 @@ class _JobTracer:
         }
         if self.detected_language:
             payload["detected_language"] = self.detected_language
+        if self.asr_provider:
+            payload["asr_provider"] = self.asr_provider
+        if self.asr_model:
+            payload["asr_model"] = self.asr_model
+        if self.asr_avg_confidence is not None:
+            payload["asr_avg_confidence"] = self.asr_avg_confidence
+        if self.asr_beam_size > 0:
+            payload["asr_beam_size"] = self.asr_beam_size
         return json.dumps(payload, ensure_ascii=False)
 
 
@@ -397,6 +426,7 @@ class TrackBundle:
     word_timing_coverage: float = 0.0
     job_id: str = ""
     detected_language: str = ""
+    asr_model: str = ""
 
 
 def extract_youtube_id(raw_url: str) -> str:
@@ -2440,8 +2470,9 @@ def retrieve(yt: str, lang: str):
     if lang != "auto" and detected_spoken_lang and base(detected_spoken_lang) != base(lang):
         _raise_language_mismatch(detected_spoken_lang)
 
-    # Provider 3: Local CPU INT8 / GPU faster-whisper ASR (ONLY when video genuinely lacks matching captions!)
-    if os.environ.get("SLUSHAY_DISABLE_ASR") == "1" or (
+    # Provider 3: Local CPU INT8 / GPU faster-whisper or Cloud ASR (ONLY when video genuinely lacks matching captions!)
+    has_cloud_asr = asr._cloud_provider() is not None
+    if (os.environ.get("SLUSHAY_DISABLE_ASR") == "1" and not has_cloud_asr) or (
         os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("SLUSHAY_ALLOW_TEST_ASR") != "1"
     ):
         if p1_no_captions:
@@ -2456,7 +2487,7 @@ def retrieve(yt: str, lang: str):
         max_cpu_sec = 1200
 
     def _guard_cpu_asr_duration(dur_ms_check: int) -> None:
-        if asr_device == "cpu" and max_cpu_sec > 0 and dur_ms_check > max_cpu_sec * 1000:
+        if not has_cloud_asr and asr_device == "cpu" and max_cpu_sec > 0 and dur_ms_check > max_cpu_sec * 1000:
             dur_min = max(1, round(dur_ms_check / 60000))
             lim_min = max(1, max_cpu_sec // 60)
             if tracer:
@@ -2475,7 +2506,7 @@ def retrieve(yt: str, lang: str):
     _guard_cpu_asr_duration(duration_ms)
 
     if update_cb:
-        update_cb("TRANSCRIBING", 30, f"该视频暂无{lang_label}字幕，正在尝试获取音轨用于本地语音转写…")
+        update_cb("TRANSCRIBING", 30, f"该视频暂无{lang_label}字幕，正在尝试获取音轨用于语音转写…")
 
     audio_path = None
     try:
@@ -2485,7 +2516,7 @@ def retrieve(yt: str, lang: str):
         duration_ms = dl_meta.get("duration_ms") or duration_ms
         _guard_cpu_asr_duration(duration_ms)
         if update_cb:
-            update_cb("TRANSCRIBING", 38, "音轨就绪，正在使用 faster-whisper 本地语音转写…")
+            update_cb("TRANSCRIBING", 38, "音轨就绪，正在执行语音转写…")
 
         def _asr_prog(pct: int, msg: str) -> None:
             if update_cb:
@@ -2504,7 +2535,7 @@ def retrieve(yt: str, lang: str):
             if meta_asr_guess in SUPPORTED_LANGS:
                 req_asr_lang = meta_asr_guess
         asr_lang_res: dict[str, Any] = {}
-        raw_cues, words, dur_out, avg_conf = asr.transcribe_audio_with_whisper(
+        raw_cues, words, dur_out, avg_conf, engine = asr.transcribe_audio_auto(
             audio_path,
             req_asr_lang,
             duration_ms=duration_ms,
@@ -2514,7 +2545,7 @@ def retrieve(yt: str, lang: str):
         )
         duration_ms = dur_out or duration_ms
         if not raw_cues or not words:
-            raise CaptionFetchError("TRANSCRIPTION_UNAVAILABLE", "本地语音转写未能检测到可辨识的对应语言语音内容。")
+            raise CaptionFetchError("TRANSCRIPTION_UNAVAILABLE", "语音转写未能检测到可辨识的对应语言语音内容。")
 
         if req_asr_lang == "auto":
             det_asr = base(str(asr_lang_res.get("detected_language") or ""))
@@ -2531,27 +2562,42 @@ def retrieve(yt: str, lang: str):
         else:
             asr_lang = req_asr_lang
 
+        used_provider = str(asr_lang_res.get("asr_provider") or engine or "local")
+        used_model = str(asr_lang_res.get("asr_model") or (asr._resolve_model_size() if engine == "local" else ""))
+        used_beam = int(asr_lang_res.get("asr_beam_size") or 0)
+        used_conf = asr_lang_res.get("asr_avg_confidence")
+        if not isinstance(used_conf, (int, float)):
+            used_conf = float(avg_conf) if isinstance(avg_conf, (int, float)) else 0.0
+        ext_level = "L4_local_asr" if engine == "local" else f"L4_{engine}_asr"
         sentences = SemanticSentenceSegmenter(asr_lang).segment(raw_cues, words, strict_words=False)
+        model_label = used_model or ("faster-whisper" if engine == "local" else engine)
         bundle = TrackBundle(
             video_id=yt,
             course_lang=asr_lang,
             language_code=asr_lang,
             is_generated=True,
-            extractor_level="L4_local_asr",
+            extractor_level=ext_level,
             title=title,
             channel=channel,
             duration_ms=duration_ms,
             raw_cues=raw_cues,
             sentences=sentences,
-            verification_level="stageC_local_asr",
-            verification_summary=f"本地语音转写 (faster-whisper · {len(sentences)} 句 · 置信度 {int(avg_conf * 100)}%)",
+            verification_level="stageC_local_asr" if engine == "local" else "stageC_cloud_asr",
+            verification_summary=f"语音转写 ({model_label} · {len(sentences)} 句 · 置信度 {int(float(used_conf) * 100)}%)",
             word_timing_source="asr",
             word_timing_coverage=1.0,
             job_id=job_id,
+            asr_model=used_model,
         )
         _verify_bundle_stage1(bundle, tracer=tracer)
         if tracer:
-            tracer.final_source = f"faster-whisper ({lang})"
+            tracer.set_asr_meta(
+                provider=used_provider,
+                model=used_model,
+                avg_confidence=float(used_conf),
+                beam_size=used_beam,
+            )
+            tracer.final_source = f"{used_provider}_asr ({model_label})"
         return bundle
     finally:
         asr.cleanup_audio_file(audio_path)
@@ -2636,6 +2682,9 @@ def save_caption_cache(conn: sqlite3.Connection, bundle: TrackBundle) -> None:
         return
     now = utc_now()
     gen_val = None if bundle.is_generated is None else (1 if bundle.is_generated else 0)
+    cache_ext_level = bundle.extractor_level
+    if bundle.asr_model and cache_ext_level.endswith("_asr") and "@" not in cache_ext_level:
+        cache_ext_level = f"{cache_ext_level}@{bundle.asr_model}"
     conn.execute(
         """
         INSERT INTO main.caption_cache (
@@ -2670,7 +2719,7 @@ def save_caption_cache(conn: sqlite3.Connection, bundle: TrackBundle) -> None:
             bundle.course_lang,
             bundle.language_code,
             gen_val,
-            bundle.extractor_level,
+            cache_ext_level,
             bundle.title,
             bundle.channel,
             bundle.duration_ms,
@@ -2725,6 +2774,20 @@ def load_caption_cache(
     course_lang = row["language_code"]
     is_gen = None if row["is_generated"] is None else bool(row["is_generated"])
     ext_level = row["extractor_level"] or "local_cache"
+    # Bypass stale local `base` ASR cache when the user has upgraded to a stronger local model or cloud ASR.
+    is_legacy_base_asr = (
+        ext_level.endswith("_local_asr")
+        or ext_level.endswith("_local_asr@base")
+        or ext_level.endswith("_upload_asr")
+        or ext_level.endswith("_upload_asr@base")
+    )
+    if is_legacy_base_asr:
+        try:
+            eff_cloud = asr._cloud_provider() is not None
+        except Exception:
+            eff_cloud = False
+        if eff_cloud or asr._resolve_model_size() != "base":
+            return None
     try:
         bundle = _build_bundle_from_tracks(
             yt_id=yt_id,
@@ -2746,7 +2809,7 @@ def load_caption_cache(
     except Exception:
         return None
     if ext_level.startswith(("bilibili_", "podcast_", "direct_", "generic_")):
-        if words and ext_level.endswith("_asr"):
+        if words and "_asr" in ext_level:
             bundle.word_timing_source = "asr"
         bundle.verification_summary = f"{ext_level.split('_')[0]} · {len(bundle.sentences)} 句"
     bundle.verification_summary = f"本地字幕缓存命中 · {bundle.verification_summary}"
@@ -3097,10 +3160,10 @@ class WordTimingHealer:
 word_timing_healer = WordTimingHealer()
 
 
-def enqueue(conn, tasks, video, action: str = "full", force: bool = False):
+def enqueue(conn, tasks, video, action: str = "full", force: bool = False, asr_model: str | None = None):
     if video["caption_job"] and video["pipeline_stage"] in ("TRANSLATING", "translating_zh", "translating_en", "ALIGNING"):
         return
-    if video["caption_state"] in ("fetching", "checking") and action == "full":
+    if video["caption_state"] in ("fetching", "checking") and action in ("full", "retranscribe"):
         return
     if action == "full" and video["caption_error_code"] == "RATE_LIMITED":
         last = datetime.fromisoformat(video["caption_heartbeat_at"] or utc_now())
@@ -3112,11 +3175,26 @@ def enqueue(conn, tasks, video, action: str = "full", force: bool = False):
                          (f"YouTube 返回 429 限流，请在 {remaining} 秒后重试。", video["id"]))
             return
     job = uuid4().hex
-    stage = "TRANSLATING" if action == "retranslate" else ("aligning_words" if action == "align_words" else ("verifying_captions" if action == "verify_audio" else "parsing_video"))
+    stage = (
+        "TRANSLATING"
+        if action == "retranslate"
+        else (
+            "TRANSCRIBING"
+            if action == "retranscribe"
+            else (
+                "aligning_words"
+                if action == "align_words"
+                else ("verifying_captions" if action == "verify_audio" else "parsing_video")
+            )
+        )
+    )
     prog = 75 if action == "retranslate" else 5
     v_lang = video["language_code"] or "ru"
     msg = {
         "retranslate": "正在生成中文翻译…" if v_lang == "en" else "正在生成中文与英文翻译…",
+        "retranscribe": (
+            f"正在使用 {asr_model} 模型重新语音转写…" if asr_model else "正在重新下载音轨并高精度语音转写…"
+        ),
         "align_words": "正在补全单词级时间戳…",
         "verify_audio": "正在执行音频抽样复验…",
     }.get(action, "正在解析视频信息与字幕轨道…")
@@ -3137,7 +3215,10 @@ def enqueue(conn, tasks, video, action: str = "full", force: bool = False):
         """,
         (job, "ready" if action == "retranslate" else "fetching", stage, prog, msg, now, now, video["id"]),
     )
-    tasks.add_task(run_owned, user_id(), process, dict(video), job, action, force)
+    if asr_model is not None:
+        tasks.add_task(run_owned, user_id(), process, dict(video), job, action, force, asr_model)
+    else:
+        tasks.add_task(run_owned, user_id(), process, dict(video), job, action, force)
 
 
 def _retrieve_with_recovery(yt, lang, job, tracer, progress):
@@ -3171,7 +3252,84 @@ def _media_source(video):
     return get_provider(platform), ref
 
 
-def _retrieve_media(video, lang, job, tracer, progress):
+def _retranscribe_youtube(
+    yt: str,
+    lang: str,
+    job: str,
+    tracer: _JobTracer | None,
+    progress: Callable[[str, int, str], None],
+    *,
+    video: dict[str, Any],
+    asr_model: str | None = None,
+) -> TrackBundle:
+    """Bypass YouTube CC/cache and directly download audio + run ASR (with optional model_size override)."""
+    audio_path = None
+    progress("TRANSCRIBING", 20, "正在下载 YouTube 音轨用于重新语音转写…")
+    try:
+        audio_path, dl_meta = asr.download_youtube_audio(yt, job, proxy=get_effective_youtube_proxy())
+        title = dl_meta.get("title") or str(video.get("title") or "")
+        channel = dl_meta.get("channel") or str(video.get("channel") or "")
+        duration_ms = dl_meta.get("duration_ms") or int(video.get("duration_ms") or 0)
+        progress("TRANSCRIBING", 35, f"音轨就绪，正在使用 {asr_model or asr._resolve_model_size()} 转写…")
+        asr_meta: dict[str, Any] = {}
+        raw_cues, words, dur_out, avg_conf, engine = asr.transcribe_audio_auto(
+            audio_path,
+            lang,
+            video=video,
+            duration_ms=duration_ms,
+            progress_cb=lambda pct, msg: progress("TRANSCRIBING", 35 + int(pct * 0.38), msg),
+            cancel_check=lambda: is_cancelled(job),
+            model_size=asr_model,
+            language_result=asr_meta,
+        )
+        duration_ms = dur_out or duration_ms
+        if not raw_cues:
+            raise CaptionFetchError("TRANSCRIPTION_UNAVAILABLE", "重新语音转写未检测到可识别语音内容。")
+        resolved_lang = lang
+        if resolved_lang == "auto":
+            det = base(str(asr_meta.get("detected_language") or video.get("detected_language") or ""))
+            resolved_lang = det if det in SUPPORTED_LANGS else "en"
+        used_provider = str(asr_meta.get("asr_provider") or engine or "local")
+        used_model = str(asr_meta.get("asr_model") or (asr_model or (asr._resolve_model_size() if engine == "local" else "")))
+        used_beam = int(asr_meta.get("asr_beam_size") or 0)
+        used_conf = asr_meta.get("asr_avg_confidence")
+        if not isinstance(used_conf, (int, float)):
+            used_conf = float(avg_conf) if isinstance(avg_conf, (int, float)) else 0.0
+        ext_level = f"L4_{engine}_asr@{used_model}" if used_model else f"L4_{engine}_asr"
+        sentences = SemanticSentenceSegmenter(resolved_lang).segment(raw_cues, words, strict_words=False)
+        model_label = used_model or engine
+        bundle = TrackBundle(
+            video_id=yt,
+            course_lang=resolved_lang,
+            language_code=resolved_lang,
+            is_generated=True,
+            extractor_level=ext_level,
+            title=title,
+            channel=channel,
+            duration_ms=duration_ms,
+            raw_cues=raw_cues,
+            sentences=sentences,
+            verification_level="stageC_local_asr" if engine == "local" else "stageC_cloud_asr",
+            verification_summary=f"youtube · {model_label} · {len(sentences)} 句",
+            word_timing_source="asr" if words else "estimated",
+            word_timing_coverage=1.0 if words else 0.0,
+            job_id=job,
+        )
+        _verify_bundle_stage1(bundle, tracer=tracer)
+        if tracer:
+            tracer.set_asr_meta(
+                provider=used_provider,
+                model=used_model,
+                avg_confidence=float(used_conf),
+                beam_size=used_beam,
+            )
+            tracer.final_source = f"youtube_{engine}_asr ({model_label})"
+        return bundle
+    finally:
+        asr.cleanup_audio_file(audio_path)
+
+
+def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False, asr_model: str | None = None):
     from tempfile import TemporaryDirectory
     from pathlib import Path
     from requests import RequestException
@@ -3184,7 +3342,7 @@ def _retrieve_media(video, lang, job, tracer, progress):
 
     provider, ref = _media_source(video)
     native = None
-    if ref.platform != "direct":
+    if not skip_cc and ref.platform != "direct":
         progress("FETCHING_CAPTION_BODY", 15, "正在查找原生字幕…")
         try:
             native = provider.fetch_captions(ref, lang)
@@ -3222,8 +3380,16 @@ def _retrieve_media(video, lang, job, tracer, progress):
         else:
             if not native or not native[0]:
                 tracer.fallback_reason = "NO_CC_CAPTIONS: 平台未提供匹配语言的原生 CC 字幕"
+    elif skip_cc and tracer:
+        tracer.record(
+            "TRANSCRIBING",
+            provider="retranscribe",
+            status="ok",
+            detail=f"跳过平台 CC 字幕，直接下载音轨重新转写（{asr_model or asr._resolve_model_size()}）",
+        )
     duration = video.get("duration_ms") or 0
     title, channel = "", ""
+    used_model = ""
     if native and native[0]:
         cues, words, code = native
         lang = base(code) if lang == "auto" else lang
@@ -3253,9 +3419,11 @@ def _retrieve_media(video, lang, job, tracer, progress):
         progress(
             "TRANSCRIBING",
             25,
-            "正在下载直链音频并准备转写…" if ref.platform == "direct" else "未找到可用字幕，正在下载音轨…",
+            "正在下载直链音频并准备转写…"
+            if ref.platform == "direct"
+            else ("正在重新下载音轨准备高精度转写…" if skip_cc else "未找到可用字幕，正在下载音轨…"),
         )
-        if ref.platform == "bilibili" and asr_caps.get("installed"):
+        if ref.platform == "bilibili" and asr_caps.get("installed") and asr_model in (None, "base"):
             asr.warm_bundled_model()
         with TemporaryDirectory(prefix="slushay_asr_") as tmp:
             try:
@@ -3282,10 +3450,17 @@ def _retrieve_media(video, lang, job, tracer, progress):
                 if inferred in SUPPORTED_LANGS:
                     asr_lang = inferred
             preview = (lambda cue: _preview_cue(job, cue)) if ref.platform == "bilibili" else None
-            cues, words, duration, _, engine = asr.transcribe_audio_auto(
-                path, asr_lang, preview_cb=preview, video=video, duration_ms=meta.duration_ms or duration,
+            asr_meta: dict[str, Any] = {}
+            cues, words, duration, avg_conf, engine = asr.transcribe_audio_auto(
+                path,
+                asr_lang,
+                preview_cb=preview,
+                video=video,
+                duration_ms=meta.duration_ms or duration,
                 progress_cb=lambda pct, msg: progress("TRANSCRIBING", 35 + int(pct * .38), msg),
                 cancel_check=lambda: is_cancelled(job),
+                model_size=asr_model,
+                language_result=asr_meta,
             )
             if lang == "auto":
                 detected = asr_lang if asr_lang in SUPPORTED_LANGS else str(video.get("detected_language") or "")
@@ -3293,32 +3468,58 @@ def _retrieve_media(video, lang, job, tracer, progress):
                     lang = detected
                 elif pref_lang in SUPPORTED_LANGS:
                     progress("TRANSCRIBING", 36, f"检测到片头非目标语言，改用{_lang_label(pref_lang)}重新识别…")
-                    cues, words, duration, _, engine = asr.transcribe_audio_auto(
-                        path, pref_lang, preview_cb=preview, video=video, duration_ms=meta.duration_ms or duration,
+                    asr_meta = {}
+                    cues, words, duration, avg_conf, engine = asr.transcribe_audio_auto(
+                        path,
+                        pref_lang,
+                        preview_cb=preview,
+                        video=video,
+                        duration_ms=meta.duration_ms or duration,
                         progress_cb=lambda pct, msg: progress("TRANSCRIBING", 36 + int(pct * .37), msg),
                         cancel_check=lambda: is_cancelled(job),
+                        model_size=asr_model,
+                        language_result=asr_meta,
                     )
                     lang = pref_lang
                 else:
                     lang = detected
-        source = f"{ref.platform}_{engine}_asr"
+        used_provider = str(asr_meta.get("asr_provider") or engine or "local")
+        used_model = str(asr_meta.get("asr_model") or (asr_model or (asr._resolve_model_size() if engine == "local" else "")))
+        used_beam = int(asr_meta.get("asr_beam_size") or 0)
+        used_conf = asr_meta.get("asr_avg_confidence")
+        if not isinstance(used_conf, (int, float)):
+            used_conf = float(avg_conf) if isinstance(avg_conf, (int, float)) else None
+        if tracer:
+            tracer.set_asr_meta(
+                provider=used_provider,
+                model=used_model,
+                avg_confidence=used_conf,
+                beam_size=used_beam,
+            )
+            tracer.final_source = f"{ref.platform}_{engine}_asr ({used_model or lang})"
+        source = f"{ref.platform}_{engine}_asr@{used_model}" if used_model else f"{ref.platform}_{engine}_asr"
         timing = "asr"
     if lang not in SUPPORTED_LANGS:
         raise InvalidTrack("无法确定课程语言，请指定俄语、西语或英语")
     sentences = SemanticSentenceSegmenter(lang).segment(cues, words, strict_words=False)
     aligned = sum(w.timing_source != "estimated" for s in sentences for w in s.words)
     coverage = min(1.0, aligned / max(1, sum(len(c.text.split()) for c in cues)))
+    ver_summary = (
+        f"{ref.platform} · {used_model} · {len(sentences)} 句"
+        if timing == "asr" and used_model
+        else f"{ref.platform} · {len(sentences)} 句"
+    )
     bundle = TrackBundle(
         video_id=video["youtube_id"], course_lang=lang, language_code=lang, is_generated=timing == "asr",
         extractor_level=source, title=title, channel=channel, duration_ms=duration,
-        raw_cues=cues, sentences=sentences, verification_summary=f"{ref.platform} · {len(sentences)} 句",
+        raw_cues=cues, sentences=sentences, verification_summary=ver_summary,
         word_timing_source=timing if aligned else "estimated", word_timing_coverage=coverage, job_id=job,
     )
     _verify_bundle_stage1(bundle, tracer)
     return bundle
 
 
-def process(video: dict[str, Any], job: str, action: str = "full", force: bool = False):
+def process(video: dict[str, Any], job: str, action: str = "full", force: bool = False, asr_model: str | None = None):
     from app.routers.captions import (
         _upsert_tokens_for_sentence,
         ingest_sentences_for_video,
@@ -3337,6 +3538,12 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             prior = json.loads(video.get("caption_diagnostics_json") or "{}")
             if isinstance(prior, dict):
                 tracer.final_source = str(prior.get("final_source") or "")[:128]
+                tracer.set_asr_meta(
+                    provider=str(prior.get("asr_provider") or ""),
+                    model=str(prior.get("asr_model") or ""),
+                    avg_confidence=prior.get("asr_avg_confidence"),
+                    beam_size=int(prior.get("asr_beam_size") or 0),
+                )
         except (ValueError, TypeError):
             pass
 
@@ -3461,8 +3668,9 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                                     )
                                 else:
                                     audio_p, _ = asr.download_youtube_audio(yt, f"align_{job}", proxy=get_effective_youtube_proxy())
-                                    _, asr_words, _, _ = asr.transcribe_audio_with_whisper(
-                                        audio_p, lang, vrow["duration_ms"], cancel_check=lambda: is_cancelled(job)
+                                    _, asr_words, _, _, _ = asr.transcribe_audio_auto(
+                                        audio_p, lang, video=video, duration_ms=vrow["duration_ms"],
+                                        cancel_check=lambda: is_cancelled(job),
                                     )
                                 word_src = "asr"
                             finally:
@@ -3574,9 +3782,9 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                     )
                 return
 
-        # Provider 0: Local cache check (never re-fetch YouTube or overwrite valid existing captions unless force=True)
+        # Provider 0: Local cache check (never re-fetch YouTube or overwrite valid existing captions unless force=True or retranscribe)
         cached_bundle: TrackBundle | None = None
-        if not force:
+        if not force and action != "retranscribe":
             with get_conn() as conn:
                 cached_ok = has_valid_cached_captions(conn, vid)
                 if not cached_ok:
@@ -3606,12 +3814,18 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                 detail="命中跨课程持久化字幕缓存，免网络请求恢复字幕",
             )
             fetched: Any = cached_bundle
+        elif action == "retranscribe":
+            mark("fetching", "正在准备重新语音转写…", stage="TRANSCRIBING", progress=10)
+            if external:
+                fetched = _retrieve_media(video, lang, job, tracer, update_progress, skip_cc=True, asr_model=asr_model)
+            else:
+                fetched = _retranscribe_youtube(yt, lang, job, tracer, update_progress, video=video, asr_model=asr_model)
         else:
             # Full pipeline: retrieve captions -> validate -> atomic save basic captions -> isolated background translation
             mark("fetching", "正在读取视频信息…", stage="FETCHING_METADATA", progress=8)
             try:
                 if external:
-                    fetched = _retrieve_media(video, lang, job, tracer, update_progress)
+                    fetched = _retrieve_media(video, lang, job, tracer, update_progress, asr_model=asr_model)
                 else:
                     fetched = _retrieve_with_recovery(yt, lang, job, tracer, update_progress)
             except CaptionFetchError as mm_exc:
@@ -3813,6 +4027,7 @@ def enqueue_local_audio(
     video: Any,
     audio_path: Any,
     mode: str = "transcribe",
+    asr_model: str | None = None,
 ) -> str:
     job = uuid4().hex
     now = utc_now()
@@ -3841,11 +4056,17 @@ def enqueue_local_audio(
             video["id"],
         ),
     )
-    tasks.add_task(run_owned, user_id(), process_local_audio, dict(video), job, str(audio_path), mode)
+    tasks.add_task(run_owned, user_id(), process_local_audio, dict(video), job, str(audio_path), mode, asr_model)
     return job
 
 
-def process_local_audio(video: dict[str, Any], job: str, audio_path_str: str, mode: str = "transcribe") -> None:
+def process_local_audio(
+    video: dict[str, Any],
+    job: str,
+    audio_path_str: str,
+    mode: str = "transcribe",
+    asr_model: str | None = None,
+) -> None:
     """Transcribe or align a user-provided local audio/video file in background without blocking the web main thread.
     When mode == 'align', existing sentence texts, translations, notes, and bookmarks are 100% preserved."""
     from pathlib import Path
@@ -3897,12 +4118,28 @@ def process_local_audio(video: dict[str, Any], job: str, audio_path_str: str, mo
                 progress=20 + int(pct * 0.65 if is_align else pct * 0.55),
             )
 
-        raw_cues, words, dur_ms, avg_conf = asr.transcribe_audio_with_whisper(
+        asr_meta: dict[str, Any] = {}
+        raw_cues, words, dur_ms, avg_conf, engine = asr.transcribe_audio_auto(
             audio_path,
             lang,
+            video=video,
             duration_ms=int(video.get("duration_ms") or 0),
             progress_cb=_prog,
             cancel_check=lambda: is_cancelled(job),
+            model_size=asr_model,
+            language_result=asr_meta,
+        )
+        used_provider = str(asr_meta.get("asr_provider") or engine or "local")
+        used_model = str(asr_meta.get("asr_model") or (asr_model or (asr._resolve_model_size() if engine == "local" else "")))
+        used_beam = int(asr_meta.get("asr_beam_size") or 0)
+        used_conf = asr_meta.get("asr_avg_confidence")
+        if not isinstance(used_conf, (int, float)):
+            used_conf = float(avg_conf) if isinstance(avg_conf, (int, float)) else 0.0
+        tracer.set_asr_meta(
+            provider=used_provider,
+            model=used_model,
+            avg_confidence=float(used_conf),
+            beam_size=used_beam,
         )
         if not raw_cues or (is_align and not words):
             raise CaptionFetchError("TRANSCRIPTION_UNAVAILABLE", "本地音频未能识别出有效的逐词语音时间轴。")
@@ -3940,22 +4177,24 @@ def process_local_audio(video: dict[str, Any], job: str, audio_path_str: str, mo
             )
             return
 
-        tracer.record("PARSING_CAPTIONS", provider="local_asr", status="ok", language_code=lang, is_generated=True, cues_count=len(raw_cues), valid_text_length=sum(len(c.text) for c in raw_cues))
+        tracer.record("PARSING_CAPTIONS", provider=f"{used_provider}_asr", status="ok", language_code=lang, is_generated=True, cues_count=len(raw_cues), valid_text_length=sum(len(c.text) for c in raw_cues))
         mark("checking", "正在整理完整句子与词级时间戳…", stage="PROCESSING_SENTENCES", progress=78)
         sentences = SemanticSentenceSegmenter(lang).segment(raw_cues, words, strict_words=False)
+        model_label = used_model or engine
+        ext_level = f"L4_local_upload_asr@{used_model}" if used_model else "L4_local_upload_asr"
         bundle = TrackBundle(
             video_id=yt,
             course_lang=lang,
             language_code=lang,
             is_generated=True,
-            extractor_level="L4_local_upload_asr",
+            extractor_level=ext_level,
             title=video.get("title") or "",
             channel=video.get("channel") or "",
             duration_ms=dur_ms or int(video.get("duration_ms") or 0),
             raw_cues=raw_cues,
             sentences=sentences,
-            verification_level="stageC_local_asr",
-            verification_summary=f"本地音视频转写 (faster-whisper · {len(sentences)} 句 · 置信度 {int(avg_conf * 100)}%)",
+            verification_level="stageC_local_asr" if engine == "local" else "stageC_cloud_asr",
+            verification_summary=f"本地音视频转写 ({model_label} · {len(sentences)} 句 · 置信度 {int(float(used_conf) * 100)}%)",
             word_timing_source="asr" if words else "estimated",
             word_timing_coverage=1.0 if words else 0.0,
             job_id=job,

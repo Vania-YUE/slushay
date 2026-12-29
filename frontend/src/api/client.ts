@@ -2,6 +2,9 @@ import type {
   AIProviderItem,
   AppUpdateStatus,
   AsrCapabilitiesResponse,
+  AsrModelItem,
+  AsrModelSize,
+  AsrProviderMode,
   BilibiliQrGenerateResponse,
   BilibiliQrPollResponse,
   BilibiliSettingsResponse,
@@ -195,12 +198,16 @@ export const api = {
     request<{ cancelled: boolean; state: string }>(`/api/videos/${id}/captions/cancel`, { method: 'POST' }),
   runPipelineAction: (
     id: number,
-    action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio',
+    action: 'auto_repair' | 'refetch_captions' | 'retranscribe' | 'retranslate' | 'align_words' | 'verify_audio',
     force = false,
+    options?: { asr_model?: AsrModelSize },
   ) =>
-    request<{ state: string; pipeline_stage: string; pipeline_progress: number; message: string }>(
+    request<{ state: string; pipeline_stage: string; pipeline_progress: number; message?: string }>(
       `/api/videos/${id}/pipeline/run`,
-      { method: 'POST', body: JSON.stringify({ action, force }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({ action, force, ...(options?.asr_model ? { asr_model: options.asr_model } : {}) }),
+      },
     ),
   updateVideo: (id: number, payload: Partial<VideoItem>) =>
     request<VideoItem>(`/api/videos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
@@ -238,6 +245,23 @@ export const api = {
       inferred_end_times?: boolean;
     }>(`/api/videos/${videoId}/captions/import`, { method: 'POST', body: JSON.stringify(payload) }),
   getAsrStatus: () => request<AsrCapabilitiesResponse>('/api/system/asr-status'),
+  getAsrSettings: () => request<AsrCapabilitiesResponse>('/api/system/asr-settings', { cache: 'no-store' }),
+  updateAsrSettings: (payload: {
+    model_size?: AsrModelSize;
+    provider_mode?: AsrProviderMode;
+    beam_size?: number;
+  }) =>
+    request<AsrCapabilitiesResponse>('/api/system/asr-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  downloadAsrModel: (size: AsrModelSize, activate = true) =>
+    request<AsrModelItem>(
+      `/api/system/asr-models/${encodeURIComponent(size)}/download?activate=${activate ? 'true' : 'false'}`,
+      { method: 'POST' },
+    ),
+  deleteAsrModel: (size: AsrModelSize) =>
+    request<AsrModelItem>(`/api/system/asr-models/${encodeURIComponent(size)}`, { method: 'DELETE' }),
   getSystemReadiness: () => request<SystemReadinessStatus>('/api/system/readiness', { cache: 'no-store' }),
   buildRuStressLexicon: () =>
     request<SystemReadinessStatus>('/api/system/readiness/build-ru-stress', { method: 'POST' }),

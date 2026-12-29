@@ -498,7 +498,10 @@ def run_pipeline(video_id: int, payload: PipelineRunRequest, tasks: BackgroundTa
                 "pipeline_progress": row["pipeline_progress"],
             }
         action = "full" if payload.action == "refetch_captions" else payload.action
-        enqueue(conn, tasks, row, action=action, force=payload.force)
+        if payload.asr_model is not None:
+            enqueue(conn, tasks, row, action=action, force=payload.force, asr_model=payload.asr_model)
+        else:
+            enqueue(conn, tasks, row, action=action, force=payload.force)
         updated = conn.execute(
             "SELECT caption_state AS state, pipeline_stage, pipeline_progress, caption_message AS message FROM videos WHERE id = ?",
             (video_id,),

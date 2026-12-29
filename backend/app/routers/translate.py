@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from urllib.parse import urlsplit
+
+import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.services.billing import check_endpoint, quota
+from app.tenancy import local_mode
 from app.services.local_dicts import (
     delete_pack,
     list_packs,
@@ -255,8 +260,110 @@ def delete_provider(provider_id: int):
     return {"deleted": True}
 
 
+async def _test_asr_provider_connection(row: dict) -> dict:
+    name = str(row.get("name") or "")
+    model = str(row.get("model") or "")
+    base_url = str(row.get("base_url") or "").strip().rstrip("/")
+    api_key = str(row.get("api_key") or "").strip()
+
+    if not base_url:
+        return {"ok": False, "provider": name, "model": model, "error": "请填写有效的 ASR 接口地址（Base URL）。"}
+
+    check_endpoint(base_url)
+
+    is_local_host = local_mode() and (urlsplit(base_url).hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
+    if not api_key and not is_local_host:
+        return {"ok": False, "provider": name, "model": model, "error": "请检查接口地址及密钥，免密模式仅支持本地模型。"}
+
+    probe_base = base_url[:-len("/audio/transcriptions")].rstrip("/") if base_url.endswith("/audio/transcriptions") else base_url
+    probe_url = f"{probe_base}/models"
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+    started = time.monotonic()
+    try:
+        resp = await asyncio.to_thread(
+            httpx.get,
+            probe_url,
+            headers=headers,
+            timeout=15.0,
+            follow_redirects=True,
+        )
+    except httpx.TimeoutException:
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+        return {
+            "ok": False,
+            "provider": name,
+            "model": model,
+            "latency_ms": latency_ms,
+            "error": "连接 ASR 接口超时（15s），请检查网络或代理设置。",
+        }
+    except httpx.RequestError as exc:
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+        return {
+            "ok": False,
+            "provider": name,
+            "model": model,
+            "latency_ms": latency_ms,
+            "error": f"无法连接到 ASR 接口：{exc}",
+        }
+    except Exception as exc:
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+        return {
+            "ok": False,
+            "provider": name,
+            "model": model,
+            "latency_ms": latency_ms,
+            "error": error_message(exc),
+        }
+
+    latency_ms = int(round((time.monotonic() - started) * 1000))
+    if 200 <= resp.status_code < 300:
+        return {
+            "ok": True,
+            "provider": name,
+            "model": model,
+            "latency_ms": latency_ms,
+            "sample": "ASR 接口连通正常",
+        }
+    if resp.status_code in (404, 405):
+        return {
+            "ok": True,
+            "provider": name,
+            "model": model,
+            "latency_ms": latency_ms,
+            "sample": f"ASR 接口连通正常（服务端未公开 /models 列表，HTTP {resp.status_code}）",
+        }
+    if resp.status_code in (401, 403):
+        return {
+            "ok": False,
+            "provider": name,
+            "model": model,
+            "latency_ms": latency_ms,
+            "error": f"ASR 接口认证失败（HTTP {resp.status_code}），请检查 API Key 是否有权访问该服务。",
+        }
+    if resp.status_code == 429:
+        return {
+            "ok": False,
+            "provider": name,
+            "model": model,
+            "latency_ms": latency_ms,
+            "error": "ASR 接口触发限流（HTTP 429），请稍后重试或检查配额。",
+        }
+    return {
+        "ok": False,
+        "provider": name,
+        "model": model,
+        "latency_ms": latency_ms,
+        "error": f"ASR 接口返回异常状态（HTTP {resp.status_code}），请检查接口地址是否正确。",
+    }
+
+
 @router.post("/providers/{provider_id}/test")
 async def test_provider(provider_id: int):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM ai_providers WHERE id = ?", (provider_id,)).fetchone()
+    if row is not None and row["service"] == "asr":
+        return await _test_asr_provider_connection(dict(row))
     return await test_provider_connection(provider_id)
 
 

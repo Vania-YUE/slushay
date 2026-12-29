@@ -9,6 +9,9 @@ import { api } from '../api/client';
 import type {
   AIProviderItem,
   AppUpdateStatus,
+  AsrCapabilitiesResponse,
+  AsrModelSize,
+  AsrProviderMode,
   BilibiliSettingsResponse,
   DictionarySourceItem,
   LearningLanguage,
@@ -83,6 +86,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [ytTestResult, setYtTestResult] = useState<YouTubeProxyTestResponse | null>(null);
   const [ytNotice, setYtNotice] = useState('');
   const [biliSettings, setBiliSettings] = useState<BilibiliSettingsResponse | null>(null);
+  const [asrSettings, setAsrSettings] = useState<AsrCapabilitiesResponse | null>(null);
+  const [asrProviders, setAsrProviders] = useState<AIProviderItem[]>([]);
+  const [asrBusy, setAsrBusy] = useState(false);
+  const [asrNotice, setAsrNotice] = useState('');
+  const [asrTestMsg, setAsrTestMsg] = useState('');
+  const [asrName, setAsrName] = useState('Groq Whisper');
+  const [asrBaseUrl, setAsrBaseUrl] = useState('https://api.groq.com/openai/v1');
+  const [asrModelName, setAsrModelName] = useState('whisper-large-v3-turbo');
+  const [asrApiKey, setAsrApiKey] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateHint, setUpdateHint] = useState('');
   const [freeTranslateBusy, setFreeTranslateBusy] = useState(false);
@@ -114,14 +126,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [error,setError] = useState('');
   const report = (e:unknown) => setError(e instanceof Error ? e.message : '操作失败，请检查网络');
   const load = async () => {
-    const [p, d, packs, yt, bili] = await Promise.all([
+    const [p, d, packs, yt, bili, asr] = await Promise.all([
       api.listProviders(),
       api.listDictionaries(dictLang),
       tab === 'dict' ? api.listLocalDictPacks(dictLang).catch(() => []) : Promise.resolve(null),
       admin && tab === 'sync' ? api.getYouTubeSettings().catch(() => null) : null,
       admin && tab === 'sync' ? api.getBilibiliSettings().catch(() => null) : null,
+      admin && tab === 'sync' ? api.getAsrSettings().catch(() => null) : null,
     ]);
     setProviders(p.filter(provider => provider.service !== 'asr'));
+    setAsrProviders(p.filter(provider => provider.service === 'asr'));
     setDicts(d);
     if (packs) setLocalPacks(packs);
     if (yt) {
@@ -131,6 +145,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     if (bili) {
       setBiliSettings(bili);
+    }
+    if (asr) {
+      setAsrSettings(asr);
     }
   };
 
@@ -238,6 +255,103 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }, 900);
     return () => window.clearInterval(id);
   }, [tab, dictLang, anyPackBusy]);
+
+  const anyAsrModelBusy = Boolean(asrSettings?.models?.some((m) => m.state === 'downloading'));
+  useEffect(() => {
+    if (tab !== 'sync' || !anyAsrModelBusy) return;
+    const id = window.setInterval(() => {
+      api.getAsrSettings().then(setAsrSettings).catch(() => {});
+    }, 900);
+    return () => window.clearInterval(id);
+  }, [tab, anyAsrModelBusy]);
+
+  const handleSelectAsrModel = async (size: AsrModelSize) => {
+    setError('');
+    setAsrNotice('');
+    setAsrBusy(true);
+    try {
+      const next = await api.updateAsrSettings({ model_size: size });
+      setAsrSettings(next);
+      setAsrNotice(`已将默认语音转写模型切换为 ${size}`);
+    } finally {
+      setAsrBusy(false);
+    }
+  };
+
+  const handleDownloadAsrModel = async (size: AsrModelSize) => {
+    setError('');
+    setAsrNotice('');
+    setAsrBusy(true);
+    try {
+      await api.downloadAsrModel(size, true);
+      const next = await api.getAsrSettings();
+      setAsrSettings(next);
+      setAsrNotice(`已开始下载 ${size} 模型，完成后将自动启用`);
+    } finally {
+      setAsrBusy(false);
+    }
+  };
+
+  const handleDeleteAsrModel = async (size: AsrModelSize) => {
+    if (!confirm(`删除本地语音模型 ${size}？（可随时重新下载）`)) return;
+    setError('');
+    setAsrNotice('');
+    setAsrBusy(true);
+    try {
+      await api.deleteAsrModel(size);
+      const next = await api.getAsrSettings();
+      setAsrSettings(next);
+      setAsrNotice(`已删除本地模型 ${size}`);
+    } finally {
+      setAsrBusy(false);
+    }
+  };
+
+  const handleChangeAsrProviderMode = async (mode: AsrProviderMode) => {
+    setError('');
+    setAsrNotice('');
+    setAsrBusy(true);
+    try {
+      const next = await api.updateAsrSettings({ provider_mode: mode });
+      setAsrSettings(next);
+      setAsrNotice(
+        mode === 'cloud'
+          ? '已切换为优先仅使用云端转写接口'
+          : mode === 'local'
+            ? '已切换为仅使用本地离线模型'
+            : '已切换为自动模式（有云端接口时优先云端，否则回退本地）',
+      );
+    } finally {
+      setAsrBusy(false);
+    }
+  };
+
+  const handleAddAsrProvider = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!asrName.trim() || !asrBaseUrl.trim() || !asrModelName.trim()) {
+      setError('请完整填写接口名称、接口地址与模型名称');
+      return;
+    }
+    setError('');
+    setAsrNotice('');
+    setAsrTestMsg('');
+    setAsrBusy(true);
+    try {
+      await api.createProvider({
+        name: asrName.trim(),
+        base_url: asrBaseUrl.trim(),
+        api_key: asrApiKey.trim(),
+        model: asrModelName.trim(),
+        service: 'asr',
+        is_default: true,
+      });
+      setAsrApiKey('');
+      await load();
+      setAsrNotice('已保存云端转写接口');
+    } finally {
+      setAsrBusy(false);
+    }
+  };
 
   const handleDownloadPack = async (packId: string) => {
     setError('');
@@ -665,6 +779,314 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'sync' && (
             <div className="space-y-4 text-sm">
+              <div className="space-y-2.5 pb-4 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-medium">语音识别模型（离线高精度转写）</span>
+                  {asrSettings && (
+                    <span
+                      className="text-[11px] px-2 py-0.5 rounded font-mono"
+                      style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                    >
+                      {asrSettings.device === 'cuda'
+                        ? `CUDA · ${asrSettings.compute_type}`
+                        : `CPU ${asrSettings.cpu_count}核 · ${asrSettings.compute_type}`}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  当视频无平台字幕（例如 B 站硬字幕视频）时，本地会自动用语音模型转写。内置 <code className="font-mono">base</code> 体积小但俄语等屈折语易出错，推荐按需下载 <code className="font-mono">small</code> 或 <code className="font-mono">large-v3-turbo</code>。
+                </p>
+
+                {(asrSettings?.cloud_configured || asrProviders.length > 0) && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                    <span style={{ color: 'var(--text-secondary)' }}>转写引擎模式</span>
+                    <div role="group" aria-label="转写引擎模式" className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+                      {(
+                        [
+                          { id: 'auto', label: '自动' },
+                          { id: 'local', label: '仅本地' },
+                          { id: 'cloud', label: '仅云端' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = (asrSettings?.provider_mode || 'auto') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={asrBusy}
+                            aria-pressed={active}
+                            onClick={() => handleChangeAsrProviderMode(opt.id).catch(report)}
+                            className="px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-50"
+                            style={{
+                              backgroundColor: active ? 'var(--bg-panel)' : 'transparent',
+                              color: active ? 'var(--accent)' : 'var(--text-secondary)',
+                              fontWeight: active ? 600 : 400,
+                              boxShadow: active ? 'var(--lift)' : 'none',
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  {(asrSettings?.models || []).map((m) => (
+                    <div
+                      key={m.id}
+                      className="p-2.5 rounded-lg border flex items-center justify-between gap-3"
+                      style={{
+                        borderColor: m.active ? 'var(--accent)' : 'var(--border-subtle)',
+                        backgroundColor: m.active ? 'var(--accent-soft)' : 'var(--bg-page)',
+                      }}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-medium text-xs">{m.label}</span>
+                          <span className="text-[11px] font-mono" style={{ color: 'var(--text-muted)' }}>
+                            {m.installed && m.disk_size_mb > 0 ? `${m.disk_size_mb} MB` : `约 ${m.approx_size_mb} MB`}
+                          </span>
+                          {m.builtin && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-muted)' }}>
+                              内置
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                          {m.recommended_for}
+                        </div>
+                        {m.state === 'downloading' && (
+                          <div className="mt-1.5 space-y-0.5">
+                            <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+                              <div
+                                className="h-full transition-all"
+                                style={{
+                                  width: `${Math.max(4, Math.min(100, Math.round(m.progress || 0)))}%`,
+                                  backgroundColor: 'var(--accent)',
+                                }}
+                              />
+                            </div>
+                            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                              {m.message || '正在下载模型…'}
+                            </div>
+                          </div>
+                        )}
+                        {m.state === 'error' && m.message && (
+                          <div className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                            {m.message}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {m.active ? (
+                          <span className="text-xs font-medium px-2 py-1 rounded" style={{ color: 'var(--accent)' }}>
+                            当前使用
+                          </span>
+                        ) : m.state === 'downloading' ? (
+                          <span className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
+                            {Math.round(m.progress || 0)}%
+                          </span>
+                        ) : m.installed ? (
+                          <button
+                            type="button"
+                            disabled={asrBusy}
+                            onClick={() => handleSelectAsrModel(m.id).catch(report)}
+                            className="px-2.5 py-1 rounded border text-xs cursor-pointer disabled:opacity-50"
+                            style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                          >
+                            设为默认
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={asrBusy}
+                            onClick={() => handleDownloadAsrModel(m.id).catch(report)}
+                            className="px-2.5 py-1 rounded text-xs text-white flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            style={{ backgroundColor: 'var(--accent)' }}
+                          >
+                            <Download size={12} />
+                            下载并启用
+                          </button>
+                        )}
+                        {m.installed && !m.builtin && m.state !== 'downloading' && (
+                          <button
+                            type="button"
+                            aria-label={`删除模型 ${m.id}`}
+                            disabled={asrBusy}
+                            onClick={() => handleDeleteAsrModel(m.id).catch(report)}
+                            className="p-1 text-red-500 cursor-pointer disabled:opacity-50"
+                            title="删除本地模型释放磁盘空间"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {asrNotice && (
+                  <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+                    <CheckCircle2 size={14} />
+                    {asrNotice}
+                  </div>
+                )}
+
+                <details className="rounded-lg border p-2.5" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-page)' }}>
+                  <summary className="cursor-pointer text-xs font-medium flex items-center justify-between gap-2 select-none">
+                    <span>云端高速转写接口（可选 · Groq / OpenAI Whisper）</span>
+                    <span style={{ color: asrProviders.length > 0 ? 'var(--accent)' : 'var(--text-muted)' }}>
+                      {asrProviders.length > 0 ? `已配置 ${asrProviders.length} 个` : '未配置'}
+                    </span>
+                  </summary>
+                  <div className="mt-3 space-y-2.5">
+                    {asrProviders.length > 0 && (
+                      <div className="space-y-1.5">
+                        {asrProviders.map((p) => (
+                          <div
+                            key={p.id}
+                            className="p-2 rounded border flex items-center justify-between gap-2 text-xs"
+                            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-panel)' }}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium truncate">
+                                {p.name}
+                                {p.is_default ? (
+                                  <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                                    默认
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="text-[11px] font-mono truncate" style={{ color: 'var(--text-muted)' }}>
+                                {p.model} · {p.base_url}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setError('');
+                                  setAsrTestMsg('测试中…');
+                                  try {
+                                    const res = await api.testProvider(p.id);
+                                    setAsrTestMsg(res.ok ? `连接正常：${String(res.sample || p.model)}` : `连接失败：${res.error || '未知错误'}`);
+                                  } catch (err) {
+                                    report(err);
+                                    setAsrTestMsg('');
+                                  }
+                                }}
+                                className="px-2 py-1 rounded border cursor-pointer"
+                                style={{ borderColor: 'var(--border-subtle)' }}
+                              >
+                                测试
+                              </button>
+                              {!p.is_default && (
+                                <button
+                                  type="button"
+                                  onClick={() => api.updateProvider(p.id, { is_default: true }).then(load).catch(report)}
+                                  className="px-2 py-1 rounded border cursor-pointer"
+                                  style={{ borderColor: 'var(--border-subtle)' }}
+                                >
+                                  设为默认
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`删除转写接口 ${p.name}`}
+                                onClick={async () => {
+                                  if (confirm('删除该云端转写接口？')) await api.deleteProvider(p.id).then(load).catch(report);
+                                }}
+                                className="p-1 text-red-500 cursor-pointer"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {asrTestMsg && (
+                      <div className="text-xs" style={{ color: asrTestMsg.startsWith('连接正常') ? 'var(--accent)' : 'var(--danger)' }}>
+                        {asrTestMsg}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                      <span style={{ color: 'var(--text-muted)' }}>快捷预设：</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAsrName('Groq Whisper');
+                          setAsrBaseUrl('https://api.groq.com/openai/v1');
+                          setAsrModelName('whisper-large-v3-turbo');
+                        }}
+                        className="px-2 py-0.5 rounded border cursor-pointer"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        Groq (whisper-large-v3-turbo)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAsrName('OpenAI Whisper');
+                          setAsrBaseUrl('https://api.openai.com/v1');
+                          setAsrModelName('whisper-1');
+                        }}
+                        className="px-2 py-0.5 rounded border cursor-pointer"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        OpenAI (whisper-1)
+                      </button>
+                    </div>
+                    <form onSubmit={(e) => handleAddAsrProvider(e).catch(report)} className="grid grid-cols-2 gap-2 text-xs">
+                      <input
+                        aria-label="转写接口名称"
+                        value={asrName}
+                        onChange={(e) => setAsrName(e.target.value)}
+                        placeholder="接口名称（如 Groq Whisper）"
+                        className="px-2.5 py-1.5 rounded border"
+                        style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                      />
+                      <input
+                        aria-label="转写模型"
+                        value={asrModelName}
+                        onChange={(e) => setAsrModelName(e.target.value)}
+                        placeholder="whisper-large-v3-turbo"
+                        className="px-2.5 py-1.5 rounded border font-mono"
+                        style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                      />
+                      <input
+                        aria-label="转写接口地址"
+                        value={asrBaseUrl}
+                        onChange={(e) => setAsrBaseUrl(e.target.value)}
+                        placeholder="https://api.groq.com/openai/v1"
+                        className="col-span-2 px-2.5 py-1.5 rounded border font-mono"
+                        style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                      />
+                      <input
+                        aria-label="转写 API Key"
+                        type="password"
+                        value={asrApiKey}
+                        onChange={(e) => setAsrApiKey(e.target.value)}
+                        placeholder="API Key（保存到本地数据库）"
+                        className="px-2.5 py-1.5 rounded border"
+                        style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                      />
+                      <button
+                        type="submit"
+                        disabled={asrBusy}
+                        className="px-3 py-1.5 rounded text-white flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--accent)' }}
+                      >
+                        <Plus size={13} />
+                        保存云端转写接口
+                      </button>
+                    </form>
+                  </div>
+                </details>
+              </div>
+
               <form
                 onSubmit={(e) => {
                   handleSaveYouTubeSettings(e).catch(report);

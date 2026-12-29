@@ -467,7 +467,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     configured: null,
   });
   const runRepairRef = useRef<
-    ((action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio', force?: boolean) => Promise<void>) | null
+    ((action: 'auto_repair' | 'refetch_captions' | 'retranscribe' | 'retranslate' | 'align_words' | 'verify_audio', force?: boolean) => Promise<void>) | null
   >(null);
   const [graceMode, setGraceMode] = useState<GraceMode>(null);
   const graceRef = useRef<{
@@ -2382,13 +2382,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   };
 
-  const runRepair = async (action: 'auto_repair' | 'refetch_captions' | 'retranslate' | 'align_words' | 'verify_audio', force = false) => {
+  const runRepair = async (action: 'auto_repair' | 'refetch_captions' | 'retranscribe' | 'retranslate' | 'align_words' | 'verify_audio', force = false) => {
     if (!video || starting) return;
     if (pollingActive) {
       setNotice('后台任务正在进行中，请稍候完成后再操作');
       return;
     }
     if (action === 'refetch_captions' && sentences.length && !confirm('重新获取成功后将替换当前原文（保留笔记和收藏）。失败时保留现有字幕。继续？')) {
+      return;
+    }
+    if (action === 'retranscribe' && sentences.length && !confirm('将使用当前语音识别模型重新转写音轨并替换当前原文（保留笔记和收藏）。失败时保留现有字幕。继续？')) {
       return;
     }
     setShowRepairMenu(false);
@@ -2412,7 +2415,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         translationStatsRef.current.missingAny === 0;
       if (!alreadyActive && !alreadyFilled) {
         const reason: GraceReason =
-          action === 'refetch_captions' ? 'refetch' : force ? 'repair_force' : 'repair';
+          action === 'refetch_captions' || action === 'retranscribe' ? 'refetch' : force ? 'repair_force' : 'repair';
         armGrace('handoff', 10000, reason, prevHeartbeat);
       }
     } catch {
@@ -3925,11 +3928,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                         : sentences.length
                           ? [
                               progressPair,
-                              video.caption_diagnostics?.final_source?.startsWith('caption_cache')
-                                ? '本地字幕缓存'
-                                : video.caption_diagnostics?.final_source?.startsWith('youtube_panel')
-                                  ? '公开文字记录'
-                                  : '原文已就绪',
+                              (() => {
+                                const src = video.caption_diagnostics?.final_source || '';
+                                const asrModel = video.caption_diagnostics?.asr_model || '';
+                                if (src.startsWith('caption_cache')) return '本地字幕缓存';
+                                if (src.startsWith('youtube_panel')) return '公开文字记录';
+                                if (src.includes('asr')) {
+                                  const prefix = video.caption_diagnostics?.asr_provider === 'cloud' ? '云端转写' : '语音转写';
+                                  return asrModel ? `${prefix} (${asrModel})` : prefix;
+                                }
+                                return '原文已就绪';
+                              })(),
                               video.word_timing_coverage ? `词级对齐 ${Math.round(video.word_timing_coverage * 100)}%` :
                                 video.word_timing_source === 'unaligned' ? '无精确时间同步' :
                                 video.caption_diagnostics?.final_source?.startsWith('youtube_panel')
@@ -3937,8 +3946,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                                   : '句级时间轴',
                             ].join(' · ')
                           : '尚未获取原文';
+            const finalSourceName = video.caption_diagnostics?.final_source || '';
+            const asrModelUsed = video.caption_diagnostics?.asr_model || '';
+            const asrAvgConf = video.caption_diagnostics?.asr_avg_confidence;
+            const isAsrCaption = finalSourceName.includes('asr');
+            const isLowPrecisionAsr =
+              isAsrCaption &&
+              (asrModelUsed === 'base' ||
+                (!asrModelUsed && finalSourceName.includes('local_asr')) ||
+                (typeof asrAvgConf === 'number' && asrAvgConf < 0.72));
             const statusTitle = [
               video.caption_message || '',
+              asrModelUsed ? `转写模型 ${asrModelUsed}` : '',
+              typeof asrAvgConf === 'number' ? `平均置信度 ${Math.round(asrAvgConf * 100)}%` : '',
               translationStats.total > 0 && (isTranslating || transitionWatching || hasMissingTranslation)
                 ? isEnglish
                   ? `中文 ${translationStats.zh}/${translationStats.total}`
@@ -4052,6 +4072,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                             </>
                           );
                         })()}
+                        {isLowPrecisionAsr && sentences.length > 0 && (
+                          <button
+                            type="button"
+                            className="underline cursor-pointer font-medium"
+                            style={{ color: 'var(--accent)' }}
+                            title="当前字幕由基础语音模型转写，可在设置中升级 small / large-v3-turbo 或云端 Whisper 后重新转写"
+                            onClick={() => onOpenSettings('sync')}
+                          >
+                            提升转写精度
+                          </button>
+                        )}
                         {video.caption_diagnostics?.events && video.caption_diagnostics.events.length > 0 && (
                           <button
                             type="button"
@@ -4132,6 +4163,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                             )}
                           </>
                         )}
+                        {isLowPrecisionAsr && sentences.length > 0 && (
+                          <button
+                            type="button"
+                            className="underline cursor-pointer font-medium"
+                            style={{ color: 'var(--accent)' }}
+                            title="当前字幕由基础语音模型转写，可在设置中升级 small / large-v3-turbo 或云端 Whisper 后重新转写"
+                            onClick={() => onOpenSettings('sync')}
+                          >
+                            提升转写精度
+                          </button>
+                        )}
                         {video.caption_diagnostics?.events && video.caption_diagnostics.events.length > 0 && (
                           <button
                             type="button"
@@ -4190,6 +4232,20 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                             <button type="button" onClick={() => void runRepair('retranslate', true)}>
                               {isEnglish ? '重新生成中文翻译' : '重新生成中英翻译'}
                             </button>
+                            <button type="button" onClick={() => void runRepair('retranscribe', true)}>
+                              重新高精度转写（当前模型）
+                            </button>
+                            {isLowPrecisionAsr && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowRepairMenu(false);
+                                  onOpenSettings('sync');
+                                }}
+                              >
+                                切换更高精度语音模型…
+                              </button>
+                            )}
                             <button type="button" onClick={() => void runRepair('refetch_captions', true)}>
                               重新获取原文字幕
                             </button>
@@ -4214,6 +4270,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 >
                   <div>
                     任务 {video.caption_diagnostics.task_id?.slice(0, 8)} · 耗时 {video.caption_diagnostics.elapsed_ms ?? 0}ms · 最终来源 {video.caption_diagnostics.final_source || video.caption_diagnostics.provider || '—'}
+                    {video.caption_diagnostics.asr_model ? ` · 模型 ${video.caption_diagnostics.asr_model}` : ''}
+                    {typeof video.caption_diagnostics.asr_avg_confidence === 'number' ? ` · 置信度 ${Math.round(video.caption_diagnostics.asr_avg_confidence * 100)}%` : ''}
                     {video.caption_diagnostics.fallback_reason ? ` · fallback: ${video.caption_diagnostics.fallback_reason}` : ''}
                   </div>
                   {video.caption_diagnostics.events.map((ev, i) => (

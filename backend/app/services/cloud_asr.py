@@ -65,11 +65,24 @@ def _flac(raw):
     return buf.getvalue()
 
 
+_CLOUD_PROMPTS = {
+    "ru": "Привет! Это русская речь с правильной орфографией и пунктуацией.",
+    "es": "¡Hola! Esto es español hablado con ortografía y puntuación correctas.",
+    "en": "Hello! This is spoken English with accurate spelling and punctuation.",
+}
+
+
 def _request(provider, audio, lang):
-    form = {"model": provider["model"], "response_format": "verbose_json",
-            "timestamp_granularities[]": ["segment", "word"]}
+    form = {
+        "model": provider["model"],
+        "response_format": "verbose_json",
+        "timestamp_granularities[]": ["segment", "word"],
+        "temperature": "0",
+    }
     if lang != "auto":
         form["language"] = lang
+        if lang in _CLOUD_PROMPTS:
+            form["prompt"] = _CLOUD_PROMPTS[lang]
     response = httpx.post(provider["base_url"].rstrip("/") + "/audio/transcriptions",
                           headers={"Authorization": "Bearer " + provider["api_key"]},
                           files={"file": ("audio.flac", audio, "audio/flac")}, data=form, timeout=180)
@@ -107,19 +120,23 @@ def _recognize(stream, lang, provider, progress_cb=None, cancel_check=None):
                     def timestamp(value):
                         return round(min(end / 16, start / 16 + max(0, value * 1000)))
 
-                    for seg in data["segments"]:
+                    for seg in data.get("segments") or []:
                         a, b = timestamp(seg["start"]), timestamp(seg["end"])
-                        if b > a and seg["text"].strip():
-                            cues.append(ParsedCue(len(cues), a, b, seg["text"].strip()))
+                        if b > a and str(seg.get("text") or "").strip():
+                            cues.append(ParsedCue(len(cues), a, b, str(seg["text"]).strip()))
                     for word in data.get("words") or []:
-                        a, b = timestamp(word["start"]), timestamp(word["end"])
-                        if b <= a or not word["word"].strip():
+                        raw_word = str(word.get("word") or "").strip()
+                        if not raw_word:
                             continue
+                        a, b = timestamp(word["start"]), timestamp(word["end"])
+                        if b <= a:
+                            b = a + 40
                         if words and a <= words[-1].start_ms:
-                            raise ValueError("无效的词级时间顺序")
+                            a = words[-1].start_ms + 1
+                            b = max(a + 40, b)
                         if words:
                             words[-1].end_ms = min(words[-1].end_ms, a)
-                        words.append(TimedWord(word["word"].strip(), a, b, "asr", float(word.get("probability") or 0)))
+                        words.append(TimedWord(raw_word, a, b, "asr", float(word.get("probability") or 0)))
                 except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise HTTPException(502, "云端转写失败，请检查密钥、模型及时间戳支持") from exc
                 _check(cancel_check)

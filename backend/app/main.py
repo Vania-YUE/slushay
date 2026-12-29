@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from app.db import ROOT_DIR, init_db
 from app.routers import auth, backup, captions, catalog, corpus, nlp, translate, videos
 from app.schemas import (
+    AsrSettingsUpdate,
     BilibiliQrPollRequest,
     BilibiliSettingsUpdate,
     FreeTranslateSettingUpdate,
@@ -170,6 +171,47 @@ def asr_status():
     from app.services.asr import get_asr_capabilities
 
     return get_asr_capabilities()
+
+
+@app.get("/api/system/asr-settings", dependencies=[Depends(auth.admin)])
+def get_asr_settings_endpoint():
+    from app.services.asr import get_asr_capabilities
+
+    return get_asr_capabilities()
+
+
+@app.put("/api/system/asr-settings", dependencies=[Depends(auth.admin)])
+def update_asr_settings_endpoint(payload: AsrSettingsUpdate):
+    from app.services.asr import save_asr_settings
+
+    try:
+        return save_asr_settings(
+            model_size=payload.model_size,
+            provider_mode=payload.provider_mode,
+            beam_size=payload.beam_size,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/system/asr-models/{size}/download", dependencies=[Depends(auth.admin)])
+async def download_asr_model_endpoint(size: str, activate: bool = True):
+    from app.services.asr import start_model_download
+
+    try:
+        return start_model_download(size, activate=activate)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/system/asr-models/{size}", dependencies=[Depends(auth.admin)])
+def delete_asr_model_endpoint(size: str):
+    from app.services.asr import delete_asr_model
+
+    try:
+        return delete_asr_model(size)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _build_readiness_payload() -> dict:

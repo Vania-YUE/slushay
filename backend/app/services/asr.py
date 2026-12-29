@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import difflib
+import inspect
+import json
 import os
 import shutil
 import statistics
@@ -9,15 +11,66 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+from uuid import uuid4
 
 import httpx
 
-from app.db import get_db_path
+from app.db import get_conn, get_db_path
 from app.services.captions import ParsedCue, TimedWord, clean_caption_text, norm_match_token
+from app.tenancy import ADMIN_ID
 
 _MODEL_LOCK = threading.Lock()
 _MODELS: dict[str, Any] = {}
+_MODEL_DOWNLOAD_LOCK = threading.Lock()
+_MODEL_DOWNLOAD_STATES: dict[str, dict[str, Any]] = {}
 _HF_MIRROR_URL = "https://hf-mirror.com"
+_ASR_SETTING_KEY = "asr_settings"
+ASR_PROVIDER_MODES = ("local", "cloud", "auto")
+
+ASR_MODEL_SPECS: dict[str, dict[str, Any]] = {
+    "base": {
+        "id": "base",
+        "repo": "Systran/faster-whisper-base",
+        "alt_repos": (),
+        "approx_size_mb": 145,
+        "label": "Base · 极速内置",
+        "recommended_for": "速度最快，俄语/复杂口语误差偏大",
+        "builtin": True,
+    },
+    "small": {
+        "id": "small",
+        "repo": "Systran/faster-whisper-small",
+        "alt_repos": (),
+        "approx_size_mb": 465,
+        "label": "Small · 均衡推荐",
+        "recommended_for": "俄/西/英日常推荐，比 Base 误听减少 85%+",
+        "builtin": False,
+    },
+    "medium": {
+        "id": "medium",
+        "repo": "Systran/faster-whisper-medium",
+        "alt_repos": (),
+        "approx_size_mb": 1460,
+        "label": "Medium · 高精离线",
+        "recommended_for": "高准确度俄/西语，CPU 耗时较长",
+        "builtin": False,
+    },
+    "large-v3-turbo": {
+        "id": "large-v3-turbo",
+        "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+        "alt_repos": ("deepdml/faster-whisper-large-v3-turbo-ct2",),
+        "approx_size_mb": 1540,
+        "label": "Large-v3-Turbo · 最高精度",
+        "recommended_for": "接近人工听写精度，支持快速解码",
+        "builtin": False,
+    },
+}
+
+_ASR_INITIAL_PROMPTS: dict[str, str] = {
+    "ru": "Привет! Это русская речь с правильной орфографией и пунктуацией.",
+    "es": "¡Hola! Esto es español hablado con ortografía y puntuación correctas.",
+    "en": "Hello! This is spoken English with accurate spelling and punctuation.",
+}
 
 
 def _apply_hf_mirror() -> None:
@@ -76,22 +129,343 @@ def _bundled_model(size: str) -> Path | None:
     return None
 
 
-def _is_model_cached(model_size: str) -> bool:
-    """Check whether faster-whisper CTranslate2 model is already cached locally without downloading."""
-    if _bundled_model(model_size):
-        return True
+def get_models_dir() -> Path:
+    d = get_db_path().parent / "whisper-models"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _hf_candidate_repos(size: str) -> list[str]:
+    repos: list[str] = []
+    spec = ASR_MODEL_SPECS.get(size)
+    if spec:
+        repos.append(str(spec["repo"]))
+        for alt in spec.get("alt_repos", ()):
+            if alt not in repos:
+                repos.append(str(alt))
+    try:
+        from faster_whisper import utils as fw_utils
+
+        fw_repo = getattr(fw_utils, "_MODELS", {}).get(size)
+        if isinstance(fw_repo, str) and "/" in fw_repo and fw_repo not in repos:
+            repos.append(fw_repo)
+    except Exception:
+        pass
+    default_repo = f"Systran/faster-whisper-{size}"
+    if default_repo not in repos:
+        repos.append(default_repo)
+    return repos
+
+
+def _local_model_dir(size: str) -> Path | None:
+    bundled = _bundled_model(size)
+    if bundled is not None:
+        return bundled
+    managed = get_db_path().parent / "whisper-models" / size
+    if (managed / "model.bin").is_file():
+        return managed
     try:
         from huggingface_hub import try_to_load_from_cache
 
-        repo = f"Systran/faster-whisper-{model_size}"
-        hit = try_to_load_from_cache(repo, "model.bin")
-        return isinstance(hit, str) and Path(hit).exists()
+        for repo in _hf_candidate_repos(size):
+            hit = try_to_load_from_cache(repo, "model.bin")
+            if isinstance(hit, str) and Path(hit).is_file():
+                return Path(hit).parent
     except Exception:
-        return False
+        pass
+    return None
+
+
+def _is_model_cached(model_size: str) -> bool:
+    """Check whether faster-whisper CTranslate2 model is already cached locally without downloading."""
+    return _local_model_dir(model_size) is not None
+
+
+def _dir_size_mb(path: Path | None) -> float:
+    if path is None or not path.exists():
+        return 0.0
+    total = 0
+    try:
+        for item in path.rglob("*"):
+            if item.is_file():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        return 0.0
+    return round(total / (1024 * 1024), 1)
+
+
+def _read_db_asr_settings() -> dict[str, Any]:
+    try:
+        with get_conn(system=True) as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE user_id=? AND key = ?",
+                (ADMIN_ID, _ASR_SETTING_KEY),
+            ).fetchone()
+            if row and row["value_json"]:
+                data = json.loads(row["value_json"])
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {}
+
+
+def _resolve_model_size(explicit: str | None = None) -> str:
+    if explicit and str(explicit).strip():
+        return str(explicit).strip()
+    db_cfg = _read_db_asr_settings()
+    db_model = str(db_cfg.get("model_size") or "").strip()
+    if db_model in ASR_MODEL_SPECS:
+        return db_model
+    env_model = (os.environ.get("SLUSHAY_WHISPER_MODEL") or "").strip()
+    if env_model:
+        return env_model
+    return "small" if _is_model_cached("small") else "base"
+
+
+def _resolve_provider_mode() -> str:
+    db_cfg = _read_db_asr_settings()
+    db_mode = str(db_cfg.get("provider_mode") or "").strip().lower()
+    if db_mode in ASR_PROVIDER_MODES:
+        return db_mode
+    env_mode = (os.environ.get("SLUSHAY_ASR_PROVIDER") or "").strip().lower()
+    if env_mode in ASR_PROVIDER_MODES:
+        return env_mode
+    if env_mode in ("groq", "openai"):
+        return "cloud"
+    return "auto"
+
+
+def _resolve_configured_beam_size() -> int:
+    db_cfg = _read_db_asr_settings()
+    raw = db_cfg.get("beam_size", 0)
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return val if 0 <= val <= 5 else 0
+
+
+def _resolve_effective_beam_size(size: str, device: str) -> int:
+    db_beam = _resolve_configured_beam_size()
+    if 1 <= db_beam <= 5:
+        return db_beam
+    env_beam = (os.environ.get("SLUSHAY_WHISPER_BEAM_SIZE") or "").strip()
+    if env_beam.isdigit() and int(env_beam) >= 1:
+        return int(env_beam)
+    if device != "cpu":
+        return 5
+    if size == "large-v3-turbo":
+        return 1
+    return 3
+
+
+def get_asr_settings() -> dict[str, Any]:
+    return {
+        "model_size": _resolve_model_size(),
+        "provider_mode": _resolve_provider_mode(),
+        "beam_size": _resolve_configured_beam_size(),
+    }
+
+
+def save_asr_settings(
+    *,
+    model_size: str | None = None,
+    provider_mode: str | None = None,
+    beam_size: int | None = None,
+) -> dict[str, Any]:
+    updated = dict(_read_db_asr_settings())
+    if model_size is not None:
+        ms = str(model_size).strip()
+        if ms not in ASR_MODEL_SPECS:
+            raise ValueError(f"不支持的语音识别模型：{ms}")
+        updated["model_size"] = ms
+    if provider_mode is not None:
+        pm = str(provider_mode).strip().lower()
+        if pm not in ASR_PROVIDER_MODES:
+            raise ValueError(f"不支持的转写模式：{pm}")
+        updated["provider_mode"] = pm
+    if beam_size is not None:
+        if isinstance(beam_size, bool) or not isinstance(beam_size, int) or not (0 <= beam_size <= 5):
+            raise ValueError("beam_size 必须为 0-5 的整数")
+        updated["beam_size"] = beam_size
+    with get_conn(system=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings (user_id, key, value_json) VALUES (?, ?, ?)
+            ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json
+            """,
+            (ADMIN_ID, _ASR_SETTING_KEY, json.dumps(updated, ensure_ascii=False)),
+        )
+    return get_asr_capabilities()
+
+
+def _build_model_item(size: str, active_model: str | None = None) -> dict[str, Any]:
+    spec = ASR_MODEL_SPECS[size]
+    active = active_model if active_model is not None else _resolve_model_size()
+    installed = (size in _MODELS) or _is_model_cached(size)
+    local_dir = _local_model_dir(size) if installed else None
+    with _MODEL_DOWNLOAD_LOCK:
+        dl = dict(_MODEL_DOWNLOAD_STATES.get(size) or {})
+    if dl.get("state") == "downloading":
+        state = "downloading"
+        progress = int(dl.get("progress") or 5)
+        tmp_dir_str = dl.get("tmp_dir")
+        if tmp_dir_str:
+            dl_mb = _dir_size_mb(Path(tmp_dir_str))
+            if dl_mb > 0 and spec["approx_size_mb"] > 0:
+                est = min(92, max(progress, int((dl_mb / spec["approx_size_mb"]) * 90)))
+                progress = est
+        message = str(dl.get("message") or f"正在下载 {size} 模型…")
+    elif installed:
+        state = "ready"
+        progress = 100
+        if dl.get("state") == "ready" and dl.get("message"):
+            message = str(dl["message"])
+        elif spec["builtin"] and _bundled_model(size) is not None:
+            message = "内置模型已就绪"
+        else:
+            message = "已安装"
+    elif dl.get("state") == "error":
+        state = "error"
+        progress = int(dl.get("progress") or 0)
+        message = str(dl.get("message") or "下载失败")
+    else:
+        state = "not_installed"
+        progress = 0
+        message = ""
+    return {
+        "id": size,
+        "label": spec["label"],
+        "approx_size_mb": int(spec["approx_size_mb"]),
+        "disk_size_mb": _dir_size_mb(local_dir) if installed else 0.0,
+        "recommended_for": spec["recommended_for"],
+        "builtin": bool(spec["builtin"]),
+        "installed": bool(installed),
+        "active": size == active,
+        "state": state,
+        "progress": progress,
+        "message": message,
+    }
+
+
+def start_model_download(size: str, *, activate: bool = True) -> dict[str, Any]:
+    size = str(size or "").strip()
+    if size not in ASR_MODEL_SPECS:
+        raise ValueError(f"不支持的语音识别模型：{size}")
+    if _is_model_cached(size):
+        with _MODEL_DOWNLOAD_LOCK:
+            _MODEL_DOWNLOAD_STATES[size] = {"state": "ready", "progress": 100, "message": "模型已就绪"}
+        if activate:
+            save_asr_settings(model_size=size)
+        return _build_model_item(size)
+
+    with _MODEL_DOWNLOAD_LOCK:
+        cur = _MODEL_DOWNLOAD_STATES.get(size)
+        if cur and cur.get("state") == "downloading":
+            already = True
+        else:
+            already = False
+            _MODEL_DOWNLOAD_STATES[size] = {
+                "state": "downloading",
+                "progress": 5,
+                "message": f"正在准备下载 {size} 模型…",
+            }
+    if already:
+        return _build_model_item(size)
+
+    def _worker() -> None:
+        models_root = get_models_dir()
+        target_dir = models_root / size
+        tmp_dir = models_root / f".{size}.tmp.{uuid4().hex[:8]}"
+        try:
+            with _MODEL_DOWNLOAD_LOCK:
+                _MODEL_DOWNLOAD_STATES[size] = {
+                    "state": "downloading",
+                    "progress": 10,
+                    "message": f"正在连接模型仓库下载 {size}…",
+                    "tmp_dir": str(tmp_dir),
+                }
+            if not os.environ.get("HF_ENDPOINT") and not _is_huggingface_reachable(timeout=4.0):
+                _apply_hf_mirror()
+            from faster_whisper import download_model
+
+            repo_or_size = str(ASR_MODEL_SPECS[size]["repo"])
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            with _MODEL_DOWNLOAD_LOCK:
+                _MODEL_DOWNLOAD_STATES[size] = {
+                    "state": "downloading",
+                    "progress": 20,
+                    "message": f"正在下载 {size} 模型（约 {ASR_MODEL_SPECS[size]['approx_size_mb']} MB）…",
+                    "tmp_dir": str(tmp_dir),
+                }
+            try:
+                download_model(repo_or_size, output_dir=str(tmp_dir))
+            except Exception:
+                if not os.environ.get("HF_ENDPOINT"):
+                    _apply_hf_mirror()
+                    download_model(repo_or_size, output_dir=str(tmp_dir))
+                else:
+                    raise
+            if not (tmp_dir / "model.bin").is_file():
+                raise RuntimeError("模型下载完成但缺少 model.bin")
+            with _MODEL_DOWNLOAD_LOCK:
+                _MODEL_DOWNLOAD_STATES[size] = {
+                    "state": "downloading",
+                    "progress": 95,
+                    "message": "正在校验并安装模型…",
+                }
+            if target_dir.exists():
+                shutil.rmtree(target_dir, ignore_errors=True)
+            tmp_dir.replace(target_dir)
+            with _MODEL_LOCK:
+                _MODELS.pop(size, None)
+            if activate:
+                save_asr_settings(model_size=size)
+            with _MODEL_DOWNLOAD_LOCK:
+                _MODEL_DOWNLOAD_STATES[size] = {
+                    "state": "ready",
+                    "progress": 100,
+                    "message": "下载完成，已就绪",
+                }
+        except Exception as exc:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            with _MODEL_DOWNLOAD_LOCK:
+                _MODEL_DOWNLOAD_STATES[size] = {
+                    "state": "error",
+                    "progress": 0,
+                    "message": f"下载失败：{str(exc)[:140]}",
+                }
+
+    threading.Thread(target=_worker, daemon=True, name=f"whisper-dl-{size}").start()
+    return _build_model_item(size)
+
+
+def delete_asr_model(size: str) -> dict[str, Any]:
+    size = str(size or "").strip()
+    if size not in ASR_MODEL_SPECS:
+        raise ValueError(f"不支持的语音识别模型：{size}")
+    if size == "base" and _bundled_model("base") is not None:
+        raise ValueError("内置 Base 模型不可删除")
+    managed = get_db_path().parent / "whisper-models" / size
+    if managed.exists():
+        shutil.rmtree(managed, ignore_errors=True)
+    with _MODEL_LOCK:
+        _MODELS.pop(size, None)
+    with _MODEL_DOWNLOAD_LOCK:
+        _MODEL_DOWNLOAD_STATES.pop(size, None)
+    if _read_db_asr_settings().get("model_size") == size:
+        save_asr_settings(model_size="base")
+    return _build_model_item(size)
 
 
 def get_asr_capabilities() -> dict[str, Any]:
-    size = (os.environ.get("SLUSHAY_WHISPER_MODEL", "base")).strip() or "base"
+    size = _resolve_model_size()
+    provider_mode = _resolve_provider_mode()
+    beam_size = _resolve_configured_beam_size()
     fw_installed = False
     av_installed = False
     try:
@@ -107,6 +481,18 @@ def get_asr_capabilities() -> dict[str, Any]:
         pass
     device, compute_type = _detect_asr_device()
     cached = (size in _MODELS or _is_model_cached(size)) if fw_installed else False
+    cloud_prov = None
+    try:
+        cloud_prov = _find_configured_cloud_provider("auto")
+    except Exception:
+        cloud_prov = None
+    cloud_configured = cloud_prov is not None
+    cloud_label = ""
+    if cloud_prov:
+        cname = str(cloud_prov.get("name") or "").strip()
+        cmodel = str(cloud_prov.get("model") or "").strip()
+        cloud_label = f"{cname} ({cmodel})" if (cname and cmodel) else (cname or cmodel)
+    models = [_build_model_item(mid, active_model=size) for mid in ASR_MODEL_SPECS]
     return {
         "installed": fw_installed and av_installed,
         "faster_whisper": fw_installed,
@@ -117,6 +503,11 @@ def get_asr_capabilities() -> dict[str, Any]:
         "model_size": size,
         "model_cached": cached,
         "cpu_count": os.cpu_count() or 2,
+        "provider_mode": provider_mode,
+        "beam_size": beam_size,
+        "cloud_configured": cloud_configured,
+        "cloud_provider_label": cloud_label,
+        "models": models,
     }
 
 
@@ -129,17 +520,24 @@ def get_tmp_audio_dir() -> Path:
 def get_whisper_model(model_size: str | None = None):
     if os.getenv("SLUSHAY_DISABLE_ASR") == "1":
         raise TranscriptionUnavailableError("已禁用本地语音转写")
-    size = (model_size or os.environ.get("SLUSHAY_WHISPER_MODEL", "base")).strip() or "base"
+    size = _resolve_model_size(model_size)
     with _MODEL_LOCK:
         if size in _MODELS:
             return _MODELS[size]
+        if _MODELS:
+            _MODELS.clear()
         try:
             from faster_whisper import WhisperModel
         except ImportError as exc:
             raise TranscriptionUnavailableError("本地语音转写模块 (faster-whisper) 未安装") from exc
 
-        model_path = str(_bundled_model(size) or size)
-        if model_path == size and not os.environ.get("HF_ENDPOINT") and not _is_huggingface_reachable(timeout=4.0):
+        local_dir = _local_model_dir(size) if size in ASR_MODEL_SPECS else _bundled_model(size)
+        is_remote = local_dir is None
+        if local_dir is not None:
+            model_path = str(local_dir)
+        else:
+            model_path = str(ASR_MODEL_SPECS[size]["repo"]) if size in ASR_MODEL_SPECS else size
+        if is_remote and not os.environ.get("HF_ENDPOINT") and not _is_huggingface_reachable(timeout=4.0):
             _apply_hf_mirror()
 
         device, compute_type = _detect_asr_device()
@@ -155,7 +553,7 @@ def get_whisper_model(model_size: str | None = None):
                     model = WhisperModel(model_path, device="cpu", compute_type="int8", cpu_threads=threads)
                 except Exception as exc_cpu:
                     last_exc = exc_cpu
-            if model is None and model_path == size and not os.environ.get("HF_ENDPOINT"):
+            if model is None and is_remote and not os.environ.get("HF_ENDPOINT"):
                 _apply_hf_mirror()
                 try:
                     model = WhisperModel(model_path, device="cpu", compute_type="int8", cpu_threads=threads)
@@ -168,9 +566,9 @@ def get_whisper_model(model_size: str | None = None):
 
 
 def warm_bundled_model() -> None:
-    # Only warm a local model. Cloud preferences and Lite installs must not start downloads.
-    size = os.getenv("SLUSHAY_WHISPER_MODEL", "base").strip() or "base"
-    if size in _MODELS or not _bundled_model(size) or _cloud_provider():
+    # Only warm bundled base when effective model is base and cloud ASR is not active.
+    size = _resolve_model_size()
+    if size != "base" or size in _MODELS or not _bundled_model(size) or _cloud_provider():
         return
 
     def load():
@@ -355,6 +753,10 @@ def _decode_audio_window(audio_path: Path, start_ms: int = 0, window_ms: int | N
                 continue
             break
 
+        for resampled in resampler.resample(None):
+            arr = resampled.to_ndarray().reshape(-1).astype(np.float32)
+            chunks.append(arr)
+
         if not chunks:
             return np.zeros(0, dtype=np.float32)
         return np.concatenate(chunks)
@@ -403,13 +805,24 @@ def transcribe_audio_with_whisper(
     duration_ms: int = 0,
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
-    *, language_result: dict | None = None,
+    *,
+    language_result: dict | None = None,
     preview_cb: Callable[[ParsedCue], None] | None = None,
+    model_size: str | None = None,
 ) -> tuple[list[ParsedCue], list[TimedWord], int, float]:
     """Run CPU INT8 / GPU faster-whisper transcription with word timestamps and cooperative cancellation."""
     if cancel_check and cancel_check():
         raise InterruptedError("cancelled")
-    model = get_whisper_model()
+    size = _resolve_model_size(model_size)
+    if progress_cb:
+        progress_cb(5, f"正在加载语音识别模型 ({size})…")
+    if model_size is not None:
+        model = get_whisper_model(size)
+    else:
+        try:
+            model = get_whisper_model(size)
+        except TypeError:
+            model = get_whisper_model()
     # Decode via PyAV directly (av==19.1.0 lacks av.open(..., metadata_errors=...) expected by faster-whisper 1.2.1)
     pcm = _decode_audio_window(audio_path, 0, None)
     if len(pcm) < 1600:
@@ -418,22 +831,41 @@ def transcribe_audio_with_whisper(
         raise InterruptedError("cancelled")
     pcm_dur_ms = int(round((len(pcm) / 16000.0) * 1000))
     device, _ = _detect_asr_device()
-    env_beam = (os.environ.get("SLUSHAY_WHISPER_BEAM_SIZE") or "").strip()
-    if env_beam.isdigit() and int(env_beam) >= 1:
-        beam_size = int(env_beam)
-    else:
-        beam_size = 1 if device == "cpu" else 5
-    segments_iter, info = model.transcribe(
-        pcm,
-        language=None if lang == "auto" else lang,
-        beam_size=beam_size,
-        word_timestamps=True,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 450},
-        condition_on_previous_text=False,
-    )
+    beam_size = _resolve_effective_beam_size(size, device)
+    transcribe_kwargs: dict[str, Any] = {
+        "language": None if lang == "auto" else lang,
+        "beam_size": beam_size,
+        "word_timestamps": True,
+        "vad_filter": True,
+        "vad_parameters": {"min_silence_duration_ms": 700, "speech_pad_ms": 400},
+        "condition_on_previous_text": True,
+        "compression_ratio_threshold": 2.4,
+        "no_speech_threshold": 0.6,
+        "repetition_penalty": 1.05,
+    }
+    prompt = _ASR_INITIAL_PROMPTS.get(lang)
+    if prompt:
+        transcribe_kwargs["initial_prompt"] = prompt
+
+    call_kwargs = dict(transcribe_kwargs)
+    try:
+        sig = inspect.signature(model.transcribe)
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if not has_var_kw:
+            call_kwargs = {k: v for k, v in call_kwargs.items() if k in sig.parameters}
+    except (TypeError, ValueError):
+        pass
+    try:
+        segments_iter, info = model.transcribe(pcm, **call_kwargs)
+    except TypeError:
+        fallback_kwargs = {
+            k: v
+            for k, v in transcribe_kwargs.items()
+            if k in ("language", "beam_size", "word_timestamps", "vad_filter", "vad_parameters", "condition_on_previous_text")
+        }
+        segments_iter, info = model.transcribe(pcm, **fallback_kwargs)
     if language_result is not None:
-        language_result["detected_language"] = info.language
+        language_result["detected_language"] = getattr(info, "language", "")
     est_dur_ms = duration_ms or pcm_dur_ms or int((getattr(info, "duration", 0) or 0) * 1000)
 
     cues: list[ParsedCue] = []
@@ -480,49 +912,118 @@ def transcribe_audio_with_whisper(
             if pct > last_reported or (now_ts - last_report_ts) >= 4.0:
                 last_reported = max(last_reported, pct)
                 last_report_ts = now_ts
-                progress_cb(pct, f"本地语音识别中（{pct}%）…")
+                progress_cb(pct, f"本地语音识别中 ({size} · {pct}%)…")
 
     avg_conf = round(sum(probs) / len(probs), 3) if probs else 0.0
+    if language_result is not None:
+        language_result["asr_provider"] = "local"
+        language_result["asr_model"] = size
+        language_result["asr_beam_size"] = beam_size
+        language_result["asr_avg_confidence"] = avg_conf
     return cues, words, est_dur_ms, avg_conf
 
 
-def _cloud_provider():
-    mode = os.getenv("SLUSHAY_ASR_PROVIDER", "auto").strip().lower() or "auto"
-    if mode == "local":
-        return None
-    if mode not in {"auto", "groq", "openai"}:
-        raise TranscriptionUnavailableError("未知语音转写服务")
+def _find_configured_cloud_provider(mode: str = "auto") -> dict[str, Any] | None:
+    try:
+        from app.services import billing
+
+        db_provider = billing.resolve_provider("asr")
+        if db_provider and db_provider.get("id") != "env":
+            return db_provider
+    except Exception:
+        pass
     url = os.getenv("SLUSHAY_ASR_BASE_URL", "").strip()
     key = os.getenv("SLUSHAY_ASR_API_KEY", "").strip()
     model = os.getenv("SLUSHAY_ASR_MODEL", "").strip()
     name = mode
-    if mode == "auto":
+    if mode in ("auto", "cloud"):
         name = "groq" if "groq.com" in url or (not url and model.startswith("whisper-large")) else "openai"
     if not key and not url:
-        for candidate in (("groq", "openai") if mode == "auto" else (mode,)):
+        for candidate in (("groq", "openai") if mode in ("auto", "cloud") else (mode,)):
             key = os.getenv("SLUSHAY_" + candidate.upper() + "_API_KEY", "").strip()
             if key:
                 name = candidate
                 break
     if not key:
-        if mode == "auto":
+        if mode in ("auto", "cloud"):
             return None
         raise TranscriptionUnavailableError("未配置云端转写密钥")
     groq = name == "groq"
-    return {"id": "env", "name": name, "api_key": key,
-            "base_url": url or ("https://api.groq.com/openai/v1" if groq else "https://api.openai.com/v1"),
-            "model": model or ("whisper-large-v3-turbo" if groq else "whisper-1")}
+    return {
+        "id": "env",
+        "name": name,
+        "api_key": key,
+        "base_url": url or ("https://api.groq.com/openai/v1" if groq else "https://api.openai.com/v1"),
+        "model": model or ("whisper-large-v3-turbo" if groq else "whisper-1"),
+    }
+
+
+def _cloud_provider():
+    db_mode = str(_read_db_asr_settings().get("provider_mode") or "").strip().lower()
+    env_mode = (os.getenv("SLUSHAY_ASR_PROVIDER") or "").strip().lower()
+    if db_mode == "local" or (not db_mode and env_mode == "local"):
+        return None
+    if db_mode in ("cloud", "auto"):
+        raw_mode = env_mode if (db_mode == "auto" and env_mode in ("groq", "openai")) else db_mode
+    else:
+        raw_mode = env_mode or "auto"
+    if raw_mode not in {"auto", "cloud", "groq", "openai"}:
+        raise TranscriptionUnavailableError("未知语音转写服务")
+    return _find_configured_cloud_provider(raw_mode)
+
+
+def _call_local_whisper(
+    audio_path: Path,
+    lang: str,
+    *,
+    duration_ms: int = 0,
+    progress_cb=None,
+    cancel_check=None,
+    language_result: dict[str, Any] | None = None,
+    preview_cb=None,
+    model_size: str | None = None,
+):
+    fn = transcribe_audio_with_whisper
+    kwargs: dict[str, Any] = {
+        "duration_ms": duration_ms,
+        "progress_cb": progress_cb,
+        "cancel_check": cancel_check,
+    }
+    if language_result is not None:
+        kwargs["language_result"] = language_result
+    if preview_cb is not None:
+        kwargs["preview_cb"] = preview_cb
+    if model_size is not None:
+        kwargs["model_size"] = model_size
+    try:
+        sig = inspect.signature(fn)
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if not has_var_kw:
+            kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+    except (TypeError, ValueError):
+        pass
+    return fn(audio_path, lang, **kwargs)
 
 
 def transcribe_audio_auto(
-    audio_path: Path, lang: str, *, video: dict[str, Any] | None = None, duration_ms: int = 0,
-    progress_cb=None, cancel_check=None, preview_cb=None,
+    audio_path: Path,
+    lang: str,
+    *,
+    video: dict[str, Any] | None = None,
+    duration_ms: int = 0,
+    progress_cb=None,
+    cancel_check=None,
+    preview_cb=None,
+    model_size: str | None = None,
+    language_result: dict[str, Any] | None = None,
 ) -> tuple[list[ParsedCue], list[TimedWord], int, float, str]:
     from fastapi import HTTPException
 
     if cancel_check and cancel_check():
         raise InterruptedError("cancelled")
-    provider = _cloud_provider()
+    eff_mode = _resolve_provider_mode()
+    raw_env_mode = (os.getenv("SLUSHAY_ASR_PROVIDER") or "").strip().lower()
+    provider = None if model_size is not None else _cloud_provider()
     disabled = os.getenv("SLUSHAY_DISABLE_ASR") == "1"
     if provider:
         from app.services.cloud_asr import transcribe_path
@@ -531,18 +1032,55 @@ def transcribe_audio_auto(
             cues, words, duration, detected = transcribe_path(audio_path, lang, provider, progress_cb, cancel_check)
             if lang == "auto" and video is not None:
                 video["detected_language"] = detected
-            confidence = sum(w.confidence for w in words) / max(1, len(words))
-            return cues, words, duration, confidence, provider["name"]
+            confidence = round(sum(w.confidence for w in words) / max(1, len(words)), 3) if words else 0.0
+            if language_result is not None:
+                language_result["detected_language"] = detected
+                language_result["asr_provider"] = str(provider.get("name") or "cloud")
+                language_result["asr_model"] = str(provider.get("model") or "")
+                language_result["asr_avg_confidence"] = confidence
+                language_result["asr_beam_size"] = 0
+            return cues, words, duration, confidence, str(provider.get("name") or "cloud")
         except HTTPException as exc:
-            if exc.status_code != 502 or disabled or os.getenv("SLUSHAY_ASR_PROVIDER", "auto") != "auto":
+            allow_fallback = (
+                exc.status_code == 502
+                and not disabled
+                and eff_mode == "auto"
+                and raw_env_mode in ("", "auto")
+            )
+            if not allow_fallback:
                 raise
+    elif model_size is None and eff_mode == "cloud":
+        raise TranscriptionUnavailableError("已选择仅云端语音转写，但尚未配置可用的云端 ASR 服务")
     if disabled:
         raise TranscriptionUnavailableError("本地语音转写已禁用，且未配置云端转写")
-    options = {"language_result": video} if lang == "auto" else {}
-    if preview_cb is not None:
-        options["preview_cb"] = preview_cb
-    result = transcribe_audio_with_whisper(audio_path, lang, duration_ms=duration_ms,
-                                           progress_cb=progress_cb, cancel_check=cancel_check, **options)
+    res_meta: dict[str, Any] = {}
+    result = _call_local_whisper(
+        audio_path,
+        lang,
+        duration_ms=duration_ms,
+        progress_cb=progress_cb,
+        cancel_check=cancel_check,
+        language_result=res_meta,
+        preview_cb=preview_cb,
+        model_size=model_size,
+    )
+    if lang == "auto" and video is not None and res_meta.get("detected_language"):
+        video["detected_language"] = res_meta["detected_language"]
+    if language_result is not None:
+        if res_meta.get("detected_language"):
+            language_result["detected_language"] = res_meta["detected_language"]
+        resolved_size = str(res_meta.get("asr_model") or _resolve_model_size(model_size))
+        dev, _ = _detect_asr_device()
+        language_result["asr_provider"] = str(res_meta.get("asr_provider") or "local")
+        language_result["asr_model"] = resolved_size
+        language_result["asr_avg_confidence"] = (
+            float(res_meta["asr_avg_confidence"])
+            if isinstance(res_meta.get("asr_avg_confidence"), (int, float))
+            else round(float(result[3]), 3)
+        )
+        language_result["asr_beam_size"] = int(
+            res_meta.get("asr_beam_size") or _resolve_effective_beam_size(resolved_size, dev)
+        )
     return (*result, "local")
 
 

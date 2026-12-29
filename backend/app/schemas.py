@@ -59,9 +59,27 @@ class SentenceMergeRequest(BaseModel):
     next_sentence_id: int
 
 
+AsrModelSize = Literal["base", "small", "medium", "large-v3-turbo"]
+AsrProviderMode = Literal["local", "cloud", "auto"]
+
+
+class AsrSettingsUpdate(BaseModel):
+    model_size: AsrModelSize | None = None
+    provider_mode: AsrProviderMode | None = None
+    beam_size: int | None = Field(default=None, ge=0, le=5)
+
+
 class PipelineRunRequest(BaseModel):
-    action: Literal["auto_repair", "refetch_captions", "retranslate", "align_words", "verify_audio"] = "auto_repair"
+    action: Literal[
+        "auto_repair",
+        "refetch_captions",
+        "retranscribe",
+        "retranslate",
+        "align_words",
+        "verify_audio",
+    ] = "auto_repair"
     force: bool = False
+    asr_model: AsrModelSize | None = None
 
 
 class SemanticResegmentRequest(BaseModel):

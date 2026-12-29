@@ -55,6 +55,10 @@ export interface CaptionDiagnostics {
   final_source?: string;
   fallback_reason?: string;
   asr_available?: boolean;
+  asr_provider?: string;
+  asr_model?: string;
+  asr_avg_confidence?: number;
+  asr_beam_size?: number;
   started_at?: string;
   elapsed_ms?: number;
   events?: CaptionDiagnosticEvent[];
@@ -84,6 +88,23 @@ export interface CaptionPreviewResponse {
   }>;
 }
 
+export type AsrModelSize = 'base' | 'small' | 'medium' | 'large-v3-turbo';
+export type AsrProviderMode = 'local' | 'cloud' | 'auto';
+
+export interface AsrModelItem {
+  id: AsrModelSize;
+  label: string;
+  approx_size_mb: number;
+  disk_size_mb: number;
+  recommended_for: string;
+  builtin: boolean;
+  installed: boolean;
+  active: boolean;
+  state: 'not_installed' | 'downloading' | 'ready' | 'error';
+  progress: number;
+  message: string;
+}
+
 export interface AsrCapabilitiesResponse {
   installed: boolean;
   faster_whisper: boolean;
@@ -94,6 +115,11 @@ export interface AsrCapabilitiesResponse {
   model_size: string;
   model_cached: boolean;
   cpu_count: number;
+  provider_mode?: AsrProviderMode;
+  beam_size?: number;
+  cloud_configured?: boolean;
+  cloud_provider_label?: string;
+  models?: AsrModelItem[];
 }
 
 export interface WordTimingHealerStatus {

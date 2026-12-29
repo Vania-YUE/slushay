@@ -606,12 +606,16 @@ def test_bilibili_download_audio_prefers_wbi_playurl_with_range_and_backup_url(t
             "data": {
                 "dash": {
                     "audio": [
-                        {"id": 30280, "bandwidth": 160000, "baseUrl": "https://cdn.example/hi.m4s"},
+                        {
+                            "id": 30280,
+                            "bandwidth": 160000,
+                            "baseUrl": "https://cdn1.example/hi.m4s",
+                            "backupUrl": ["https://cdn2.example/hi-backup.m4s"],
+                        },
                         {
                             "id": 30216,
                             "bandwidth": 45000,
-                            "baseUrl": "https://cdn1.example/lo.m4s",
-                            "backupUrl": ["https://cdn2.example/lo-backup.m4s"],
+                            "baseUrl": "https://cdn.example/lo.m4s",
                         },
                     ]
                 }
@@ -654,10 +658,10 @@ def test_bilibili_download_audio_prefers_wbi_playurl_with_range_and_backup_url(t
     assert meta.title == "慢速俄语 2025 循序渐进"
     assert meta.channel == "俄语电台"
     assert meta.duration_ms == 95000
-    # Must try lowest-bandwidth stream first, with Range: bytes=0- and Bilibili Referer, then fail over to backupUrl
+    # Must prefer high-clarity standard stream (30280 over 30216), with Range: bytes=0- and Bilibili Referer, then fail over to backupUrl
     assert [u for u, _ in seen_reqs] == [
-        "https://cdn1.example/lo.m4s",
-        "https://cdn2.example/lo-backup.m4s",
+        "https://cdn1.example/hi.m4s",
+        "https://cdn2.example/hi-backup.m4s",
     ]
     assert all(h.get("Range") == "bytes=0-" for _, h in seen_reqs)
     assert all(h.get("Referer") == "https://www.bilibili.com/video/BV1xx411c7mD" for _, h in seen_reqs)
