@@ -3454,6 +3454,7 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
             cues, words, duration, avg_conf, engine = asr.transcribe_audio_auto(
                 path,
                 asr_lang,
+                preferred_language=pref_lang,
                 preview_cb=preview,
                 video=video,
                 duration_ms=meta.duration_ms or duration,

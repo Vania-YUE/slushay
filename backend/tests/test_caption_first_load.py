@@ -115,7 +115,8 @@ def test_partial_batch_and_progress(lesson, monkeypatch):
     monkeypatch.setattr(translation, "translate_free_gtx_batch", partial)
     result = asyncio.run(translation.translate_video_sentences(video_id=lesson, builtin_only=True))
     assert result["partial_error"] and result["translated"] == 18
-    assert [n for lang, n in batches if lang == "en"] == [4,16,3]
+    # 4/16/3 targets plus adjacent read-only lines at each batch boundary.
+    assert [n for lang, n in batches if lang == "en"] == [5,18,4]
     progress = TestClient(app).get(f"/api/videos/{lesson}/captions/status").json()
     assert progress["translated_count"] == 18
     rows = sorted(progress["translations"], key=lambda r:r["id"])

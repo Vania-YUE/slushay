@@ -5,6 +5,7 @@ import difflib
 import inspect
 import json
 import os
+import re
 import shutil
 import statistics
 import threading
@@ -541,7 +542,10 @@ def get_whisper_model(model_size: str | None = None):
             _apply_hf_mirror()
 
         device, compute_type = _detect_asr_device()
-        threads = min(8, max(2, os.cpu_count() or 4))
+        # Reserve CPU for decoding and playback. Eight inference threads can
+        # contend heavily on hybrid laptop CPUs.
+        cores = os.cpu_count() or 4
+        threads = min(cores, 4 if cores <= 16 else 8)
         last_exc: Exception | None = None
         try:
             model = WhisperModel(model_path, device=device, compute_type=compute_type, cpu_threads=threads)
@@ -566,9 +570,9 @@ def get_whisper_model(model_size: str | None = None):
 
 
 def warm_bundled_model() -> None:
-    # Only warm bundled base when effective model is base and cloud ASR is not active.
+    # Overlap local model loading with audio download, never initiate a download here.
     size = _resolve_model_size()
-    if size != "base" or size in _MODELS or not _bundled_model(size) or _cloud_provider():
+    if size in _MODELS or not _is_model_cached(size) or _cloud_provider():
         return
 
     def load():
@@ -781,7 +785,8 @@ def _coalesce_whisper_segment_words(seg_words) -> list[tuple[str, int, int, floa
         starts_space = raw[0].isspace()
         ws = max(0, round(float(w.start) * 1000))
         we = max(ws + 80, round(float(w.end) * 1000))
-        prob = float(getattr(w, "probability", 0.85) or 0.85)
+        prob = getattr(w, "probability", None)
+        prob = float(prob) if prob is not None else 0.85
         if grouped and not starts_space and not prev_ended_space:
             p_raw, p_start, p_end, p_probs = grouped[-1]
             grouped[-1] = (p_raw + raw, p_start, max(p_end, we), p_probs + [prob])
@@ -799,6 +804,90 @@ def _coalesce_whisper_segment_words(seg_words) -> list[tuple[str, int, int, floa
     return out
 
 
+def _review_memory_available() -> bool:
+    """Avoid paging in a second model under Windows memory pressure."""
+    if os.name != "nt":
+        return True
+    import ctypes
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [
+            ("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+            ("total", ctypes.c_ulonglong), ("available", ctypes.c_ulonglong),
+            ("remaining_fields", ctypes.c_ulonglong * 5),
+        ]
+
+    status = MemoryStatus()
+    status.length = ctypes.sizeof(status)
+    return bool(ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))) and status.available >= 3 * 1024**3
+
+
+def _review_uncertain_audio(pcm, lang, cues, words, candidates, cancel_check, progress_cb):
+    """Second opinion only on isolated speech. Keep the first pass on any ambiguity."""
+    if not candidates or lang not in _ASR_INITIAL_PROMPTS or not _is_model_cached("large-v3-turbo"):
+        return False
+    if not _review_memory_available():
+        return False
+    # Bound both encoder passes and audio duration.
+    limit = min(3, 1 + len(pcm) // (180 * 16000))
+    chosen = sorted(candidates)[:limit]
+    changed = False
+    reviewer = None
+    for confidence, index, lo, hi in chosen:
+        if cancel_check and cancel_check():
+            raise InterruptedError("cancelled")
+        cue = cues[index]
+        start, end = cue.start_ms, cue.end_ms
+        if (lo and words[lo-1].end_ms > start) or (hi < len(words) and words[hi].start_ms < end):
+            continue
+        if progress_cb:
+            progress_cb(98, "正在用本地 Turbo 复核低置信度片段…")
+        try:
+            if reviewer is None:
+                reviewer = get_whisper_model("large-v3-turbo")
+            segments, _ = reviewer.transcribe(
+                pcm[start*16:end*16], language=lang, beam_size=1, temperature=0,
+                condition_on_previous_text=False, word_timestamps=True,
+            )
+            segments = list(segments)
+        except Exception:
+            break  # Optional review must not discard a completed transcription.
+        if cancel_check and cancel_check():
+            raise InterruptedError("cancelled")
+        if len(segments) != 1:
+            continue
+        seg = segments[0]
+        text = clean_caption_text(seg.text or "")
+        parts = _coalesce_whisper_segment_words(seg.words or [])
+        if not text or not parts or text == cue.text:
+            continue
+        if statistics.mean(w[3] for w in parts) < max(.83, confidence + .15):
+            continue
+        # Require lexical anchors on both sides of a correction and no
+        # dropped words, hallucinated repetitions or shifted timestamps.
+        old = [re.sub(r"\W", "", w.text.lower()) for w in words[lo:hi]]
+        new = [re.sub(r"\W", "", w[0].lower()) for w in parts]
+        if (len(old) != len(new) or old[0] != new[0] or old[-1] != new[-1]
+                or sum(a != b for a, b in zip(old, new)) > len(old) // 3
+                or re.sub(r"\W", "", text.lower()) != "".join(new)):
+            continue
+        for j, (_, ws, we, prob) in enumerate(parts):
+            boundary = start + parts[j+1][1] if j+1 < len(parts) else end
+            stop = min(end, start + we, boundary)
+            if stop <= start + ws or abs(start + ws - words[lo+j].start_ms) > 500:
+                break
+            if old[j] != new[j] and (prob < .8 or prob <= words[lo+j].confidence):
+                break
+        else:
+            # Keep the original full-recording clock for every matching word.
+            cue.text = text
+            for word, (token, _, _, probability) in zip(words[lo:hi], parts):
+                word.text = token
+                word.confidence = round(probability, 3)
+            changed = True
+    return changed
+
+
 def transcribe_audio_with_whisper(
     audio_path: Path,
     lang: str,
@@ -809,6 +898,7 @@ def transcribe_audio_with_whisper(
     language_result: dict | None = None,
     preview_cb: Callable[[ParsedCue], None] | None = None,
     model_size: str | None = None,
+    preferred_language: str = "",
 ) -> tuple[list[ParsedCue], list[TimedWord], int, float]:
     """Run CPU INT8 / GPU faster-whisper transcription with word timestamps and cooperative cancellation."""
     if cancel_check and cancel_check():
@@ -864,13 +954,19 @@ def transcribe_audio_with_whisper(
             if k in ("language", "beam_size", "word_timestamps", "vad_filter", "vad_parameters", "condition_on_previous_text")
         }
         segments_iter, info = model.transcribe(pcm, **fallback_kwargs)
+    # Whisper detects language before its lazy segment iterator is consumed.
+    # Skip a full discarded pass when a foreign intro triggers a retry.
+    if (lang == "auto" and preferred_language in _ASR_INITIAL_PROMPTS
+            and getattr(info, "language", "") not in _ASR_INITIAL_PROMPTS and "language" in call_kwargs):
+        call_kwargs["language"] = preferred_language
+        segments_iter, info = model.transcribe(pcm, **call_kwargs)
     if language_result is not None:
         language_result["detected_language"] = getattr(info, "language", "")
     est_dur_ms = duration_ms or pcm_dur_ms or int((getattr(info, "duration", 0) or 0) * 1000)
 
     cues: list[ParsedCue] = []
     words: list[TimedWord] = []
-    probs: list[float] = []
+    candidates = []
     last_reported = -1
     last_report_ts = time.monotonic()
 
@@ -889,8 +985,8 @@ def transcribe_audio_with_whisper(
 
         seg_words = getattr(seg, "words", None) or []
         if seg_words:
+            lo = len(words)
             for w_txt, ws, we, prob in _coalesce_whisper_segment_words(seg_words):
-                probs.append(prob)
                 if words and ws <= words[-1].start_ms:
                     ws = words[-1].start_ms + 30
                     we = max(ws + 80, we)
@@ -906,6 +1002,11 @@ def transcribe_audio_with_whisper(
                     )
                 )
 
+            if size == "small" and len(words) - lo >= 3 and 1000 <= e_ms - s_ms <= 12000:
+                confidence = statistics.mean(w.confidence for w in words[lo:])
+                if confidence < .68 and words[lo].start_ms >= s_ms and words[-1].end_ms <= e_ms:
+                    candidates.append((confidence, len(cues)-1, lo, len(words)))
+
         if progress_cb and est_dur_ms > 0:
             pct = min(98, max(5, int((e_ms / est_dur_ms) * 100)))
             now_ts = time.monotonic()
@@ -914,7 +1015,15 @@ def transcribe_audio_with_whisper(
                 last_report_ts = now_ts
                 progress_cb(pct, f"本地语音识别中 ({size} · {pct}%)…")
 
-    avg_conf = round(sum(probs) / len(probs), 3) if probs else 0.0
+    if candidates and model_size is None:
+        del model, segments_iter
+        corrected = _review_uncertain_audio(
+            pcm, getattr(info, "language", "") if lang == "auto" else lang,
+            cues, words, candidates, cancel_check, progress_cb,
+        )
+        if corrected:
+            size += "+large-v3-turbo"
+    avg_conf = round(statistics.mean(w.confidence for w in words), 3) if words else 0.0
     if language_result is not None:
         language_result["asr_provider"] = "local"
         language_result["asr_model"] = size
@@ -982,6 +1091,7 @@ def _call_local_whisper(
     language_result: dict[str, Any] | None = None,
     preview_cb=None,
     model_size: str | None = None,
+    preferred_language: str = "",
 ):
     fn = transcribe_audio_with_whisper
     kwargs: dict[str, Any] = {
@@ -991,6 +1101,8 @@ def _call_local_whisper(
     }
     if language_result is not None:
         kwargs["language_result"] = language_result
+    if preferred_language:
+        kwargs["preferred_language"] = preferred_language
     if preview_cb is not None:
         kwargs["preview_cb"] = preview_cb
     if model_size is not None:
@@ -1010,6 +1122,7 @@ def transcribe_audio_auto(
     lang: str,
     *,
     video: dict[str, Any] | None = None,
+    preferred_language: str = "",
     duration_ms: int = 0,
     progress_cb=None,
     cancel_check=None,
@@ -1061,6 +1174,7 @@ def transcribe_audio_auto(
         progress_cb=progress_cb,
         cancel_check=cancel_check,
         language_result=res_meta,
+        preferred_language=preferred_language,
         preview_cb=preview_cb,
         model_size=model_size,
     )
