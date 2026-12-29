@@ -31,6 +31,9 @@ _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", re.I)
 _ALLOWED_DOWNLOAD_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
 
 _STATE_LOCK = threading.Lock()
+_START_LOCK = threading.Lock()
+_RESTART = threading.Event()
+_PENDING: dict[str, Any] = {}
 _CACHE: dict[str, Any] = {
     "fetched_at": 0.0,
     "release": None,
@@ -55,7 +58,7 @@ _PATCH_ALLOWED_EXACT_FILES = frozenset(
     }
 )
 _JOB_STATE: dict[str, Any] = {
-    "state": "idle",  # idle | downloading | verifying | installing | restarting | done | error
+    "state": "idle",  # idle | downloading | verifying | ready | installing | restarting | done | error
     "progress": 0,
     "target_version": "",
     "message": "",
@@ -678,7 +681,13 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
 
 
 def public_update_status(*, force: bool = False) -> dict[str, Any]:
-    raw = get_update_status(force=force)
+    # Keep the verified target stable even when the network drops or a newer release appears.
+    with _STATE_LOCK:
+        raw = {**_PENDING, **_JOB_STATE} if _PENDING and _JOB_STATE["state"] in (
+            "downloading", "verifying", "ready", "installing", "restarting"
+        ) else None
+    if raw is None:
+        raw = get_update_status(force=force)
     return {k: v for k, v in raw.items() if not k.startswith("_")}
 
 
@@ -700,6 +709,17 @@ def _validate_download_url(url: str) -> None:
     parts = urlsplit(url)
     if parts.scheme != "https" or parts.hostname != "github.com":
         raise ValueError("更新下载地址协议或域名不受信任")
+
+
+def _await_restart(status: dict[str, Any], path: Path, digest: str) -> None:
+    if not status.get("_defer_restart"):
+        return
+    _set_job_state("ready", 100, message="更新已下载，可在学习结束后重启。")
+    _RESTART.wait()
+    _set_job_state("verifying", 86, message="正在复核更新文件…")
+    with path.open("rb") as stream:
+        if not hmac.compare_digest(hashlib.file_digest(stream, "sha256").hexdigest(), digest):
+            raise RuntimeError("更新文件已变化，请重新下载")
 
 
 def _backup_sqlite_before_update(target_version: str) -> Path | None:
@@ -786,7 +806,7 @@ def _run_windows_installer_update(status: dict[str, Any]) -> None:
                         hasher.update(chunk)
                         downloaded += len(chunk)
                         if total > 0:
-                            pct = min(84, max(3, int((downloaded / total) * 84)))
+                            pct = min(100, max(3, int((downloaded / total) * 100)))
                             if pct > last_pct:
                                 last_pct = pct
                                 mb_done = downloaded / (1024 * 1024)
@@ -811,6 +831,7 @@ def _run_windows_installer_update(status: dict[str, Any]) -> None:
         if final_path.exists():
             final_path.unlink(missing_ok=True)
         part_path.replace(final_path)
+        _await_restart(status, final_path, actual_sha)
 
         _set_job_state("installing", 90, message="正在备份本地学习数据库…")
         _backup_sqlite_before_update(target_ver)
@@ -1019,7 +1040,7 @@ def _run_windows_patch_update(status: dict[str, Any]) -> None:
                         hasher.update(chunk)
                         downloaded += len(chunk)
                         if total > 0:
-                            pct = min(84, max(3, int((downloaded / total) * 84)))
+                            pct = min(100, max(3, int((downloaded / total) * 100)))
                             if pct > last_pct:
                                 last_pct = pct
                                 mb_done = downloaded / (1024 * 1024)
@@ -1049,6 +1070,7 @@ def _run_windows_patch_update(status: dict[str, Any]) -> None:
         if final_path.exists():
             final_path.unlink(missing_ok=True)
         part_path.replace(final_path)
+        _await_restart(status, final_path, actual_sha)
 
         _set_job_state("installing", 90, message="正在备份本地学习数据库…")
         _backup_sqlite_before_update(target_ver)
@@ -1141,12 +1163,22 @@ def _run_git_source_update(status: dict[str, Any]) -> None:
         _set_job_state("error", 0, message="", error=str(exc) or "源码自动更新失败")
 
 
-def start_update(*, force_refresh: bool = False) -> dict[str, Any]:
-    """Start one-click update in a background worker thread."""
-    with _STATE_LOCK:
-        if _JOB_STATE["state"] in ("downloading", "verifying", "installing", "restarting"):
-            return public_update_status(force=False)
+def start_update(*, force_refresh: bool = False, restart: bool = False) -> dict[str, Any]:
+    with _START_LOCK:
+        state = _get_job_snapshot()["state"]
+        if state == "ready" and restart:
+            _set_job_state("restarting", 92, message="正在准备重启…")
+            response = public_update_status(force=False)
+            _RESTART.set()
+            return response
+        elif state not in ("downloading", "verifying", "ready", "installing", "restarting"):
+            if restart:
+                raise ValueError("更新尚未准备好，请重新检查更新")
+            _start_download(force_refresh)
+    return public_update_status(force=False)
 
+
+def _start_download(force_refresh: bool) -> None:
     status = get_update_status(force=force_refresh)
     if not status["update_available"]:
         raise ValueError("当前已是最新版本，无需更新")
@@ -1165,6 +1197,11 @@ def start_update(*, force_refresh: bool = False) -> dict[str, Any]:
         set_ignored_version("")
 
     target_ver = status["latest_version"]
+    _RESTART.clear()
+    status = {**status, "_defer_restart": True}
+    with _STATE_LOCK:
+        _PENDING.clear()
+        _PENDING.update(status)
     _set_job_state("downloading", 1, target_version=target_ver, message=f"准备更新至 v{target_ver}…", error="")
 
     if status["install_mode"] == "windows_installer":
@@ -1176,4 +1213,3 @@ def start_update(*, force_refresh: bool = False) -> dict[str, Any]:
     else:
         worker_fn = _run_git_source_update
     threading.Thread(target=worker_fn, args=(status,), daemon=True, name="slushay-updater").start()
-    return public_update_status(force=False)

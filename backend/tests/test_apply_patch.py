@@ -186,7 +186,7 @@ def test_apply_patch_rolls_back_cleanly_on_mid_swap_failure(tmp_path: Path):
             swap_hook=fail_on_frontend,
         )
 
-    assert relaunched == []
+    assert relaunched == [True]
     # Everything rolled back intact to v1.0.12
     assert 'APP_VERSION = "1.0.12"' in (install_dir / "backend" / "app" / "version.py").read_text(encoding="utf-8")
     assert (install_dir / "backend" / "app" / "stale_old_module.py").is_file()
@@ -204,3 +204,24 @@ def test_deps_hash_formula_matches_pyproject_contract():
     lite_hash = hashlib.sha256(("python=3.12\n" + "\n".join(lite) + "\n").encode("utf-8")).hexdigest()[:16]
     assert len(full_hash) == 16 and len(lite_hash) == 16
     assert full_hash != lite_hash
+
+
+def test_failed_new_launcher_restores_previous_version_and_restarts(tmp_path):
+    mod = _load_apply_patch()
+    install = _seed_fake_install(tmp_path / "install")
+    versions = []
+
+    def launch(root, logger):
+        versions.append(json.loads((root / "build_meta.json").read_bytes())["version"])
+        if len(versions) == 1:
+            raise OSError("failed to start")
+
+    with pytest.raises(OSError, match="failed to start"):
+        mod.apply_patch(
+            install_dir=install, user_root=tmp_path,
+            patch_zip=_build_valid_patch_zip(tmp_path / "patch.zip"),
+            target_version="1.0.13", variant="Full", deps_hash="0123456789abcdef",
+            stop_fn=lambda *_: 0, relaunch_fn=launch, log_path=tmp_path / "restart.log",
+        )
+    assert versions == ["1.0.13", "1.0.12"]
+    assert (install / "backend/app/stale_old_module.py").is_file()

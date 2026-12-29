@@ -156,11 +156,11 @@ def ignore_app_update(payload: UpdateIgnoreRequest):
 
 
 @app.post("/api/system/update/apply", dependencies=[Depends(auth.admin)])
-def apply_app_update():
+def apply_app_update(restart: bool = False):
     from app.services.updater import start_update
 
     try:
-        return start_update(force_refresh=False)
+        return start_update(force_refresh=False, restart=restart)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

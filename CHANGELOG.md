@@ -1,5 +1,12 @@
 # CHANGELOG.md — Слушай 版本演进记录
 
+## [v1.0.14] 2026-12-29 · Windows 后台下载与按需重启
+
+- 在 Windows 安装版点击「后台下载」后可继续学习。校验通过后选择「立即重启」或「稍后重启」，稍后可从顶栏的「更新已就绪」继续。
+- 安装期间显示当前阶段和已等待时间。启动器跳过空闲端口上的无效等待，确认新版服务可用后原页刷新。
+- 增量更新会在重启前复核文件、备份学习库。程序替换或新版启动失败时自动尝试恢复旧程序并重新启动。
+- 从 v1.0.13 升级时仍使用旧版更新界面，依赖兼容且清单可用时可下载约 5.6 MiB 的增量包。新的重启选项从安装 v1.0.14 后的下一次更新开始生效。
+
 ## [v1.0.13] 2026-12-29 · 打包提速与 5.6 MB 增量热更新 + YouTube/B 站/西语稳定度全面加固 + 苏联主题媒体栏精简
 ### 架构升级：Windows 打包提速 + 应用层 5.6 MB 增量秒更引擎
 - `packaging/windows/build_windows.ps1` & `slushay.iss`：引入按 `deps_hash` 分桶缓存的 Python 3.12 运行时（移除 `--no-cache`）与 `robocopy /MIR /MT:16` 增量同步；Inno Setup 切为 `lzma2/fast` + 4 线程并行压缩 + `SolidCompression=no`，并对 138 MB 高熵 Whisper `model.bin` 启用 `nocompression` 免重压；新增 `-PatchOnly` 模式与常规构建同步产出 `Slushay-AppPatch-{ver}.zip`（约 5.6 MB）+ `patch-manifest.json`。

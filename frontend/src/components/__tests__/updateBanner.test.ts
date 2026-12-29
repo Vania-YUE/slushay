@@ -45,29 +45,21 @@ describe('UpdateBanner & UpdateHeaderPill visibility', () => {
     }
   });
 
-  it('advances in-app silent installation progress monotonically without popping up OS wizard', () => {
-    const s1 = computeRestartingFeedback(0, false, 92, '1.0.10');
-    const s2 = computeRestartingFeedback(9000, false, s1.progress, '1.0.10');
-    const s3 = computeRestartingFeedback(1000, true, s2.progress, '1.0.10');
-    const s4 = computeRestartingFeedback(12000, true, s3.progress, '1.0.10');
-
-    expect(s1.progress).toBe(92);
-    expect(s2.progress).toBeGreaterThan(s1.progress);
-    expect(s2.progress).toBeLessThanOrEqual(95);
-    expect(s3.progress).toBeGreaterThanOrEqual(96);
-    expect(s4.progress).toBeLessThanOrEqual(98);
-    expect(s1.message).toContain('后台静默安装');
-    expect(s3.message).toContain('正在安装');
-    expect(s3.message).toContain('替换程序文件');
+  it('shows elapsed time without inventing installation percentages', () => {
+    const feedback = computeRestartingFeedback(12000, true, 92, '1.0.14', 'patch');
+    expect(feedback.progress).toBe(92);
+    expect(feedback.message).toContain('已等待 12 秒');
+    expect(feedback.message).not.toContain('%');
+    expect(getUpdatePillLabel(makeStatus({ state: 'ready' }), false, false)).toBe('更新已就绪');
+    expect(getUpdatePillLabel(makeStatus({ state: 'restarting', progress: 92 }), false, false)).toBe('正在重启…');
+    expect(computeRestartingFeedback(5000, true, 92, '1.0.14', 'full').message).toContain('正在安装并重启');
   });
 
-  it('shows 正在安装 instead of 正在重启 in header pill during installation states', () => {
-    expect(getUpdatePillLabel(makeStatus({ state: 'installing', progress: 90 }), false, false)).toBe('正在安装 90%');
-    expect(getUpdatePillLabel(makeStatus({ state: 'restarting', progress: 95 }), false, false)).toBe('正在安装 95%');
+  it('distinguishes preparation, verified reload and retry', () => {
+    expect(getUpdatePillLabel(makeStatus({ state: 'installing', progress: 90 }), false, false)).toBe('准备安装…');
     expect(getUpdatePillLabel(makeStatus({ state: 'restarting', progress: 100 }), false, false)).toBe('正在刷新…');
-    expect(getUpdatePillLabel(makeStatus({ state: 'error', progress: 0, error: 'timeout' }), false, false)).toBe(
-      '更新至 v1.0.7',
-    );
+    expect(getUpdatePillLabel(makeStatus({ state: 'error', error: 'timeout' }), false, false)).toBe('更新至 v1.0.7');
+    expect(computeRestartingFeedback(0, false, 92, '1.0.14', 'patch').message).toContain('准备安装 v1.0.14');
   });
 
   it('formats update asset sizes cleanly for KB, MB, and invalid values', () => {
@@ -79,16 +71,4 @@ describe('UpdateBanner & UpdateHeaderPill visibility', () => {
     expect(formatUpdateSize(135 * 1024 * 1024)).toBe('135 MB');
   });
 
-  it('uses fast incremental patch wording when updateKind is patch while keeping full wording intact', () => {
-    const patchOnline = computeRestartingFeedback(0, false, 92, '1.0.13', 'patch');
-    const patchOffline = computeRestartingFeedback(2000, true, patchOnline.progress, '1.0.13', 'patch');
-    expect(patchOnline.progress).toBe(92);
-    expect(patchOnline.message).toContain('快速应用增量更新');
-    expect(patchOnline.message).toContain('v1.0.13');
-    expect(patchOffline.progress).toBeGreaterThanOrEqual(96);
-    expect(patchOffline.message).toContain('替换 v1.0.13 程序文件');
-
-    const fullOnline = computeRestartingFeedback(0, false, 92, '1.0.13', 'full');
-    expect(fullOnline.message).toContain('后台静默安装');
-  });
 });

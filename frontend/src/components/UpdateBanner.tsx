@@ -43,26 +43,13 @@ export function computeRestartingFeedback(
   targetVersion: string,
   updateKind?: 'patch' | 'full' | '',
 ): RestartingFeedback {
-  const safeBase = Math.max(92, Math.min(98, Math.round(baseProgress || 92)));
-  const verLabel = targetVersion ? `v${targetVersion}` : '新版本';
-  const isPatch = updateKind === 'patch';
-  if (!serverOffline) {
-    const bump = Math.min(3, Math.floor(Math.max(0, elapsedMs) / 4000));
-    const progress = Math.min(95, Math.max(safeBase, 92 + bump));
-    return {
-      progress,
-      message: isPatch
-        ? `正在快速应用增量更新 ${verLabel}（几秒后自动刷新）…`
-        : `正在后台静默安装 ${verLabel}（无需操作，完成后自动刷新）…`,
-    };
-  }
-  const bump = Math.min(2, Math.floor(Math.max(0, elapsedMs) / 5000));
-  const progress = Math.min(98, Math.max(safeBase, 96 + bump));
+  const version = targetVersion ? `v${targetVersion}` : '新版本';
+  const stage = serverOffline
+    ? (updateKind === 'patch' ? '正在重启' : '正在安装并重启')
+    : '正在准备安装';
   return {
-    progress,
-    message: isPatch
-      ? `正在替换 ${verLabel} 程序文件并重启服务…`
-      : `正在安装 ${verLabel} 并替换程序文件…`,
+    progress: baseProgress,
+    message: `${stage} ${version} · 已等待 ${Math.floor(Math.max(0, elapsedMs) / 1000)} 秒`,
   };
 }
 
@@ -76,12 +63,13 @@ export function getUpdatePillLabel(
   compact: boolean,
 ): string {
   const isActive = ACTIVE_STATES.has(status.state);
+  if (status.state === 'ready') return '更新已就绪';
   if (status.state === 'done') return '重启以更新';
   if (status.state === 'restarting') {
-    return status.progress >= 100 ? '正在刷新…' : `正在安装 ${status.progress}%`;
+    return status.progress >= 100 ? '正在刷新…' : '正在重启…';
   }
-  if (status.state === 'installing') return `正在安装 ${status.progress}%`;
-  if (status.state === 'verifying') return `校验中 ${status.progress}%`;
+  if (status.state === 'installing') return '准备安装…';
+  if (status.state === 'verifying') return '校验中…';
   if (isActive) return `更新中 ${status.progress}%`;
   if (busy) return '启动更新…';
   if (!compact && status.can_auto_update) return `更新至 v${status.latest_version}`;
@@ -174,7 +162,8 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
     if (!isRestarting) return;
     let cancelled = false;
     const startedAt = Date.now();
-    let offlineSince: number | null = null;
+    let wentOffline = false;
+    let checking = false;
     let lastBackendCheckAt = 0;
 
     const pushProgress = (nextProgress: number, nextMessage: string) => {
@@ -205,6 +194,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
 
     const timer = window.setInterval(async () => {
       if (cancelled) return;
+      if (checking) return;
       const now = Date.now();
       const elapsed = now - startedAt;
       if (elapsed > 300000) {
@@ -213,7 +203,11 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
         return;
       }
       try {
-        const res = await fetch(resolveApiUrl('/api/health'), { cache: 'no-store' });
+        checking = true;
+        const res = await fetch(resolveApiUrl('/api/health'), {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(900),
+        });
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as { status?: string; version?: string };
         const upgraded = Boolean(
@@ -232,8 +226,18 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
           } catch {
             // ignore channel errors
           }
-          window.setTimeout(() => window.location.reload(), 450);
+          window.location.reload();
           return;
+        }
+        if (wentOffline && data.status === 'ok' && normalizeVer(data.version) === normalizeVer(statusRef.current?.current_version)) {
+          const check = await api.getAppUpdate(false);
+          if (cancelled) return;
+          if (check.state === 'idle') {
+            window.clearInterval(timer);
+            failWithMessage('新版未启动，当前仍为旧版，请重试。');
+            return;
+          }
+          wentOffline = false;
         }
         // Old server is still responding: periodically check if the installer exited early with an error
         if (elapsed >= 2500 && now - lastBackendCheckAt >= 3500) {
@@ -261,17 +265,20 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
         pushProgress(fb.progress, fb.message);
       } catch {
         // Expected while /VERYSILENT or patch applier replaces files and starts the new backend
-        if (offlineSince === null) offlineSince = Date.now();
+        if (cancelled) return;
+        wentOffline = true;
         const fb = computeRestartingFeedback(
-          Date.now() - offlineSince,
+          elapsed,
           true,
           statusRef.current?.progress ?? 96,
           targetVersion,
           statusRef.current?.update_kind,
         );
         pushProgress(fb.progress, fb.message);
+      } finally {
+        checking = false;
       }
-    }, 1200);
+    }, 300);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -310,7 +317,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
     setLocalError('');
     setBusy(true);
     try {
-      const next = await api.applyAppUpdate();
+      const next = await api.applyAppUpdate(status.state === 'ready');
       onStatusChange(next);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : '启动更新失败，请稍后重试');
@@ -366,7 +373,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
               ? `已升级至 v${targetVersion}，正在自动刷新页面…`
               : status.state === 'done'
                 ? status.message || `新版本 v${targetVersion} 已准备就绪，重启页面即可生效`
-                : isActive
+                : isActive || status.state === 'ready'
                   ? status.message || '正在下载并准备安装更新…'
                   : !status.can_auto_update && status.message
                     ? status.message
@@ -378,15 +385,15 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
           </span>
         </div>
 
-        {(isActive || reloading) && (
+        {status.state === 'downloading' && !reloading && (
           <div className="update-topbar-progress" aria-live="polite">
             <div className="update-topbar-track">
               <div
                 className="update-topbar-fill"
-                style={{ width: `${reloading ? 100 : Math.max(6, status.progress)}%` }}
+                style={{ width: `${status.progress}%` }}
               />
             </div>
-            <span className="update-topbar-pct">{reloading ? '100%' : `${status.progress}%`}</span>
+            <span className="update-topbar-pct">{status.progress}%</span>
           </div>
         )}
 
@@ -399,7 +406,16 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
         <div className="update-topbar-actions">
           {!isActive && !reloading && (
             <>
-              {status.state === 'done' ? (
+              {status.state === 'ready' ? (
+                <>
+                  <button type="button" className="update-blue-pill" disabled={busy} onClick={() => void handleApply()}>
+                    <RefreshCw size={13} />立即重启
+                  </button>
+                  <button type="button" className="update-topbar-ghost" disabled={busy} onClick={onDismissSession}>
+                    稍后重启
+                  </button>
+                </>
+              ) : status.state === 'done' ? (
                 <button
                   type="button"
                   className="update-blue-pill"
@@ -419,7 +435,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
                   {busy ? (
                     <Loader2 size={13} className="update-spin" />
                   ) : null}
-                  <span>{errMsg ? '重试更新' : '立即更新'}</span>
+                  <span>{errMsg ? '重试更新' : status.install_mode === 'windows_installer' ? '后台下载' : '立即更新'}</span>
                   <ArrowRight size={14} aria-hidden="true" />
                 </button>
               ) : (
@@ -434,7 +450,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
                 </a>
               )}
 
-              {status.release_url && status.can_auto_update && status.state !== 'done' && (
+              {status.release_url && status.can_auto_update && status.state !== 'done' && status.state !== 'ready' && (
                 <a
                   href={status.release_url}
                   target="_blank"
@@ -446,7 +462,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
                 </a>
               )}
 
-              {status.state !== 'done' && (
+              {status.state !== 'done' && status.state !== 'ready' && (
                 <button
                   type="button"
                   className="update-topbar-ghost"
@@ -493,7 +509,7 @@ export const UpdateHeaderPill: React.FC<UpdateHeaderPillProps> = ({
       window.location.reload();
       return;
     }
-    if (isActive || busy) return;
+    if (isActive || busy || status.state === 'ready') return;
     if (!status.can_auto_update) return;
     setBusy(true);
     try {
@@ -541,18 +557,18 @@ export const UpdateHeaderPill: React.FC<UpdateHeaderPillProps> = ({
       className={pillClass}
       disabled={busy}
       aria-label={
-        isDone
+        status.state === 'ready' ? '查看已就绪的更新' : isDone
           ? `重启以更新至 v${targetVersion}`
           : `一键更新至 v${status.latest_version}`
       }
       data-tip={
-        isDone
+        status.state === 'ready' ? '查看已就绪的更新' : isDone
           ? `新版本 v${targetVersion} 已就绪，点击立即刷新重启`
           : `发现新版本 v${status.latest_version}（当前 v${status.current_version}），点击立即更新`
       }
       onClick={() => void handleClick()}
     >
-      {isActive && (
+      {status.state === 'downloading' && (
         <span
           className="update-header-pill-fill"
           style={{ width: `${Math.min(100, Math.max(4, status.progress))}%` }}

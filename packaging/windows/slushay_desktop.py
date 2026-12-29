@@ -192,7 +192,8 @@ def is_same_slushay_instance(
 
 def is_port_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
             return True
@@ -407,9 +408,11 @@ def stop_running_instance(user_root: Path, *, preserve_port: bool = False) -> in
     # Wait until the port actually stops responding and is released so upgrades never hit locked files or ports
     if isinstance(port, int) and port > 0:
         for _ in range(30):
-            if not is_slushay_healthy(port, timeout=0.3) and is_port_free(port):
+            if is_port_free(port):
                 break
-            time.sleep(0.2)
+            time.sleep(0.1)
+        else:
+            return 1
     try:
         (user_root / "runtime.json").unlink(missing_ok=True)
     except Exception:
@@ -753,7 +756,7 @@ def main() -> int:
                 if not args.no_browser:
                     webbrowser.open(live_url)
                 return 0
-        if is_same_slushay_instance(
+        if not is_port_free(preferred_port) and is_same_slushay_instance(
             preferred_port,
             instance_id,
             allow_legacy_unidentified=False,

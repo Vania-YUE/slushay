@@ -2,6 +2,7 @@
 Offline Chrome regression for the actual transcript click -> media seek -> lookup path.
 """
 import io
+import json
 import os
 import sys
 import tempfile
@@ -16,11 +17,12 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 
 def check():
+    from fastapi import BackgroundTasks
     from app.db import init_db
     from app.routers.videos import get_video, seed_sample_video
 
     init_db()
-    lesson = get_video(seed_sample_video("ru")["id"], study=True)
+    lesson = json.loads(get_video(seed_sample_video("ru")["id"], BackgroundTasks(), study=True).body)
     audio = io.BytesIO()
     with wave.open(audio, "wb") as stream:
         stream.setparams((1, 2, 8000, 0, "NONE", ""))

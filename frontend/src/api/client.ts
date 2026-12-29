@@ -278,8 +278,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ version }),
     }),
-  applyAppUpdate: () =>
-    request<AppUpdateStatus>('/api/system/update/apply', {
+  applyAppUpdate: (restart = false) =>
+    request<AppUpdateStatus>(restart ? '/api/system/update/apply?restart=true' : '/api/system/update/apply', {
       method: 'POST',
     }),
   batchAlignWords: (videoIds?: number[]) =>

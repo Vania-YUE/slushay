@@ -812,3 +812,43 @@ def test_patch_manifest_is_cached_within_ttl_without_repeated_network_calls(
     st4 = updater.public_update_status(force=True)
     assert st4["update_kind"] == "patch"
     assert fetch_count == 2
+
+
+def test_deferred_restart_requires_confirmation_and_rechecks_bytes(isolated_update_env, monkeypatch):
+    import threading
+
+    path = isolated_update_env.parent / "patch.zip"
+    path.write_bytes(b"original")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    waiting = threading.Event()
+    signal = threading.Event()
+    monkeypatch.setattr(updater, "_RESTART", signal)
+    monkeypatch.setattr(updater, "_PENDING", {"latest_version": "1.2.3", "_asset_url": "private"})
+    errors = []
+
+    def worker():
+        try:
+            updater._await_restart({"_defer_restart": True}, path, digest)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+
+    original = updater._set_job_state
+
+    def observe(state, *args, **kwargs):
+        original(state, *args, **kwargs)
+        if state == "ready":
+            waiting.set()
+
+    monkeypatch.setattr(updater, "_set_job_state", observe)
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    assert waiting.wait(2)
+    status = updater.start_update()
+    assert status["state"] == "ready" and "_asset_url" not in status
+    assert not signal.is_set()
+    path.write_bytes(b"changed")
+    updater.start_update(restart=True)
+    thread.join(2)
+    assert not thread.is_alive()
+    assert errors and "重新下载" in errors[0]
+    original("idle", 0)

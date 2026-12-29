@@ -7,6 +7,7 @@ itself can be replaced cleanly). Zero third-party dependencies.
 from __future__ import annotations
 
 import argparse
+import http.client
 import importlib.util
 import json
 import logging
@@ -208,11 +209,10 @@ def _default_stop_instance(install_dir: Path, user_root: Path, logger: logging.L
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     rc = int(mod.stop_running_instance(user_root, preserve_port=True))
-    time.sleep(0.35)
     return rc
 
 
-def _default_relaunch_instance(install_dir: Path, logger: logging.Logger) -> None:
+def _default_relaunch_instance(install_dir: Path, logger: logging.Logger) -> subprocess.Popen:
     pythonw = install_dir / "python" / "pythonw.exe"
     python_exe = pythonw if pythonw.is_file() else (install_dir / "python" / "python.exe")
     if not python_exe.is_file():
@@ -230,7 +230,27 @@ def _default_relaunch_instance(install_dir: Path, logger: logging.Logger) -> Non
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
     logger.info("Relaunching updated Slushay: %s", cmd)
-    subprocess.Popen(cmd, **kwargs)
+    return subprocess.Popen(cmd, **kwargs)
+
+
+def _confirm_start(proc: subprocess.Popen, port: int, version: str, instance_id: str) -> None:
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError("Updated launcher exited before becoming healthy")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.15)
+        try:
+            conn.request("GET", "/api/health")
+            data = json.loads(conn.getresponse().read())
+            if (data.get("status") == "ok" and data.get("service") == "slushay"
+                    and data.get("version") == version and data.get("instance_id") == instance_id):
+                return
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        finally:
+            conn.close()
+        time.sleep(0.05)
+    raise TimeoutError("Updated service did not become healthy")
 
 
 def apply_patch(
@@ -272,28 +292,39 @@ def apply_patch(
     _extract_patch_zip(patch_zip, staging_dir)
     logger.info("Extracted patch to staging dir: %s", staging_dir)
 
-    # 3. Stop running Slushay instance preserving its active port
-    stopper = stop_fn or _default_stop_instance
-    stop_rc = stopper(install_dir, user_root, logger)
-    if stop_rc != 0:
-        shutil.rmtree(staging_dir, ignore_errors=True)
-        raise RuntimeError(f"Failed to stop running Slushay instance (rc={stop_rc})")
-    logger.info("Stopped existing Slushay instance with port preserved.")
-
-    # 4. Transactional swap with automatic rollback on any failure
+    # Preserve any previous incomplete rollback for manual recovery.
     if backup_dir.exists():
-        shutil.rmtree(backup_dir, ignore_errors=True)
-    backup_dir.mkdir(parents=True, exist_ok=True)
+        raise RuntimeError(f"Unresolved update backup: {backup_dir}")
 
     swapped_paths: list[Path] = []
     meta_backup = backup_dir / "build_meta.json"
     orig_meta = install_dir / "build_meta.json"
     had_orig_meta = orig_meta.is_file()
-    if had_orig_meta:
-        shutil.copy2(orig_meta, meta_backup)
+
+    runtime = {}
+    if relaunch and relaunch_fn is None:
+        runtime = json.loads((user_root / "runtime.json").read_text(encoding="utf-8"))
+        if not runtime.get("instance_id") or not isinstance(runtime.get("port"), int):
+            raise RuntimeError("Cannot verify the running Slushay instance")
+    launcher = relaunch_fn or _default_relaunch_instance
+    child = None
+    # 3. Stop running Slushay instance preserving its active port
+    stopper = stop_fn or _default_stop_instance
+    backup_dir.mkdir(parents=True)
+    try:
+        if had_orig_meta:
+            shutil.copy2(orig_meta, meta_backup)
+        stop_rc = stopper(install_dir, user_root, logger)
+        if stop_rc != 0:
+            raise RuntimeError(f"Failed to stop running Slushay instance (rc={stop_rc})")
+    except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        raise
+    logger.info("Stopped existing Slushay instance with port preserved.")
 
     try:
-        # Swap directories (backend/app, frontend/dist, launcher)
+        # 4. Swap directories (backend/app, frontend/dist, launcher)
         for rel_dir in SWAP_DIRECTORIES:
             staged_item = staging_dir / rel_dir
             if not staged_item.is_dir():
@@ -328,7 +359,15 @@ def apply_patch(
             deps_hash=deps_hash,
         )
         logger.info("Updated build_meta.json -> v%s (%s, deps_hash=%s)", target_version, variant, deps_hash)
+        if relaunch:
+            child = launcher(install_dir, logger)
+            if runtime:
+                _confirm_start(child, runtime["port"], target_version, runtime["instance_id"])
     except Exception as exc:
+        if child is not None and child.poll() is None:
+            child.terminate()
+            child.wait(timeout=10)
+        restored = True
         logger.exception("Patch swap failed (%s); rolling back to previous version...", exc)
         for rel_path in reversed(swapped_paths):
             target_item = install_dir / rel_path
@@ -342,24 +381,26 @@ def apply_patch(
                 if backup_item.exists():
                     _move_with_retry(backup_item, target_item)
             except Exception:
+                restored = False
                 logger.exception("Rollback warning while restoring %s", rel_path)
-        if had_orig_meta and meta_backup.is_file():
+        if not had_orig_meta:
+            orig_meta.unlink(missing_ok=True)
+        elif meta_backup.is_file():
             try:
                 shutil.copy2(meta_backup, orig_meta)
             except Exception:
+                restored = False
                 logger.exception("Rollback warning while restoring build_meta.json")
         shutil.rmtree(staging_dir, ignore_errors=True)
-        shutil.rmtree(backup_dir, ignore_errors=True)
+        if restored:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            if relaunch:
+                launcher(install_dir, logger)
         raise
 
     # 5. Best-effort cleanup of staging & backup directories
     shutil.rmtree(staging_dir, ignore_errors=True)
     shutil.rmtree(backup_dir, ignore_errors=True)
-
-    # 6. Relaunch updated Slushay silently without opening a duplicate browser tab
-    if relaunch:
-        launcher = relaunch_fn or _default_relaunch_instance
-        launcher(install_dir, logger)
 
     logger.info("Incremental patch v%s applied successfully.", target_version)
     return 0

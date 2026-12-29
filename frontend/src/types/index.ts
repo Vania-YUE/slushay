@@ -645,6 +645,7 @@ export type AppUpdateJobState =
   | 'downloading'
   | 'verifying'
   | 'installing'
+  | 'ready'
   | 'restarting'
   | 'done'
   | 'error';
