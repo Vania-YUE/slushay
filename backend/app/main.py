@@ -209,6 +209,16 @@ async def download_asr_model_endpoint(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/system/asr-models/{size}/cancel", dependencies=[Depends(auth.admin)])
+def cancel_asr_model_download_endpoint(size: str):
+    from app.services.asr import cancel_model_download
+
+    try:
+        return cancel_model_download(size)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+
+
 @app.delete("/api/system/asr-models/{size}", dependencies=[Depends(auth.admin)])
 def delete_asr_model_endpoint(size: str):
     from app.services.asr import delete_asr_model

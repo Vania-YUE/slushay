@@ -405,6 +405,18 @@ class ProgressiveMP4:
             yield chunk
 
 
+def _format_page_title(video: dict, page: dict) -> str:
+    base_title = str(video.get("title") or "").strip()
+    pages = video.get("pages")
+    if isinstance(pages, list) and len(pages) > 1:
+        part = str(page.get("part") or "").strip()
+        p_num = int(page.get("page") or 0)
+        if part and part != base_title and part not in base_title:
+            prefix = f"P{p_num} " if p_num > 0 else ""
+            return f"{base_title} · {prefix}{part}" if base_title else f"{prefix}{part}"
+    return base_title
+
+
 class BilibiliProvider(GenericProvider):
     progressive: ProgressiveMP4 | None = None
     _last_view: tuple[str, str, float, dict, dict] | None = None
@@ -574,7 +586,7 @@ class BilibiliProvider(GenericProvider):
         owner = data.get("owner") or {}
         duration = page.get("duration") or data.get("duration") or 0
         return MediaMetadata(
-            str(data.get("title") or ""),
+            _format_page_title(data, page),
             str(owner.get("name") or ""),
             round(float(duration) * 1000),
             str(data.get("pic") or ""),
@@ -735,7 +747,7 @@ class BilibiliProvider(GenericProvider):
         owner = video.get("owner") or {}
         duration = page.get("duration") or video.get("duration") or 0
         return MediaMetadata(
-            str(video.get("title") or ""),
+            _format_page_title(video, page),
             str(owner.get("name") or ""),
             round(float(duration) * 1000),
             str(video.get("pic") or ""),

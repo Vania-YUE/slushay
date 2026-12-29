@@ -56,6 +56,7 @@ _CANCEL_LOCK = threading.Lock()
 _CANCELLED_JOBS: set[str] = set()
 # Transient ASR output only. Never insert unverified rows into the study database.
 _ASR_PREVIEWS: dict[str, list[dict[str, Any]]] = {}
+_ZH_SOURCE_INTERP_RE = re.compile(r"汉英|中译英|汉译俄|中译俄|汉译西|中译西|交传|口译素材|口译练习")
 
 
 def _preview_cue(job: str, cue, language: str = "") -> None:
@@ -3414,7 +3415,10 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
             native = provider.fetch_captions(ref, lang)
         except (BilibiliRequestBlockedError, BilibiliLoginRequiredError) as exc:
             asr_caps = asr.get_asr_capabilities()
-            can_local_asr = bool(asr_caps.get("installed") and asr_caps.get("model_cached"))
+            can_local_asr = bool(
+                asr_caps.get("installed")
+                and (asr_caps.get("model_cached") or any(m.get("installed") for m in (asr_caps.get("models") or [])))
+            )
             # Expired SESSDATA must fail fast so users who configured credentials know their token expired.
             # Unauthenticated Bilibili CC login walls automatically fall back to cached local Whisper ASR.
             if getattr(exc, "expired", False) or not can_local_asr:
@@ -3456,6 +3460,7 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
     duration = video.get("duration_ms") or 0
     title, channel = "", ""
     used_model = ""
+    low_conf_note = ""
     if native and native[0]:
         cues, words, code = native
         lang = base(code) if lang == "auto" else lang
@@ -3482,6 +3487,18 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
                 "该视频未提供匹配语言的原生 CC 字幕，且当前未启用离线语音识别"
                 "（如使用 Lite 轻量版，请改用内置离线转写的 Full 完整版，或在「设置」中配置云端转写 / 手动导入字幕）。"
             )
+        if (
+            asr_model is not None
+            and asr_model != "base"
+            and not asr._is_model_cached(asr_model)
+            and not asr._cloud_provider()
+            and getattr(asr.transcribe_audio_auto, "__module__", "") == "app.services.asr"
+        ):
+            with asr._MODEL_DOWNLOAD_LOCK:
+                dl_state = (asr._MODEL_DOWNLOAD_STATES.get(asr_model) or {}).get("state")
+            if dl_state == "downloading":
+                raise asr.TranscriptionUnavailableError(f"语音模型 {asr_model} 正在后台下载中，请等待下载完成后再切换。")
+            raise asr.TranscriptionUnavailableError(f"语音模型 {asr_model} 尚未下载，请先在「设置 → 字幕」中下载。")
         progress(
             "TRANSCRIBING",
             25,
@@ -3489,8 +3506,9 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
             if ref.platform == "direct"
             else ("正在重新下载音轨准备高精度转写…" if skip_cc else "未找到可用字幕，正在下载音轨…"),
         )
-        if ref.platform == "bilibili" and asr_caps.get("installed") and asr_model in (None, "base"):
-            asr.warm_bundled_model()
+        eff_warm_model = asr_model or asr._resolve_model_size()
+        if asr_caps.get("installed") and asr._is_model_cached(eff_warm_model):
+            asr.warm_bundled_model(asr_model)
         with TemporaryDirectory(prefix="slushay_asr_") as tmp:
             try:
                 path, meta = provider.download_audio(ref, Path(tmp), job)
@@ -3503,12 +3521,14 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
             title, channel = meta.title, meta.channel
             desc = str((meta.meta or {}).get("description") or "")
             pref_lang = str((ref.meta or {}).get("preferred_language") or "")
+            eff_title = title or str(video.get("title") or "")
+            is_zh_interp = bool(_ZH_SOURCE_INTERP_RE.search(eff_title))
             asr_lang = lang
-            if lang == "auto":
+            if lang == "auto" and not is_zh_interp:
                 from app.services import youtube_panel
 
                 inferred = youtube_panel._infer_spoken_lang_from_meta(
-                    title or str(video.get("title") or ""),
+                    eff_title,
                     channel=channel or str(video.get("channel") or ""),
                     description=desc,
                     available_langs=SUPPORTED_LANGS,
@@ -3525,7 +3545,7 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
             cues, words, duration, avg_conf, engine = asr.transcribe_audio_auto(
                 path,
                 asr_lang,
-                preferred_language=pref_lang,
+                preferred_language="" if is_zh_interp else pref_lang,
                 preview_cb=preview,
                 video=video,
                 duration_ms=meta.duration_ms or duration,
@@ -3538,7 +3558,7 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
                 detected = asr_lang if asr_lang in SUPPORTED_LANGS else str(video.get("detected_language") or "")
                 if detected in SUPPORTED_LANGS:
                     lang = detected
-                elif pref_lang in SUPPORTED_LANGS:
+                elif pref_lang in SUPPORTED_LANGS and not is_zh_interp:
                     progress("TRANSCRIBING", 36, f"检测到片头非目标语言，改用{_lang_label(pref_lang)}重新识别…")
                     asr_meta = {}
                     asr_lang = pref_lang
@@ -3570,6 +3590,25 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
                 beam_size=used_beam,
             )
             tracer.final_source = f"{ref.platform}_{engine}_asr ({used_model or lang})"
+        spoken_ms = sum(max(0, c.end_ms - c.start_ms) for c in cues)
+        if duration >= 60_000 and len(cues) <= 1 and (spoken_ms / duration) < 0.02:
+            raise asr.TranscriptionUnavailableError(
+                "未能从该视频中识别出足够的人声字幕（背景音乐过强或人声过弱），建议改用更高精度模型或手动导入字幕"
+            )
+        if isinstance(used_conf, (int, float)) and used_conf < 0.62 and (used_conf > 0.0 or bool(words)):
+            pct_conf = int(round(used_conf * 100))
+            low_conf_note = f"识别置信度偏低（{pct_conf}%），建议核对原声语言或切换更高精度模型"
+            if tracer:
+                if tracer.fallback_reason:
+                    tracer.fallback_reason = f"{tracer.fallback_reason}；LOW_CONFIDENCE: {low_conf_note}"
+                else:
+                    tracer.fallback_reason = f"LOW_CONFIDENCE: {low_conf_note}"
+                tracer.record(
+                    "TRANSCRIBING",
+                    provider=used_provider,
+                    status="warning",
+                    detail=low_conf_note,
+                )
         source = f"{ref.platform}_{engine}_asr@{used_model}" if used_model else f"{ref.platform}_{engine}_asr"
         timing = "asr"
     if lang not in SUPPORTED_LANGS:
@@ -3582,6 +3621,8 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
         if timing == "asr" and used_model
         else f"{ref.platform} · {len(sentences)} 句"
     )
+    if low_conf_note:
+        ver_summary = f"{ver_summary} · {low_conf_note}"
     bundle = TrackBundle(
         video_id=video["youtube_id"], course_lang=lang, language_code=lang, is_generated=timing == "asr",
         extractor_level=source, title=title, channel=channel, duration_ms=duration,
@@ -4048,6 +4089,8 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
         tracer.record("CANCELLED", status="cancelled", error_code="TASK_INTERRUPTED")
         if basic_saved:
             mark("ready", "基础字幕已保存，后续增强任务已取消", stage="partial", progress=100, error_code="", clear_job=True)
+        elif action == "retranscribe" and has_existing_sentences:
+            mark("ready", "已取消重新转写，原有字幕已保留", stage="completed", progress=100, error_code="", clear_job=True)
         else:
             mark("cancelled", "已取消字幕获取任务", stage="CANCELLED", progress=0, error_code="TASK_INTERRUPTED", clear_job=True)
     except Exception as e:
@@ -4058,6 +4101,8 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
         if basic_saved:
             # Never fail a course whose basic captions are already safely persisted!
             mark("ready", f"基础字幕已就绪，后台增强未完成（{code}），可稍后单独重试", stage="partial", progress=100, error_code="", clear_job=True)
+        elif action == "retranscribe" and has_existing_sentences:
+            mark("ready", f"重新转写失败，已保留原有字幕：{msg}", stage="completed", progress=100, error_code=code, clear_job=True)
         else:
             mark("failed", msg, stage="FAILED", progress=0, error_code=code, clear_job=True)
     finally:
@@ -4069,7 +4114,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             ).fetchone()
             if stuck and stuck["caption_state"] in ("fetching", "checking"):
                 now = utc_now()
-                if basic_saved:
+                if basic_saved or (action == "retranscribe" and has_existing_sentences):
                     conn.execute(
                         """
                         UPDATE main.videos

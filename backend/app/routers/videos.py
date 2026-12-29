@@ -491,12 +491,22 @@ def run_pipeline(video_id: int, payload: PipelineRunRequest, tasks: BackgroundTa
         row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
         if not row:
             raise HTTPException(404, "课程不存在")
-        if row["caption_state"] in ("fetching", "checking"):
+        preempting = payload.action == "retranscribe" or (payload.force and payload.asr_model is not None)
+        if row["caption_state"] in ("fetching", "checking") and not preempting:
             return {
                 "state": row["caption_state"],
                 "pipeline_stage": row["pipeline_stage"],
                 "pipeline_progress": row["pipeline_progress"],
             }
+        if payload.action == "retranscribe" and payload.asr_model is not None and payload.asr_model != "base":
+            from app.services import asr as asr_svc
+
+            if not asr_svc._cloud_provider() and not asr_svc._is_model_cached(payload.asr_model):
+                with asr_svc._MODEL_DOWNLOAD_LOCK:
+                    dl_state = (asr_svc._MODEL_DOWNLOAD_STATES.get(payload.asr_model) or {}).get("state")
+                if dl_state == "downloading":
+                    raise HTTPException(400, f"语音模型 {payload.asr_model} 正在后台下载中，请等待下载完成后再切换。")
+                raise HTTPException(400, f"语音模型 {payload.asr_model} 尚未下载，请先在「设置 → 字幕」中下载。")
         action = "full" if payload.action == "refetch_captions" else payload.action
         if payload.asr_model is not None:
             enqueue(conn, tasks, row, action=action, force=payload.force, asr_model=payload.asr_model)

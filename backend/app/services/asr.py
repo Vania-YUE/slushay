@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import difflib
+import gc
 import inspect
 import json
 import os
@@ -24,6 +25,7 @@ _MODEL_LOCK = threading.Lock()
 _MODELS: dict[str, Any] = {}
 _MODEL_DOWNLOAD_LOCK = threading.Lock()
 _MODEL_DOWNLOAD_STATES: dict[str, dict[str, Any]] = {}
+_MODEL_DOWNLOAD_CANCEL: set[str] = set()
 _HF_MIRROR_URL = "https://hf-mirror.com"
 _ASR_SETTING_KEY = "asr_settings"
 ASR_PROVIDER_MODES = ("local", "cloud", "auto")
@@ -76,10 +78,16 @@ _ASR_INITIAL_PROMPTS: dict[str, str] = {
 
 def _apply_hf_mirror() -> None:
     os.environ["HF_ENDPOINT"] = _HF_MIRROR_URL
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
     try:
         import huggingface_hub.constants as hf_constants
 
         hf_constants.ENDPOINT = _HF_MIRROR_URL
+        hf_constants.HUGGINGFACE_CO_URL_TEMPLATE = (
+            f"{_HF_MIRROR_URL}/{{repo_id}}/resolve/{{revision}}/{{filename}}"
+        )
+        if hasattr(hf_constants, "HF_HUB_DISABLE_XET"):
+            hf_constants.HF_HUB_DISABLE_XET = True
     except Exception:
         pass
     try:
@@ -94,7 +102,7 @@ def _apply_hf_mirror() -> None:
 def _is_huggingface_reachable(timeout: float = 4.0) -> bool:
     try:
         resp = httpx.head("https://huggingface.co", timeout=timeout, follow_redirects=False)
-        return resp.status_code < 500
+        return 200 <= resp.status_code < 400
     except Exception:
         return False
 
@@ -163,7 +171,12 @@ def _local_model_dir(size: str) -> Path | None:
     if bundled is not None:
         return bundled
     managed = get_db_path().parent / "whisper-models" / size
-    if (managed / "model.bin").is_file():
+    model_bin = managed / "model.bin"
+    if (
+        model_bin.is_file()
+        and model_bin.stat().st_size > 0
+        and (managed / "config.json").is_file()
+    ):
         return managed
     try:
         from huggingface_hub import try_to_load_from_cache
@@ -274,6 +287,42 @@ def _resolve_effective_beam_size(size: str, device: str, lang: str = "") -> int:
     return 3
 
 
+def _write_db_asr_settings(cfg: dict[str, Any]) -> None:
+    with get_conn(system=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings (user_id, key, value_json) VALUES (?, ?, ?)
+            ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json
+            """,
+            (ADMIN_ID, _ASR_SETTING_KEY, json.dumps(cfg, ensure_ascii=False)),
+        )
+
+
+def _cleanup_orphaned_tmp_dirs(models_root: Path, max_age_sec: int = 600) -> None:
+    if not models_root.exists():
+        return
+    with _MODEL_DOWNLOAD_LOCK:
+        active_tmps = {
+            str(st.get("tmp_dir"))
+            for st in _MODEL_DOWNLOAD_STATES.values()
+            if st.get("state") == "downloading" and st.get("tmp_dir")
+        }
+    now = time.time()
+    for pattern in (".*.tmp.*", ".stale.*", ".trash.*"):
+        for candidate in models_root.glob(pattern):
+            if not candidate.is_dir():
+                continue
+            if str(candidate) in active_tmps:
+                continue
+            if pattern == ".*.tmp.*":
+                try:
+                    if (now - candidate.stat().st_mtime) <= max_age_sec:
+                        continue
+                except OSError:
+                    continue
+            shutil.rmtree(candidate, ignore_errors=True)
+
+
 def _cleanup_other_downloaded_models(keep_size: str) -> list[dict[str, Any]]:
     """Remove other user-downloaded Whisper model directories to free disk space.
     Never deletes the bundled `base` model or the target `keep_size`.
@@ -288,9 +337,18 @@ def _cleanup_other_downloaded_models(keep_size: str) -> list[dict[str, Any]]:
         if not managed.exists():
             continue
         freed_mb = _dir_size_mb(managed)
-        shutil.rmtree(managed, ignore_errors=True)
         with _MODEL_LOCK:
-            _MODELS.pop(mid, None)
+            popped = _MODELS.pop(mid, None)
+        if popped is not None:
+            del popped
+            gc.collect()
+        trash = models_root / f".trash.{mid}.{uuid4().hex[:8]}"
+        try:
+            managed.replace(trash)
+        except OSError:
+            # Windows mmap/handle lock: leave directory intact rather than half-deleting config.json.
+            continue
+        shutil.rmtree(trash, ignore_errors=True)
         with _MODEL_DOWNLOAD_LOCK:
             _MODEL_DOWNLOAD_STATES.pop(mid, None)
         cleaned.append({"id": mid, "freed_mb": freed_mb})
@@ -300,14 +358,7 @@ def _cleanup_other_downloaded_models(keep_size: str) -> list[dict[str, Any]]:
         if db_cfg.get("model_size") in cleaned_ids:
             db_cfg["model_size"] = "base"
             try:
-                with get_conn(system=True) as conn:
-                    conn.execute(
-                        """
-                        INSERT INTO app_settings (user_id, key, value_json) VALUES (?, ?, ?)
-                        ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json
-                        """,
-                        (ADMIN_ID, _ASR_SETTING_KEY, json.dumps(db_cfg, ensure_ascii=False)),
-                    )
+                _write_db_asr_settings(db_cfg)
             except Exception:
                 pass
     return cleaned
@@ -397,8 +448,8 @@ def _build_model_item(size: str, active_model: str | None = None) -> dict[str, A
     else:
         state = "not_installed"
         progress = 0
-        message = ""
-    return {
+        message = str(dl.get("message") or "")
+    item = {
         "id": size,
         "label": spec["label"],
         "approx_size_mb": int(spec["approx_size_mb"]),
@@ -411,6 +462,29 @@ def _build_model_item(size: str, active_model: str | None = None) -> dict[str, A
         "progress": progress,
         "message": message,
     }
+    if dl.get("cleaned_models"):
+        item["cleaned_models"] = list(dl["cleaned_models"])
+    return item
+
+
+def cancel_model_download(size: str) -> dict[str, Any]:
+    size = str(size or "").strip()
+    if size not in ASR_MODEL_SPECS:
+        raise ValueError(f"不支持的语音识别模型：{size}")
+    tmp_dir_str: str | None = None
+    with _MODEL_DOWNLOAD_LOCK:
+        _MODEL_DOWNLOAD_CANCEL.add(size)
+        prev = _MODEL_DOWNLOAD_STATES.get(size) or {}
+        if prev.get("tmp_dir"):
+            tmp_dir_str = str(prev["tmp_dir"])
+        _MODEL_DOWNLOAD_STATES[size] = {
+            "state": "not_installed",
+            "progress": 0,
+            "message": "已取消下载",
+        }
+    if tmp_dir_str:
+        shutil.rmtree(Path(tmp_dir_str), ignore_errors=True)
+    return _build_model_item(size)
 
 
 def start_model_download(
@@ -425,6 +499,7 @@ def start_model_download(
     do_cleanup = _resolve_auto_cleanup() if cleanup_others is None else bool(cleanup_others)
     if _is_model_cached(size):
         with _MODEL_DOWNLOAD_LOCK:
+            _MODEL_DOWNLOAD_CANCEL.discard(size)
             _MODEL_DOWNLOAD_STATES[size] = {"state": "ready", "progress": 100, "message": "模型已就绪"}
         cleaned: list[dict[str, Any]] = []
         if activate:
@@ -443,6 +518,7 @@ def start_model_download(
             already = True
         else:
             already = False
+            _MODEL_DOWNLOAD_CANCEL.discard(size)
             _MODEL_DOWNLOAD_STATES[size] = {
                 "state": "downloading",
                 "progress": 5,
@@ -451,16 +527,36 @@ def start_model_download(
     if already:
         return _build_model_item(size)
 
-    cleaned_before: list[dict[str, Any]] = []
-    if do_cleanup:
-        cleaned_before = _cleanup_other_downloaded_models(keep_size=size)
+    def _is_download_cancelled() -> bool:
+        with _MODEL_DOWNLOAD_LOCK:
+            return size in _MODEL_DOWNLOAD_CANCEL
+
+    def _abort_cancelled(tmp_path: Path) -> None:
+        shutil.rmtree(tmp_path, ignore_errors=True)
+        with _MODEL_DOWNLOAD_LOCK:
+            _MODEL_DOWNLOAD_CANCEL.discard(size)
 
     def _worker() -> None:
         models_root = get_models_dir()
+        _cleanup_orphaned_tmp_dirs(models_root)
         target_dir = models_root / size
         tmp_dir = models_root / f".{size}.tmp.{uuid4().hex[:8]}"
         try:
+            if _is_download_cancelled():
+                _abort_cancelled(tmp_dir)
+                return
+            os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+            try:
+                import huggingface_hub.constants as hf_constants
+
+                if hasattr(hf_constants, "HF_HUB_DISABLE_XET"):
+                    hf_constants.HF_HUB_DISABLE_XET = True
+            except Exception:
+                pass
             with _MODEL_DOWNLOAD_LOCK:
+                if size in _MODEL_DOWNLOAD_CANCEL:
+                    _MODEL_DOWNLOAD_CANCEL.discard(size)
+                    return
                 _MODEL_DOWNLOAD_STATES[size] = {
                     "state": "downloading",
                     "progress": 10,
@@ -471,47 +567,128 @@ def start_model_download(
                 _apply_hf_mirror()
             from faster_whisper import download_model
 
-            repo_or_size = str(ASR_MODEL_SPECS[size]["repo"])
-            tmp_dir.mkdir(parents=True, exist_ok=True)
-            with _MODEL_DOWNLOAD_LOCK:
-                _MODEL_DOWNLOAD_STATES[size] = {
-                    "state": "downloading",
-                    "progress": 20,
-                    "message": f"正在下载 {size} 模型（约 {ASR_MODEL_SPECS[size]['approx_size_mb']} MB）…",
-                    "tmp_dir": str(tmp_dir),
-                }
-            try:
-                download_model(repo_or_size, output_dir=str(tmp_dir))
-            except Exception:
-                if not os.environ.get("HF_ENDPOINT"):
-                    _apply_hf_mirror()
+            spec = ASR_MODEL_SPECS[size]
+            candidate_repos = [str(spec["repo"])]
+            for alt in spec.get("alt_repos", ()):
+                alt_s = str(alt).strip()
+                if alt_s and alt_s not in candidate_repos:
+                    candidate_repos.append(alt_s)
+
+            last_exc: Exception | None = None
+            downloaded_ok = False
+            for idx, repo_or_size in enumerate(candidate_repos):
+                if _is_download_cancelled():
+                    _abort_cancelled(tmp_dir)
+                    return
+                if idx > 0 and tmp_dir.exists():
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                tmp_dir.mkdir(parents=True, exist_ok=True)
+                with _MODEL_DOWNLOAD_LOCK:
+                    if size in _MODEL_DOWNLOAD_CANCEL:
+                        _MODEL_DOWNLOAD_CANCEL.discard(size)
+                        shutil.rmtree(tmp_dir, ignore_errors=True)
+                        return
+                    _MODEL_DOWNLOAD_STATES[size] = {
+                        "state": "downloading",
+                        "progress": 20,
+                        "message": f"正在下载 {size} 模型（约 {spec['approx_size_mb']} MB）…",
+                        "tmp_dir": str(tmp_dir),
+                    }
+                try:
                     download_model(repo_or_size, output_dir=str(tmp_dir))
-                else:
-                    raise
-            if not (tmp_dir / "model.bin").is_file():
-                raise RuntimeError("模型下载完成但缺少 model.bin")
+                except Exception as exc:
+                    if _is_download_cancelled():
+                        _abort_cancelled(tmp_dir)
+                        return
+                    if not os.environ.get("HF_ENDPOINT"):
+                        _apply_hf_mirror()
+                        try:
+                            download_model(repo_or_size, output_dir=str(tmp_dir))
+                        except Exception as exc_mirror:
+                            last_exc = exc_mirror
+                            continue
+                    else:
+                        last_exc = exc
+                        continue
+
+                if _is_download_cancelled():
+                    _abort_cancelled(tmp_dir)
+                    return
+                model_bin = tmp_dir / "model.bin"
+                if model_bin.is_file() and model_bin.stat().st_size > 0 and (tmp_dir / "config.json").is_file():
+                    downloaded_ok = True
+                    break
+                last_exc = RuntimeError("模型下载完成但缺少 model.bin 或 config.json")
+
+            if not downloaded_ok:
+                raise last_exc or RuntimeError("模型下载失败")
+
+            if _is_download_cancelled():
+                _abort_cancelled(tmp_dir)
+                return
+
             with _MODEL_DOWNLOAD_LOCK:
+                if size in _MODEL_DOWNLOAD_CANCEL:
+                    _MODEL_DOWNLOAD_CANCEL.discard(size)
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                    return
                 _MODEL_DOWNLOAD_STATES[size] = {
                     "state": "downloading",
                     "progress": 95,
                     "message": "正在校验并安装模型…",
                 }
+
+            stale_dir: Path | None = None
             if target_dir.exists():
-                shutil.rmtree(target_dir, ignore_errors=True)
+                stale_dir = models_root / f".stale.{size}.{uuid4().hex[:8]}"
+                try:
+                    target_dir.replace(stale_dir)
+                except OSError:
+                    stale_dir = None
+                    shutil.rmtree(target_dir, ignore_errors=True)
             tmp_dir.replace(target_dir)
+            if stale_dir is not None:
+                shutil.rmtree(stale_dir, ignore_errors=True)
+            for p in models_root.glob(".stale.*"):
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+
             with _MODEL_LOCK:
                 _MODELS.pop(size, None)
+
+            cleaned: list[dict[str, Any]] = []
+            if do_cleanup:
+                cleaned = _cleanup_other_downloaded_models(keep_size=size)
             if activate:
-                save_asr_settings(model_size=size)
+                if cleanup_others is False:
+                    updated_cfg = dict(_read_db_asr_settings())
+                    updated_cfg["model_size"] = size
+                    _write_db_asr_settings(updated_cfg)
+                else:
+                    res = save_asr_settings(model_size=size)
+                    if not cleaned:
+                        cleaned = list(res.get("cleaned_models") or [])
+
+            ready_msg = "下载完成，已就绪"
+            if cleaned:
+                ids = "、".join(str(c["id"]) for c in cleaned)
+                freed_total = round(sum(float(c.get("freed_mb") or 0.0) for c in cleaned), 1)
+                ready_msg = f"下载完成，已就绪（已清理旧模型 {ids}，释放 {freed_total} MB）"
             with _MODEL_DOWNLOAD_LOCK:
-                _MODEL_DOWNLOAD_STATES[size] = {
+                ready_state: dict[str, Any] = {
                     "state": "ready",
                     "progress": 100,
-                    "message": "下载完成，已就绪",
+                    "message": ready_msg,
                 }
+                if cleaned:
+                    ready_state["cleaned_models"] = cleaned
+                _MODEL_DOWNLOAD_STATES[size] = ready_state
         except Exception as exc:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             with _MODEL_DOWNLOAD_LOCK:
+                if size in _MODEL_DOWNLOAD_CANCEL:
+                    _MODEL_DOWNLOAD_CANCEL.discard(size)
+                    return
                 _MODEL_DOWNLOAD_STATES[size] = {
                     "state": "error",
                     "progress": 0,
@@ -519,10 +696,7 @@ def start_model_download(
                 }
 
     threading.Thread(target=_worker, daemon=True, name=f"whisper-dl-{size}").start()
-    item = _build_model_item(size)
-    if cleaned_before:
-        item["cleaned_models"] = cleaned_before
-    return item
+    return _build_model_item(size)
 
 
 def delete_asr_model(size: str) -> dict[str, Any]:
@@ -531,11 +705,19 @@ def delete_asr_model(size: str) -> dict[str, Any]:
         raise ValueError(f"不支持的语音识别模型：{size}")
     if size == "base" and _bundled_model("base") is not None:
         raise ValueError("内置 Base 模型不可删除")
+    with _MODEL_LOCK:
+        popped = _MODELS.pop(size, None)
+    if popped is not None:
+        del popped
+        gc.collect()
     managed = get_db_path().parent / "whisper-models" / size
     if managed.exists():
-        shutil.rmtree(managed, ignore_errors=True)
-    with _MODEL_LOCK:
-        _MODELS.pop(size, None)
+        trash = managed.parent / f".trash.{size}.{uuid4().hex[:8]}"
+        try:
+            managed.replace(trash)
+            shutil.rmtree(trash, ignore_errors=True)
+        except OSError:
+            shutil.rmtree(managed, ignore_errors=True)
     with _MODEL_DOWNLOAD_LOCK:
         _MODEL_DOWNLOAD_STATES.pop(size, None)
     if _read_db_asr_settings().get("model_size") == size:
@@ -627,21 +809,35 @@ def get_whisper_model(model_size: str | None = None):
         # contend heavily on hybrid laptop CPUs.
         cores = os.cpu_count() or 4
         threads = min(cores, 4 if cores <= 16 else 8)
+        def _init_whisper(dev: str, ctype: str):
+            if local_dir is not None:
+                try:
+                    return WhisperModel(
+                        model_path,
+                        device=dev,
+                        compute_type=ctype,
+                        cpu_threads=threads,
+                        local_files_only=True,
+                    )
+                except TypeError:
+                    return WhisperModel(model_path, device=dev, compute_type=ctype, cpu_threads=threads)
+            return WhisperModel(model_path, device=dev, compute_type=ctype, cpu_threads=threads)
+
         last_exc: Exception | None = None
         try:
-            model = WhisperModel(model_path, device=device, compute_type=compute_type, cpu_threads=threads)
+            model = _init_whisper(device, compute_type)
         except Exception as exc:
             last_exc = exc
             model = None
             if device != "cpu":
                 try:
-                    model = WhisperModel(model_path, device="cpu", compute_type="int8", cpu_threads=threads)
+                    model = _init_whisper("cpu", "int8")
                 except Exception as exc_cpu:
                     last_exc = exc_cpu
             if model is None and is_remote and not os.environ.get("HF_ENDPOINT"):
                 _apply_hf_mirror()
                 try:
-                    model = WhisperModel(model_path, device="cpu", compute_type="int8", cpu_threads=threads)
+                    model = _init_whisper("cpu", "int8")
                 except Exception as exc_mirror:
                     last_exc = exc_mirror
             if model is None:
@@ -650,9 +846,9 @@ def get_whisper_model(model_size: str | None = None):
         return model
 
 
-def warm_bundled_model() -> None:
+def warm_bundled_model(model_size: str | None = None) -> None:
     # Overlap local model loading with audio download, never initiate a download here.
-    size = _resolve_model_size()
+    size = _resolve_model_size(model_size)
     if size in _MODELS or not _is_model_cached(size) or _cloud_provider():
         return
 
@@ -859,6 +1055,7 @@ def _speech_blocks(frames, cancel_check):
     pending = []
     count = 0
     threshold = 40 * 16000
+    max_block = 240 * 16000
     for frame in frames:
         if cancel_check and cancel_check():
             raise InterruptedError("cancelled")
@@ -882,7 +1079,15 @@ def _speech_blocks(frames, cancel_check):
         boundaries = [0, *(t for span in speech for t in (span["start"], span["end"])), len(samples)]
         gap = next(((a+b)//2 for a, b in zip(boundaries[::2], boundaries[1::2]) if b-a >= 6400), None)
         if gap is None:
-            threshold += 9 * 16000
+            if count >= max_block:
+                audio = np.concatenate(pending)
+                pending = []
+                yield audio
+                del audio
+                count = 0
+                threshold = 120 * 16000
+                continue
+            threshold = min(max_block, threshold + 9 * 16000)
             continue
         cut = (count - len(samples) + gap) // 16 * 16
         audio = np.concatenate(pending)
@@ -928,13 +1133,27 @@ def _coalesce_whisper_segment_words(seg_words) -> list[tuple[str, int, int, floa
             continue
         avg_p = sum(probs_list) / len(probs_list)
         out.append((cleaned, ws, max(ws + 80, we), avg_p))
+    # Intro VAD splice guard: if word 0 is anchored before a >=4s non-speech intro
+    # gap inside the same segment (e.g. "Let's" at 0.0-1.48s then "talk" at 16.36s),
+    # re-anchor word 0 directly before word 1.
+    if len(out) >= 2 and (out[1][1] - out[0][2]) >= 4000:
+        w0_txt, w0_start, w0_end, w0_prob = out[0]
+        new_end = max(0, out[1][1] - 40)
+        new_dur = min(600, max(120, w0_end - w0_start))
+        new_start = max(0, new_end - new_dur)
+        out[0] = (w0_txt, new_start, max(new_start + 80, new_end), w0_prob)
     return out
 
 
 def _review_memory_available() -> bool:
-    """Avoid paging in a second model under Windows memory pressure."""
+    """Avoid paging in a second model under memory pressure."""
     if os.name != "nt":
-        return True
+        try:
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            phys_pages = os.sysconf("SC_PHYS_PAGES")
+            return (page_size * phys_pages) >= 12 * 1024**3
+        except (AttributeError, OSError, ValueError):
+            return False
     import ctypes
 
     class MemoryStatus(ctypes.Structure):
@@ -1056,7 +1275,8 @@ def transcribe_audio_with_whisper(
     if progress_cb:
         progress_cb(8, f"模型已就绪，正在解码首段音轨 ({size})…")
     # Decode via PyAV directly (av==19.1.0 lacks av.open(..., metadata_errors=...) expected by faster-whisper 1.2.1)
-    if preview_cb and duration_ms >= 180000:
+    used_streaming_blocks = bool(preview_cb and duration_ms >= 180000)
+    if used_streaming_blocks:
         blocks = _speech_blocks(_audio_frames(audio_path), cancel_check)
     else:
         blocks = iter([_decode_audio_window(audio_path, 0, None)])
@@ -1083,6 +1303,7 @@ def transcribe_audio_with_whisper(
         "compression_ratio_threshold": 2.4,
         "no_speech_threshold": 0.6,
         "repetition_penalty": 1.05,
+        "hallucination_silence_threshold": 2.0,
     }
     prompt = _ASR_INITIAL_PROMPTS.get(lang)
     if prompt:
@@ -1120,10 +1341,10 @@ def transcribe_audio_with_whisper(
     detected = ""
     est_dur_ms = duration_ms or pcm_dur_ms
 
-    def timeline():
+    def timeline(first_block, rest_blocks):
         nonlocal detected
         offset = 0
-        block = pcm
+        block = first_block
         while block is not None:
             if cancel_check and cancel_check():
                 raise InterruptedError("cancelled")
@@ -1137,62 +1358,105 @@ def transcribe_audio_with_whisper(
                         options["language"] = detected
                 yield offset, block, segment
             offset += round(len(block) / 16)
-            block = next(blocks, None)
+            block = next(rest_blocks, None)
 
-    cues: list[ParsedCue] = []
-    words: list[TimedWord] = []
-    candidates = []
-    last_reported = -1
+    last_reported = 11
     last_report_ts = time.monotonic()
 
-    for offset, block, seg in timeline():
-        if cancel_check and cancel_check():
-            raise InterruptedError("cancelled")
-        text = clean_caption_text(seg.text or "")
-        if not text:
-            continue
-        s_ms = offset + max(0, round(seg.start * 1000))
-        e_ms = max(s_ms + 150, offset + round(seg.end * 1000))
-        cues.append(ParsedCue(cue_index=len(cues), start_ms=s_ms, end_ms=e_ms, text=text))
+    def _run_pass(first_block, rest_blocks):
+        nonlocal last_reported, last_report_ts
+        pass_cues: list[ParsedCue] = []
+        pass_words: list[TimedWord] = []
+        pass_candidates = []
+        for offset, block, seg in timeline(first_block, rest_blocks):
+            if cancel_check and cancel_check():
+                raise InterruptedError("cancelled")
+            text = clean_caption_text(seg.text or "")
+            if not text:
+                continue
+            s_ms = offset + max(0, round(seg.start * 1000))
+            e_ms = max(s_ms + 150, offset + round(seg.end * 1000))
 
-        if preview_cb is not None:
-            preview_cb(cues[-1])
+            seg_words = getattr(seg, "words", None) or []
+            coalesced = _coalesce_whisper_segment_words(seg_words) if seg_words else []
+            if coalesced and (offset + coalesced[0][1]) - s_ms >= 3000 and (offset + coalesced[0][1]) < e_ms:
+                s_ms = offset + coalesced[0][1]
+                e_ms = max(s_ms + 150, e_ms)
 
-        seg_words = getattr(seg, "words", None) or []
-        if seg_words:
-            lo = len(words)
-            for w_txt, ws, we, prob in _coalesce_whisper_segment_words(seg_words):
-                ws += offset
-                we += offset
-                if words and ws <= words[-1].start_ms:
-                    ws = words[-1].start_ms + 30
-                    we = max(ws + 80, we)
-                if words:
-                    words[-1].end_ms = min(words[-1].end_ms, ws)
-                words.append(
-                    TimedWord(
-                        text=w_txt,
-                        start_ms=ws,
-                        end_ms=we,
-                        timing_source="asr",
-                        confidence=round(prob, 3),
+            pass_cues.append(ParsedCue(cue_index=len(pass_cues), start_ms=s_ms, end_ms=e_ms, text=text))
+
+            if preview_cb is not None:
+                preview_cb(pass_cues[-1])
+
+            if coalesced:
+                lo = len(pass_words)
+                for w_txt, ws, we, prob in coalesced:
+                    ws += offset
+                    we += offset
+                    if pass_words and ws <= pass_words[-1].start_ms:
+                        ws = pass_words[-1].start_ms + 30
+                        we = max(ws + 80, we)
+                    if pass_words:
+                        pass_words[-1].end_ms = min(pass_words[-1].end_ms, ws)
+                    pass_words.append(
+                        TimedWord(
+                            text=w_txt,
+                            start_ms=ws,
+                            end_ms=we,
+                            timing_source="asr",
+                            confidence=round(prob, 3),
+                        )
                     )
-                )
 
-            if model_size is None and size == "small" and len(words) - lo >= 3 and 1000 <= e_ms - s_ms <= 12000:
-                confidence = statistics.mean(w.confidence for w in words[lo:])
-                if confidence < .68 and words[lo].start_ms >= s_ms and words[-1].end_ms <= e_ms:
-                    clip = block[(s_ms-offset)*16:(e_ms-offset)*16]
-                    candidates.append((confidence, len(cues)-1, lo, len(words), clip.copy() if hasattr(clip, "copy") else clip))
-                    candidates = sorted(candidates)[:3]
+                if model_size is None and size == "small" and len(pass_words) - lo >= 3 and 1000 <= e_ms - s_ms <= 12000:
+                    confidence = statistics.mean(w.confidence for w in pass_words[lo:])
+                    if confidence < .68 and pass_words[lo].start_ms >= s_ms and pass_words[-1].end_ms <= e_ms:
+                        clip = block[(s_ms-offset)*16:(e_ms-offset)*16]
+                        pass_candidates.append((confidence, len(pass_cues)-1, lo, len(pass_words), clip.copy() if hasattr(clip, "copy") else clip))
+                        pass_candidates = sorted(pass_candidates)[:3]
 
-        if progress_cb and est_dur_ms > 0:
-            pct = min(98, max(5, int((e_ms / est_dur_ms) * 100)))
-            now_ts = time.monotonic()
-            if pct > last_reported or (now_ts - last_report_ts) >= 4.0:
-                last_reported = max(last_reported, pct)
-                last_report_ts = now_ts
-                progress_cb(pct, f"本地语音识别中 ({size} · {pct}%)…")
+            if progress_cb and est_dur_ms > 0:
+                pct = min(98, max(12, 12 + int((e_ms / est_dur_ms) * 86)))
+                now_ts = time.monotonic()
+                if pct > last_reported or (now_ts - last_report_ts) >= 4.0:
+                    last_reported = max(last_reported, pct)
+                    last_report_ts = now_ts
+                    progress_cb(last_reported, f"本地语音识别中 ({size} · {last_reported}%)…")
+        return pass_cues, pass_words, pass_candidates
+
+    cues, words, candidates = _run_pass(pcm, blocks)
+
+    # Heavy BGM / quiet speech low-yield fallback: retry once with vad_filter=False
+    spoken_ms = sum(max(0, c.end_ms - c.start_ms) for c in cues)
+    low_yield = (not cues) or (len(cues) <= 2 and (spoken_ms / max(1, est_dur_ms)) < 0.05)
+    if (
+        est_dur_ms >= 30_000
+        and low_yield
+        and options.get("vad_filter") is True
+        and not (cancel_check and cancel_check())
+    ):
+        retry_pcm = None
+        if used_streaming_blocks:
+            if isinstance(audio_path, Path):
+                try:
+                    retry_pcm = _decode_audio_window(audio_path, 0, 600_000 if est_dur_ms > 600_000 else None)
+                except Exception:
+                    retry_pcm = None
+        else:
+            max_samples = 600 * 16000
+            retry_pcm = pcm[:max_samples] if len(pcm) > max_samples else pcm
+        if retry_pcm is not None and len(retry_pcm) >= 1600:
+            last_reported = max(last_reported, 14)
+            if progress_cb:
+                progress_cb(last_reported, f"检测到强背景音乐或轻声人声，自动关闭静音过滤重试 ({size})…")
+            options["vad_filter"] = False
+            if lang == "auto":
+                detected = ""
+                if "language" in options:
+                    options["language"] = None
+            retry_cues, retry_words, retry_candidates = _run_pass(retry_pcm, iter(()))
+            if len(retry_words) > len(words) or len(retry_cues) > len(cues):
+                cues, words, candidates = retry_cues, retry_words, retry_candidates
 
     if candidates and model_size is None:
         del model

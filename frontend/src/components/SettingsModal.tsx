@@ -302,6 +302,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleCancelAsrModelDownload = async (size: AsrModelSize) => {
+    setError('');
+    setAsrNotice('');
+    setAsrBusy(true);
+    try {
+      await api.cancelAsrModelDownload(size);
+      const next = await api.getAsrSettings();
+      setAsrSettings(next);
+      setAsrNotice(`已取消下载 ${size} 模型`);
+    } finally {
+      setAsrBusy(false);
+    }
+  };
+
   const handleToggleAutoCleanupModels = async (enabled: boolean) => {
     setError('');
     setAsrNotice('');
@@ -908,9 +922,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             当前使用
                           </span>
                         ) : m.state === 'downloading' ? (
-                          <span className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
-                            {Math.round(m.progress || 0)}%
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
+                              {Math.round(m.progress || 0)}%
+                            </span>
+                            <button
+                              type="button"
+                              disabled={asrBusy}
+                              onClick={() => handleCancelAsrModelDownload(m.id).catch(report)}
+                              className="px-2 py-0.5 rounded border text-[11px] cursor-pointer disabled:opacity-50"
+                              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                            >
+                              取消
+                            </button>
+                          </div>
                         ) : m.installed ? (
                           <button
                             type="button"
@@ -952,7 +977,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {asrSettings && (
                   <label className="flex items-center justify-between gap-2 pt-1 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                    <span>切换或下载新模型时，自动清理旧的已下载模型（保留内置 Base，节省空间）</span>
+                    <span>新模型下载完成或切换后，自动清理旧的已下载模型（保留内置 Base，节省空间）</span>
                     <input
                       type="checkbox"
                       disabled={asrBusy}

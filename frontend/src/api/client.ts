@@ -266,6 +266,8 @@ export const api = {
       }`,
       { method: 'POST' },
     ),
+  cancelAsrModelDownload: (size: AsrModelSize) =>
+    request<AsrModelItem>(`/api/system/asr-models/${encodeURIComponent(size)}/cancel`, { method: 'POST' }),
   deleteAsrModel: (size: AsrModelSize) =>
     request<AsrModelItem>(`/api/system/asr-models/${encodeURIComponent(size)}`, { method: 'DELETE' }),
   getSystemReadiness: () => request<SystemReadinessStatus>('/api/system/readiness', { cache: 'no-store' }),

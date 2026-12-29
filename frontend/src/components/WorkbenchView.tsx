@@ -2425,9 +2425,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     setSwitchingModel(true);
     const prevHeartbeat = video.caption_heartbeat_at || '';
     try {
+      await api.runPipelineAction(video.id, 'retranscribe', true, { asr_model: targetModel });
       const updated = await api.updateAsrSettings({ model_size: targetModel });
       setAsrSwitchStatus(updated);
-      await api.runPipelineAction(video.id, 'retranscribe', true, { asr_model: targetModel });
       lastSeenTranslatedRef.current = -1;
       await loadData(true);
       armGrace('handoff', 10000, 'refetch', prevHeartbeat);
@@ -3945,7 +3945,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               ? pollError
                 ? '服务连接中断，正在重连…'
                 : liveCues?.length
-                  ? '后台转写中 · 已识别至 ' + formatMs(liveCues[liveCues.length - 1].end_ms)
+                  ? `后台转写中 · 已识别至 ${formatMs(liveCues[liveCues.length - 1].end_ms)}${
+                      video.caption_message && (video.caption_message.includes('复核') || video.caption_message.includes('重试'))
+                        ? ` · ${video.caption_message}`
+                        : ''
+                    }${elapsedSec > 0 ? ` · ${elapsedSec}s` : ''}`
                   : `${video.caption_message || stageLabelMap[stage] || '正在自动处理课程…'}${elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ''}`
               : enhancing
                 ? pollError
@@ -4008,7 +4012,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             const finalSourceName = video.caption_diagnostics?.final_source || '';
             const asrModelUsed = video.caption_diagnostics?.asr_model || '';
             const asrAvgConf = video.caption_diagnostics?.asr_avg_confidence;
-            const isAsrCaption = finalSourceName.includes('asr');
+            const isAsrCaption = finalSourceName.includes('asr') || Boolean(asrModelUsed);
             const isLowPrecisionAsr =
               isAsrCaption &&
               (asrModelUsed === 'base' ||
