@@ -85,6 +85,8 @@ jobs:
           name: slushay-windows-installers-${{ steps.meta.outputs.version }}
           path: |
             packaging/windows/dist/*.exe
+            packaging/windows/dist/Slushay-AppPatch-*.zip
+            packaging/windows/dist/patch-manifest.json
             packaging/windows/dist/SHA256SUMS.txt
           retention-days: 30
 
@@ -120,7 +122,12 @@ jobs:
             $existingNames = (($existingJson | ConvertFrom-Json).assets | ForEach-Object { $_.name })
           }
           $files = Get-ChildItem "packaging/windows/dist" -File | Where-Object {
-            ($_.Name -like "*.exe" -or $_.Name -eq "SHA256SUMS.txt") -and ($existingNames -notcontains $_.Name)
+            (
+              $_.Name -like "*.exe" -or
+              $_.Name -like "Slushay-AppPatch-*.zip" -or
+              $_.Name -eq "patch-manifest.json" -or
+              $_.Name -eq "SHA256SUMS.txt"
+            ) -and ($existingNames -notcontains $_.Name)
           }
           if ($files) {
             gh release upload $tag ($files.FullName)

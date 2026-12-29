@@ -38,8 +38,9 @@ OutputDir={#OutDir}
 OutputBaseFilename=Slushay-Setup-{#AppVersion}-{#Variant}
 SetupIconFile={#StageDir}\slushay.ico
 UninstallDisplayIcon={app}\slushay.ico
-Compression=lzma2/max
-SolidCompression=yes
+Compression=lzma2/fast
+LZMANumBlockThreads=4
+SolidCompression=no
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -59,7 +60,13 @@ Name: "desktopicon"; Description: "Create a Desktop shortcut / 创建桌面快�
 [Files]
 ; Older --stop kills the installer itself (taskkill /T). Run the new stop code before replacing files.
 Source: "{#StageDir}\launcher\slushay_desktop.py"; DestName: "stop_upgrade.py"; Flags: dontcopy
+#if Variant == "Full"
+; Whisper model weights (~138 MB) are high-entropy and practically incompressible; store raw to speed up builds & installs.
+Source: "{#StageDir}\data\whisper-base\model.bin"; DestDir: "{app}\data\whisper-base"; Flags: ignoreversion nocompression
+Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "__pycache__,*.pyc,data\whisper-base\model.bin"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
 Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "__pycache__,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 #if Variant == "Full"
 [InstallDelete]

@@ -27,27 +27,42 @@ export interface RestartingFeedback {
   message: string;
 }
 
+export function formatUpdateSize(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  const mb = bytes / (1024 * 1024);
+  return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
+}
+
 export function computeRestartingFeedback(
   elapsedMs: number,
   serverOffline: boolean,
   baseProgress: number,
   targetVersion: string,
+  updateKind?: 'patch' | 'full' | '',
 ): RestartingFeedback {
   const safeBase = Math.max(92, Math.min(98, Math.round(baseProgress || 92)));
   const verLabel = targetVersion ? `v${targetVersion}` : '新版本';
+  const isPatch = updateKind === 'patch';
   if (!serverOffline) {
     const bump = Math.min(3, Math.floor(Math.max(0, elapsedMs) / 4000));
     const progress = Math.min(95, Math.max(safeBase, 92 + bump));
     return {
       progress,
-      message: `正在后台静默安装 ${verLabel}（无需操作，完成后自动刷新）…`,
+      message: isPatch
+        ? `正在快速应用增量更新 ${verLabel}（几秒后自动刷新）…`
+        : `正在后台静默安装 ${verLabel}（无需操作，完成后自动刷新）…`,
     };
   }
   const bump = Math.min(2, Math.floor(Math.max(0, elapsedMs) / 5000));
   const progress = Math.min(98, Math.max(safeBase, 96 + bump));
   return {
     progress,
-    message: `正在安装 ${verLabel} 并替换程序文件…`,
+    message: isPatch
+      ? `正在替换 ${verLabel} 程序文件并重启服务…`
+      : `正在安装 ${verLabel} 并替换程序文件…`,
   };
 }
 
@@ -235,22 +250,24 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
             // ignore transient errors while installer stops the old server
           }
         }
-        // Old server still shutting down while Inno Setup unpacks in background
+        // Old server still shutting down while Inno Setup or patch applier unpacks in background
         const fb = computeRestartingFeedback(
           elapsed,
           false,
           statusRef.current?.progress ?? 92,
           targetVersion,
+          statusRef.current?.update_kind,
         );
         pushProgress(fb.progress, fb.message);
       } catch {
-        // Expected while /VERYSILENT replaces files and starts the new backend
+        // Expected while /VERYSILENT or patch applier replaces files and starts the new backend
         if (offlineSince === null) offlineSince = Date.now();
         const fb = computeRestartingFeedback(
           Date.now() - offlineSince,
           true,
           statusRef.current?.progress ?? 96,
           targetVersion,
+          statusRef.current?.update_kind,
         );
         pushProgress(fb.progress, fb.message);
       }
@@ -317,6 +334,8 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
 
   const errMsg = localError || status.error;
   const highlight = extractReleaseHighlight(status.release_notes);
+  const sizeLabel = formatUpdateSize(status.asset_size);
+  const patchTag = status.update_kind === 'patch' && sizeLabel ? `增量更新 ${sizeLabel}` : '';
 
   return (
     <aside
@@ -349,9 +368,13 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
                 ? status.message || `新版本 v${targetVersion} 已准备就绪，重启页面即可生效`
                 : isActive
                   ? status.message || '正在下载并准备安装更新…'
-                  : highlight
-                    ? `当前 v${status.current_version} · ${highlight}`
-                    : `发现新版本 v${status.latest_version}（当前 v${status.current_version}），建议立即更新`}
+                  : !status.can_auto_update && status.message
+                    ? status.message
+                    : highlight
+                      ? `当前 v${status.current_version}${patchTag ? ` · ${patchTag}` : ''} · ${highlight}`
+                      : patchTag
+                        ? `发现新版本 v${status.latest_version}（当前 v${status.current_version} · ${patchTag}），建议立即更新`
+                        : `发现新版本 v${status.latest_version}（当前 v${status.current_version}），建议立即更新`}
           </span>
         </div>
 

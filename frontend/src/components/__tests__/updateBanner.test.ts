@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeRestartingFeedback, getUpdatePillLabel, isUpdateVisible } from '../UpdateBanner';
+import { computeRestartingFeedback, formatUpdateSize, getUpdatePillLabel, isUpdateVisible } from '../UpdateBanner';
 import type { AppUpdateStatus } from '../../types';
 
 function makeStatus(overrides: Partial<AppUpdateStatus> = {}): AppUpdateStatus {
@@ -68,5 +68,27 @@ describe('UpdateBanner & UpdateHeaderPill visibility', () => {
     expect(getUpdatePillLabel(makeStatus({ state: 'error', progress: 0, error: 'timeout' }), false, false)).toBe(
       '更新至 v1.0.7',
     );
+  });
+
+  it('formats update asset sizes cleanly for KB, MB, and invalid values', () => {
+    expect(formatUpdateSize(0)).toBe('');
+    expect(formatUpdateSize(-100)).toBe('');
+    expect(formatUpdateSize(undefined)).toBe('');
+    expect(formatUpdateSize(512 * 1024)).toBe('512 KB');
+    expect(formatUpdateSize(Math.round(5.6 * 1024 * 1024))).toBe('5.6 MB');
+    expect(formatUpdateSize(135 * 1024 * 1024)).toBe('135 MB');
+  });
+
+  it('uses fast incremental patch wording when updateKind is patch while keeping full wording intact', () => {
+    const patchOnline = computeRestartingFeedback(0, false, 92, '1.0.13', 'patch');
+    const patchOffline = computeRestartingFeedback(2000, true, patchOnline.progress, '1.0.13', 'patch');
+    expect(patchOnline.progress).toBe(92);
+    expect(patchOnline.message).toContain('快速应用增量更新');
+    expect(patchOnline.message).toContain('v1.0.13');
+    expect(patchOffline.progress).toBeGreaterThanOrEqual(96);
+    expect(patchOffline.message).toContain('替换 v1.0.13 程序文件');
+
+    const fullOnline = computeRestartingFeedback(0, false, 92, '1.0.13', 'full');
+    expect(fullOnline.message).toContain('后台静默安装');
   });
 });

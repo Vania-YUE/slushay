@@ -33,7 +33,7 @@ def test_bilibili_download_video_uses_wbi_progressive_mp4_without_ffmpeg(tmp_pat
 
     def fake_json(url, params, proxy):
         calls.append((url, dict(params)))
-        assert params.get("fnval") == 0
+        assert params.get("fnval") == 1
         assert params.get("try_look") == 1
         return {
             "code": 0,
@@ -47,8 +47,9 @@ def test_bilibili_download_video_uses_wbi_progressive_mp4_without_ffmpeg(tmp_pat
             },
         }
 
-    def fake_download(urls, dest: Path, referer: str, proxy: str):
+    def fake_download(urls, dest: Path, referer: str, proxy: str, *, require_mp4: bool = False):
         assert "bilibili.com/video/BV1test000001" in referer
+        assert require_mp4 is True
         dest.write_bytes(b"\x00\x00\x00\x20ftypmp42" + b"0" * 2048)
         return dest
 

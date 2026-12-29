@@ -5,16 +5,19 @@ import hashlib
 import hmac
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
+import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit
+import zipfile
 
 import httpx
 
@@ -28,7 +31,29 @@ _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", re.I)
 _ALLOWED_DOWNLOAD_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
 
 _STATE_LOCK = threading.Lock()
-_CACHE: dict[str, Any] = {"fetched_at": 0.0, "release": None}
+_CACHE: dict[str, Any] = {
+    "fetched_at": 0.0,
+    "release": None,
+    "patch_manifest_url": "",
+    "patch_manifest": None,
+    "patch_manifest_fetched_at": 0.0,
+}
+_PATCH_ALLOWED_DIR_PREFIXES = (
+    "backend/app/",
+    "frontend/dist/",
+    "launcher/",
+)
+_PATCH_ALLOWED_EXACT_FILES = frozenset(
+    {
+        "backend/scripts/build_ru_stress_lexicon.py",
+        "LICENSE",
+        "COMMERCIAL_LICENSE.md",
+        "THIRD_PARTY_LICENSES.md",
+        "README.md",
+        "README.zh-CN.md",
+        "patch_manifest.json",
+    }
+)
 _JOB_STATE: dict[str, Any] = {
     "state": "idle",  # idle | downloading | verifying | installing | restarting | done | error
     "progress": 0,
@@ -150,13 +175,31 @@ def get_runtime_install_info() -> dict[str, Any]:
     if not parse_semver(version):
         version = normalize_version(APP_VERSION)
 
+    deps_hash = str(os.environ.get("SLUSHAY_DEPS_HASH") or meta.get("deps_hash") or "").strip().lower()
+    raw_patch_schema = os.environ.get("SLUSHAY_PATCH_SCHEMA")
+    if raw_patch_schema is None:
+        raw_patch_schema = meta.get("patch_schema")
+    try:
+        patch_schema = int(raw_patch_schema or 0)
+    except (TypeError, ValueError):
+        patch_schema = 0
+
     can_auto_update = install_mode in ("windows_installer", "git_source")
     return {
         "current_version": version,
         "install_mode": install_mode,
         "variant": variant,
         "can_auto_update": can_auto_update,
+        "deps_hash": deps_hash,
+        "patch_schema": patch_schema,
     }
+
+
+def _get_patch_applier_path() -> Path:
+    override = (os.environ.get("SLUSHAY_PATCH_APPLIER") or "").strip()
+    if override:
+        return Path(override)
+    return ROOT_DIR / "launcher" / "apply_patch.py"
 
 
 def get_instance_id() -> str:
@@ -256,6 +299,7 @@ def _pick_windows_asset(assets: list[dict[str, Any]], version: str, variant: str
     download_url = ""
     asset_size = 0
     sums_url = ""
+    has_assets = bool(assets)
 
     for item in assets or []:
         if not isinstance(item, dict):
@@ -270,7 +314,7 @@ def _pick_windows_asset(assets: list[dict[str, Any]], version: str, variant: str
             download_url = url
             asset_size = int(item.get("size") or 0)
 
-    if not asset_name and version:
+    if not asset_name and not has_assets and version:
         tag = f"v{version}"
         asset_name = f"Slushay-Setup-{version}-{variant}.exe"
         download_url = f"{_ALLOWED_DOWNLOAD_PREFIX}{tag}/{asset_name}"
@@ -278,6 +322,74 @@ def _pick_windows_asset(assets: list[dict[str, Any]], version: str, variant: str
         tag = f"v{version}"
         sums_url = f"{_ALLOWED_DOWNLOAD_PREFIX}{tag}/SHA256SUMS.txt"
     return asset_name, download_url, asset_size, sums_url
+
+
+def _pick_windows_patch_assets(assets: list[dict[str, Any]], version: str) -> tuple[str, str, int, str, str]:
+    """Return (patch_name, patch_url, patch_size, manifest_url, sums_url)."""
+    exact_patch_name = f"slushay-apppatch-{normalize_version(version).lower()}.zip" if version else ""
+    patch_name = ""
+    patch_url = ""
+    patch_size = 0
+    manifest_url = ""
+    sums_url = ""
+
+    for item in assets or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        url = str(item.get("browser_download_url") or "")
+        low = name.lower()
+        if not url.startswith(_ALLOWED_DOWNLOAD_PREFIX):
+            continue
+        if low == "sha256sums.txt":
+            sums_url = url
+        elif low == "patch-manifest.json":
+            manifest_url = url
+        elif low == exact_patch_name or (
+            not patch_name and low.startswith("slushay-apppatch-") and low.endswith(".zip")
+        ):
+            patch_name = name
+            patch_url = url
+            patch_size = int(item.get("size") or 0)
+
+    return patch_name, patch_url, patch_size, manifest_url, sums_url
+
+
+def _fetch_patch_manifest(manifest_url: str, *, force: bool = False) -> dict[str, Any] | None:
+    """Fetch and cache patch-manifest.json alongside release metadata in _CACHE."""
+    if not manifest_url:
+        return None
+    try:
+        _validate_download_url(manifest_url)
+    except ValueError:
+        return None
+
+    now = time.monotonic()
+    with _STATE_LOCK:
+        cached_url = str(_CACHE.get("patch_manifest_url") or "")
+        cached_data = _CACHE.get("patch_manifest")
+        cached_at = float(_CACHE.get("patch_manifest_fetched_at") or 0.0)
+    if not force and cached_url == manifest_url and (now - cached_at) < _CACHE_TTL_SEC:
+        return dict(cached_data) if isinstance(cached_data, dict) else None
+
+    timeout = httpx.Timeout(connect=6.0, read=10.0, write=6.0, pool=6.0)
+    headers = {"User-Agent": f"Slushay/{get_current_version()}"}
+    manifest: dict[str, Any] | None = None
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as cli:
+            resp = cli.get(manifest_url, headers=headers)
+            if resp.status_code == 200:
+                parsed = resp.json()
+                if isinstance(parsed, dict):
+                    manifest = parsed
+    except Exception:
+        manifest = None
+
+    with _STATE_LOCK:
+        _CACHE["patch_manifest_url"] = manifest_url
+        _CACHE["patch_manifest"] = dict(manifest) if manifest is not None else None
+        _CACHE["patch_manifest_fetched_at"] = now
+    return manifest
 
 
 def _macos_install_command(variant: str) -> str:
@@ -403,8 +515,14 @@ def fetch_latest_release(*, force: bool = False) -> dict[str, Any] | None:
 
     if release is not None:
         with _STATE_LOCK:
+            old_release = _CACHE.get("release")
+            old_tag = old_release.get("tag_name") if isinstance(old_release, dict) else ""
             _CACHE["release"] = dict(release)
             _CACHE["fetched_at"] = now
+            if force or old_tag != release.get("tag_name"):
+                _CACHE["patch_manifest_url"] = ""
+                _CACHE["patch_manifest"] = None
+                _CACHE["patch_manifest_fetched_at"] = 0.0
     return release
 
 
@@ -420,17 +538,92 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
     update_available = bool(release and is_newer_version(latest_ver, current_ver))
     ignored = bool(update_available and ignored_ver and normalize_version(ignored_ver) == normalize_version(latest_ver))
 
+    can_auto_update = bool(info["can_auto_update"])
     asset_name = ""
     asset_url = ""
     asset_size = 0
+    full_asset_size = 0
     sums_url = ""
+    update_kind = ""
+    patch_expected_sha256 = ""
+    target_deps_hash = ""
     manual_update_command = ""
+    patch_only_incompatible_msg = ""
+
     if release and info["install_mode"] == "windows_installer":
-        asset_name, asset_url, asset_size, sums_url = _pick_windows_asset(
-            release.get("assets") or [],
+        release_assets = release.get("assets") or []
+        full_name, full_url, full_size, full_sums_url = _pick_windows_asset(
+            release_assets,
             latest_ver,
             info["variant"],
         )
+        full_asset_size = full_size
+        patch_name, patch_url, patch_size, manifest_url, patch_sums_url = _pick_windows_patch_assets(
+            release_assets,
+            latest_ver,
+        )
+
+        local_deps_hash = str(info.get("deps_hash") or "").strip().lower()
+        local_patch_schema = int(info.get("patch_schema") or 0)
+        applier_exists = _get_patch_applier_path().is_file()
+
+        patch_eligible = False
+        if (
+            update_available
+            and patch_name
+            and patch_url
+            and manifest_url
+            and local_deps_hash
+            and local_patch_schema >= 1
+            and applier_exists
+        ):
+            manifest = _fetch_patch_manifest(manifest_url, force=force)
+            if manifest:
+                manifest_ver = normalize_version(str(manifest.get("version") or ""))
+                manifest_asset = str(manifest.get("patch_asset") or "").strip()
+                manifest_sha = str(manifest.get("patch_sha256") or "").strip().lower()
+                deps_map = manifest.get("deps_hashes")
+                try:
+                    min_schema = int(manifest.get("min_launcher_schema", 1))
+                except (TypeError, ValueError):
+                    min_schema = 999999
+                expected_deps = (
+                    str(deps_map.get(info["variant"]) or "").strip().lower()
+                    if isinstance(deps_map, dict)
+                    else ""
+                )
+                sha_valid = (not manifest_sha) or bool(re.fullmatch(r"[0-9a-f]{64}", manifest_sha))
+                if (
+                    manifest_ver == normalize_version(latest_ver)
+                    and min_schema <= local_patch_schema
+                    and expected_deps == local_deps_hash
+                    and manifest_asset == patch_name
+                    and sha_valid
+                ):
+                    patch_eligible = True
+                    update_kind = "patch"
+                    asset_name = patch_name
+                    asset_url = patch_url
+                    asset_size = patch_size or int(manifest.get("patch_size") or 0)
+                    sums_url = patch_sums_url or full_sums_url
+                    patch_expected_sha256 = manifest_sha
+                    target_deps_hash = local_deps_hash
+
+        if not patch_eligible:
+            if full_name and full_url:
+                update_kind = "full"
+                asset_name = full_name
+                asset_url = full_url
+                asset_size = full_size
+                sums_url = full_sums_url
+            else:
+                update_kind = "full"
+                can_auto_update = False
+                if update_available:
+                    patch_only_incompatible_msg = (
+                        "当前安装环境不满足本次增量更新条件，且该版本未附带完整安装包，"
+                        "请前往 GitHub Releases 页面下载完整安装包覆盖升级。"
+                    )
     elif info["install_mode"] == "macos_app":
         manual_update_command = _macos_install_command(info["variant"])
         if release:
@@ -450,6 +643,8 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
         display_message = (
             f"macOS 请点「查看新版本」前往 Releases，或在终端重新运行一键安装命令无损升级：{manual_update_command}"
         )
+    elif patch_only_incompatible_msg and job["state"] == "idle" and not display_message:
+        display_message = patch_only_incompatible_msg
 
     return {
         "current_version": current_ver,
@@ -459,7 +654,7 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
         "ignored_version": ignored_ver,
         "install_mode": info["install_mode"],
         "variant": info["variant"],
-        "can_auto_update": info["can_auto_update"],
+        "can_auto_update": can_auto_update,
         "manual_update_command": manual_update_command,
         "release_name": release["name"] if release else "",
         "release_notes": release["notes_summary"] if release else "",
@@ -467,6 +662,8 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
         "published_at": release["published_at"] if release else "",
         "asset_name": asset_name,
         "asset_size": asset_size,
+        "update_kind": update_kind,
+        "full_asset_size": full_asset_size,
         "checked": release is not None,
         "state": job["state"],
         "progress": job["progress"],
@@ -475,6 +672,8 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
         "error": job["error"],
         "_asset_url": asset_url,
         "_sums_url": sums_url,
+        "_patch_expected_sha256": patch_expected_sha256,
+        "_target_deps_hash": target_deps_hash,
     }
 
 
@@ -637,6 +836,250 @@ def _run_windows_installer_update(status: dict[str, Any]) -> None:
         _set_job_state("error", 0, message="", error=str(exc) or "自动更新失败，请前往发布页手动下载。")
 
 
+def _is_allowed_patch_member(raw_name: str) -> bool:
+    if not raw_name or "\x00" in raw_name:
+        return False
+    normalized = raw_name.replace("\\", "/")
+    if normalized.startswith("/") or normalized.startswith("~"):
+        return False
+    if re.match(r"^[A-Za-z]:", normalized):
+        return False
+    pure = PurePosixPath(normalized)
+    parts = pure.parts
+    if not parts or any(p in ("..", ".") for p in parts):
+        return False
+    clean = "/".join(parts)
+    if normalized.endswith("/"):
+        return (
+            any(
+                f"{clean}/".startswith(prefix) or prefix.startswith(f"{clean}/")
+                for prefix in _PATCH_ALLOWED_DIR_PREFIXES
+            )
+            or clean in ("backend", "backend/scripts", "frontend")
+        )
+    if clean in _PATCH_ALLOWED_EXACT_FILES:
+        return True
+    return any(clean.startswith(prefix) for prefix in _PATCH_ALLOWED_DIR_PREFIXES)
+
+
+def _validate_patch_zip(zip_path: Path) -> None:
+    """Validate patch archive integrity, symlink safety, and strict allowlist before touching local files."""
+    if not zip_path.is_file():
+        raise ValueError("增量更新压缩包不存在，已中止更新")
+    try:
+        zf_ctx = zipfile.ZipFile(zip_path, "r")
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"增量更新压缩包已损坏，已中止更新：{exc}") from exc
+
+    with zf_ctx as zf:
+        bad_member = zf.testzip()
+        if bad_member is not None:
+            raise ValueError(f"增量更新包条目损坏（{bad_member}），已中止更新")
+        infos = zf.infolist()
+        if not infos:
+            raise ValueError("增量更新压缩包为空，已中止更新")
+        has_backend = False
+        has_frontend = False
+        for info in infos:
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == stat.S_IFLNK:
+                raise ValueError(f"增量更新包包含非法软链接（{info.filename}），已拒绝应用")
+            if not _is_allowed_patch_member(info.filename):
+                raise ValueError(f"增量更新包包含不安全路径（{info.filename}），已拒绝应用")
+            norm = info.filename.replace("\\", "/")
+            if not info.is_dir():
+                if norm.startswith("backend/app/"):
+                    has_backend = True
+                elif norm.startswith("frontend/dist/"):
+                    has_frontend = True
+        if not has_backend or not has_frontend:
+            raise ValueError("增量更新包缺少必需的 backend/app 或 frontend/dist 文件，已拒绝应用")
+
+
+def _windows_patch_log_path(patch_zip: Path) -> Path:
+    return patch_zip.with_suffix(".patch.log")
+
+
+def _windows_patch_applier_cmd(
+    runner_path: Path,
+    *,
+    install_dir: Path,
+    user_root: Path,
+    patch_zip: Path,
+    target_version: str,
+    variant: str,
+    deps_hash: str,
+    log_path: Path | None = None,
+) -> list[str]:
+    pythonw = install_dir / "python" / "pythonw.exe"
+    python_alt = install_dir / "python" / "python.exe"
+    python_exe = pythonw if pythonw.is_file() else (python_alt if python_alt.is_file() else pythonw)
+    actual_log = log_path or _windows_patch_log_path(patch_zip)
+    return [
+        str(python_exe),
+        "-I",
+        str(runner_path),
+        "--install-dir",
+        str(install_dir),
+        "--user-root",
+        str(user_root),
+        "--patch-zip",
+        str(patch_zip),
+        "--target-version",
+        target_version,
+        "--variant",
+        variant,
+        "--deps-hash",
+        deps_hash,
+        "--log",
+        str(actual_log),
+    ]
+
+
+def _launch_windows_patch_applier(
+    *,
+    patch_zip: Path,
+    install_dir: Path,
+    user_root: Path,
+    target_version: str,
+    variant: str,
+    deps_hash: str,
+    log_path: Path | None = None,
+) -> subprocess.Popen | None:
+    src_applier = _get_patch_applier_path()
+    if not src_applier.is_file():
+        raise RuntimeError(f"缺少增量更新执行器 {src_applier}，无法应用增量补丁")
+    runner_path = patch_zip.parent / "apply_patch_runner.py"
+    shutil.copy2(src_applier, runner_path)
+    cmd = _windows_patch_applier_cmd(
+        runner_path,
+        install_dir=install_dir,
+        user_root=user_root,
+        patch_zip=patch_zip,
+        target_version=target_version,
+        variant=variant,
+        deps_hash=deps_hash,
+        log_path=log_path,
+    )
+    kwargs: dict[str, Any] = {
+        "cwd": str(patch_zip.parent),
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    return subprocess.Popen(cmd, **kwargs)
+
+
+def _run_windows_patch_update(status: dict[str, Any]) -> None:
+    target_ver = status["latest_version"]
+    asset_name = status["asset_name"]
+    asset_url = status["_asset_url"]
+    sums_url = status["_sums_url"]
+    manifest_sha = str(status.get("_patch_expected_sha256") or "").strip().lower()
+    target_deps_hash = str(status.get("_target_deps_hash") or "").strip().lower()
+    variant = str(status.get("variant") or "Full")
+    user_root = get_db_path().parent.parent
+    updates_dir = user_root / "updates"
+    updates_dir.mkdir(parents=True, exist_ok=True)
+    final_path = updates_dir / asset_name
+    part_path = updates_dir / f"{asset_name}.part"
+
+    try:
+        _validate_download_url(asset_url)
+        _validate_download_url(sums_url)
+
+        _set_job_state(
+            "downloading",
+            2,
+            target_version=target_ver,
+            message=f"正在连接 GitHub 下载增量更新 v{target_ver}…",
+            error="",
+        )
+
+        timeout = httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0)
+        headers = {"User-Agent": f"Slushay/{status['current_version']}"}
+        hasher = hashlib.sha256()
+
+        with httpx.Client(timeout=timeout, follow_redirects=True) as cli:
+            with cli.stream("GET", asset_url, headers=headers) as resp:
+                if resp.status_code != 200:
+                    raise RuntimeError(f"增量更新包下载失败（HTTP {resp.status_code}）")
+                total = int(resp.headers.get("content-length") or status.get("asset_size") or 0)
+                downloaded = 0
+                last_pct = 2
+                with part_path.open("wb") as fh:
+                    for chunk in resp.iter_bytes(chunk_size=131072):
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        hasher.update(chunk)
+                        downloaded += len(chunk)
+                        if total > 0:
+                            pct = min(84, max(3, int((downloaded / total) * 84)))
+                            if pct > last_pct:
+                                last_pct = pct
+                                mb_done = downloaded / (1024 * 1024)
+                                mb_all = total / (1024 * 1024)
+                                _set_job_state(
+                                    "downloading",
+                                    pct,
+                                    message=f"正在下载增量更新 v{target_ver}（{mb_done:.1f} / {mb_all:.1f} MB）…",
+                                )
+
+            _set_job_state("verifying", 86, message="正在核验增量更新包 SHA-256 与结构安全…")
+            sums_resp = cli.get(sums_url, headers=headers)
+            if sums_resp.status_code != 200:
+                raise RuntimeError(f"无法获取官方 SHA256SUMS.txt 校验文件（HTTP {sums_resp.status_code}）")
+            expected_sha = _parse_sha256sums(sums_resp.text, asset_name)
+            if not expected_sha:
+                raise RuntimeError(f"SHA256SUMS.txt 中未找到 {asset_name} 的校验记录，已中止更新")
+            actual_sha = hasher.hexdigest().lower()
+            if not hmac.compare_digest(actual_sha, expected_sha):
+                raise RuntimeError("增量更新包 SHA-256 校验不匹配，文件可能已损坏，已中止更新")
+            if manifest_sha:
+                if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha) or not hmac.compare_digest(actual_sha, manifest_sha):
+                    raise RuntimeError("增量更新包与 manifest SHA-256 校验不匹配，已中止更新")
+
+        _validate_patch_zip(part_path)
+
+        if final_path.exists():
+            final_path.unlink(missing_ok=True)
+        part_path.replace(final_path)
+
+        _set_job_state("installing", 90, message="正在备份本地学习数据库…")
+        _backup_sqlite_before_update(target_ver)
+
+        _set_job_state("restarting", 92, message=f"校验通过，正在快速增量更新至 v{target_ver}…")
+        patch_log = _windows_patch_log_path(final_path)
+        proc = _launch_windows_patch_applier(
+            patch_zip=final_path,
+            install_dir=ROOT_DIR,
+            user_root=user_root,
+            target_version=target_ver,
+            variant=variant,
+            deps_hash=target_deps_hash,
+            log_path=patch_log,
+        )
+        if proc is not None and hasattr(proc, "wait"):
+            rc = proc.wait()
+            _set_job_state(
+                "error",
+                0,
+                message="",
+                error=(
+                    f"增量更新程序已提前退出（退出码 {rc}），未能完成自动更新。"
+                    f"请重试或前往发布页手动下载安装（日志：{patch_log.name}）。"
+                ),
+            )
+    except Exception as exc:
+        part_path.unlink(missing_ok=True)
+        _set_job_state("error", 0, message="", error=str(exc) or "增量更新失败，请前往发布页手动下载。")
+
+
 def _run_cmd(args: list[str], cwd: Path, timeout: int = 300) -> subprocess.CompletedProcess:
     kwargs: dict[str, Any] = {
         "cwd": str(cwd),
@@ -713,6 +1156,8 @@ def start_update(*, force_refresh: bool = False) -> dict[str, Any]:
             raise ValueError(
                 f"macOS 版暂不支持应用内静默覆盖升级，请打开 GitHub Releases（{status['release_url']}），或在终端重新运行一键安装命令无损升级（保留全部学习数据）：{cmd}"
             )
+        if status["install_mode"] == "windows_installer" and status.get("message"):
+            raise ValueError(status["message"])
         raise ValueError("当前部署方式不支持应用内自更新，请前往 GitHub Release 页面手动升级")
 
     # Clear ignored flag if user explicitly chooses to update now
@@ -722,10 +1167,13 @@ def start_update(*, force_refresh: bool = False) -> dict[str, Any]:
     target_ver = status["latest_version"]
     _set_job_state("downloading", 1, target_version=target_ver, message=f"准备更新至 v{target_ver}…", error="")
 
-    worker_fn = (
-        _run_windows_installer_update
-        if status["install_mode"] == "windows_installer"
-        else _run_git_source_update
-    )
+    if status["install_mode"] == "windows_installer":
+        worker_fn = (
+            _run_windows_patch_update
+            if status.get("update_kind") == "patch"
+            else _run_windows_installer_update
+        )
+    else:
+        worker_fn = _run_git_source_update
     threading.Thread(target=worker_fn, args=(status,), daemon=True, name="slushay-updater").start()
     return public_update_status(force=False)

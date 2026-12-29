@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
 from pathlib import Path
+import stat
 from types import SimpleNamespace
+import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,6 +25,9 @@ def isolated_update_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     init_db(db_file)
     updater._CACHE["release"] = None
     updater._CACHE["fetched_at"] = 0.0
+    updater._CACHE["patch_manifest_url"] = ""
+    updater._CACHE["patch_manifest"] = None
+    updater._CACHE["patch_manifest_fetched_at"] = 0.0
     updater._set_job_state("idle", 0, target_version="", message="", error="")
     yield db_file
     updater._set_job_state("idle", 0, target_version="", message="", error="")
@@ -369,3 +376,439 @@ def test_windows_launcher_preserves_port_and_ignores_other_slushay_instances(
     mod.write_relaunch_port(user_root, 8766)
     assert mod.stop_running_instance(user_root, preserve_port=False) == 0
     assert mod._resolve_launch_port(user_root) == mod.DEFAULT_PORT
+
+
+def _make_patch_zip_bytes(entries: dict[str, bytes], *, symlink_entry: str | None = None) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+        if symlink_entry:
+            zi = zipfile.ZipInfo(symlink_entry)
+            zi.create_system = 3
+            zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(zi, b"../outside")
+    return buf.getvalue()
+
+
+def _setup_patch_capable_install(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    version: str = "1.0.12",
+    variant: str = "Full",
+    deps_hash: str | None = "a1b2c3d4e5f60718",
+    patch_schema: int | None = 1,
+    with_applier: bool = True,
+) -> Path:
+    install_dir = tmp_path / "install"
+    install_dir.mkdir(parents=True, exist_ok=True)
+    meta: dict[str, object] = {
+        "version": version,
+        "variant": variant,
+        "install_mode": "windows_installer",
+    }
+    if deps_hash is not None:
+        meta["deps_hash"] = deps_hash
+    if patch_schema is not None:
+        meta["patch_schema"] = patch_schema
+    (install_dir / "build_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    if with_applier:
+        launcher_dir = install_dir / "launcher"
+        launcher_dir.mkdir(parents=True, exist_ok=True)
+        (launcher_dir / "apply_patch.py").write_text("# stub applier\n", encoding="utf-8")
+    python_dir = install_dir / "python"
+    python_dir.mkdir(parents=True, exist_ok=True)
+    (python_dir / "pythonw.exe").write_bytes(b"")
+    monkeypatch.setattr(updater, "ROOT_DIR", install_dir)
+    monkeypatch.setenv("SLUSHAY_APP_VERSION", version)
+    monkeypatch.setenv("SLUSHAY_INSTALL_MODE", "windows_installer")
+    monkeypatch.delenv("SLUSHAY_DEPS_HASH", raising=False)
+    monkeypatch.delenv("SLUSHAY_PATCH_SCHEMA", raising=False)
+    monkeypatch.delenv("SLUSHAY_PATCH_APPLIER", raising=False)
+    return install_dir
+
+
+def _make_patch_release(
+    *,
+    version: str = "1.0.13",
+    include_full_exe: bool = True,
+    patch_size: int = 5_872_026,
+    full_size: int = 135_000_000,
+) -> dict[str, object]:
+    tag = f"v{version}"
+    base = f"https://github.com/Vania-YUE/slushay/releases/download/{tag}"
+    assets: list[dict[str, object]] = [
+        {
+            "name": f"Slushay-AppPatch-{version}.zip",
+            "browser_download_url": f"{base}/Slushay-AppPatch-{version}.zip",
+            "size": patch_size,
+        },
+        {
+            "name": "patch-manifest.json",
+            "browser_download_url": f"{base}/patch-manifest.json",
+            "size": 312,
+        },
+        {
+            "name": "SHA256SUMS.txt",
+            "browser_download_url": f"{base}/SHA256SUMS.txt",
+            "size": 256,
+        },
+    ]
+    if include_full_exe:
+        assets.insert(
+            0,
+            {
+                "name": f"Slushay-Setup-{version}-Full.exe",
+                "browser_download_url": f"{base}/Slushay-Setup-{version}-Full.exe",
+                "size": full_size,
+            },
+        )
+    return {
+        "tag_name": tag,
+        "version": version,
+        "name": f"Слушай {tag}",
+        "body": "## 更新\n- 5.6 MB 快速增量更新",
+        "notes_summary": "- 5.6 MB 快速增量更新",
+        "html_url": f"https://github.com/Vania-YUE/slushay/releases/tag/{tag}",
+        "published_at": "2026-12-29T08:00:00Z",
+        "assets": assets,
+    }
+
+
+def test_windows_patch_eligible_selects_patch_with_sizes(
+    isolated_update_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup_patch_capable_install(tmp_path, monkeypatch)
+    release = _make_patch_release(version="1.0.13", patch_size=5_872_026, full_size=135_000_000)
+    manifest = {
+        "schema": 1,
+        "version": "1.0.13",
+        "patch_asset": "Slushay-AppPatch-1.0.13.zip",
+        "patch_size": 5_872_026,
+        "patch_sha256": "a" * 64,
+        "deps_hashes": {"Full": "a1b2c3d4e5f60718", "Lite": "fedcba9876543210"},
+        "min_launcher_schema": 1,
+    }
+
+    class _FakeManifestClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url: str, headers=None):
+            return SimpleNamespace(status_code=200, json=lambda: dict(manifest))
+
+    monkeypatch.setattr(updater, "fetch_latest_release", lambda force=False: dict(release))
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _FakeManifestClient())
+
+    client = TestClient(app)
+    st = client.get("/api/system/update").json()
+    assert st["update_available"] is True
+    assert st["can_auto_update"] is True
+    assert st["update_kind"] == "patch"
+    assert st["asset_name"] == "Slushay-AppPatch-1.0.13.zip"
+    assert st["asset_size"] == 5_872_026
+    assert st["full_asset_size"] == 135_000_000
+
+    # Verify start_update dispatches to _run_windows_patch_update
+    dispatched: list[tuple[object, dict]] = []
+
+    class _ImmediateThread:
+        def __init__(self, target, args=(), **kwargs):
+            self._target = target
+            self._args = args
+
+        def start(self):
+            dispatched.append((self._target, self._args[0]))
+
+    monkeypatch.setattr(updater.threading, "Thread", _ImmediateThread)
+    updater.start_update(force_refresh=False)
+    assert len(dispatched) == 1
+    assert dispatched[0][0] is updater._run_windows_patch_update
+    assert dispatched[0][1]["update_kind"] == "patch"
+    assert dispatched[0][1]["_patch_expected_sha256"] == "a" * 64
+
+
+def test_windows_patch_falls_back_to_full_on_deps_mismatch_or_legacy_install(
+    isolated_update_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    release = _make_patch_release(version="1.0.13", include_full_exe=True, full_size=135_000_000)
+    manifest = {
+        "schema": 1,
+        "version": "1.0.13",
+        "patch_asset": "Slushay-AppPatch-1.0.13.zip",
+        "patch_size": 5_872_026,
+        "patch_sha256": "b" * 64,
+        "deps_hashes": {"Full": "aaaaaaaaaaaaaaaa", "Lite": "bbbbbbbbbbbbbbbb"},
+        "min_launcher_schema": 1,
+    }
+    net_calls = 0
+
+    class _FakeManifestClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url: str, headers=None):
+            nonlocal net_calls
+            net_calls += 1
+            return SimpleNamespace(status_code=200, json=lambda: dict(manifest))
+
+    monkeypatch.setattr(updater, "fetch_latest_release", lambda force=False: dict(release))
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _FakeManifestClient())
+
+    # 1. deps_hash mismatch -> fallback to full .exe
+    _setup_patch_capable_install(tmp_path / "mismatch", monkeypatch, deps_hash="1111111111111111", patch_schema=1)
+    st_mismatch = updater.public_update_status()
+    assert st_mismatch["update_kind"] == "full"
+    assert st_mismatch["asset_name"] == "Slushay-Setup-1.0.13-Full.exe"
+    assert st_mismatch["asset_size"] == 135_000_000
+    assert st_mismatch["can_auto_update"] is True
+    assert net_calls == 1
+
+    # 2. Legacy <=1.0.12 build_meta.json missing deps_hash & patch_schema -> fallback without fetching manifest
+    updater._CACHE["patch_manifest_url"] = ""
+    updater._CACHE["patch_manifest"] = None
+    updater._CACHE["patch_manifest_fetched_at"] = 0.0
+    _setup_patch_capable_install(
+        tmp_path / "legacy",
+        monkeypatch,
+        deps_hash=None,
+        patch_schema=None,
+        with_applier=False,
+    )
+    st_legacy = updater.public_update_status()
+    assert st_legacy["update_kind"] == "full"
+    assert st_legacy["asset_name"] == "Slushay-Setup-1.0.13-Full.exe"
+    assert st_legacy["can_auto_update"] is True
+    assert net_calls == 1
+
+
+def test_patch_only_release_disables_auto_update_with_guidance_for_incompatible_install(
+    isolated_update_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup_patch_capable_install(
+        tmp_path / "legacy-only",
+        monkeypatch,
+        version="1.0.12",
+        deps_hash=None,
+        patch_schema=None,
+        with_applier=False,
+    )
+    release = _make_patch_release(version="1.0.13", include_full_exe=False)
+    monkeypatch.setattr(updater, "fetch_latest_release", lambda force=False: dict(release))
+
+    client = TestClient(app)
+    st = client.get("/api/system/update").json()
+    assert st["update_available"] is True
+    assert st["can_auto_update"] is False
+    assert st["asset_name"] == ""
+    assert "GitHub Releases" in st["message"]
+
+    resp = client.post("/api/system/update/apply", json={})
+    assert resp.status_code == 400
+    assert "GitHub Releases" in resp.json().get("detail", "")
+
+
+def test_run_windows_patch_update_validates_sha256_zip_safety_backups_db_and_launches_runner(
+    isolated_update_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    install_dir = _setup_patch_capable_install(tmp_path / "app", monkeypatch)
+
+    valid_zip = _make_patch_zip_bytes(
+        {
+            "backend/app/main.py": b"print('ok')\n",
+            "frontend/dist/index.html": b"<html>ok</html>",
+            "launcher/apply_patch.py": b"# v1.0.13\n",
+        }
+    )
+    evil_zip = _make_patch_zip_bytes(
+        {
+            "backend/app/main.py": b"print('ok')\n",
+            "frontend/dist/index.html": b"<html>ok</html>",
+            "../evil.txt": b"pwned",
+        }
+    )
+    symlink_zip = _make_patch_zip_bytes(
+        {
+            "backend/app/main.py": b"print('ok')\n",
+            "frontend/dist/index.html": b"<html>ok</html>",
+        },
+        symlink_entry="backend/app/link.py",
+    )
+
+    class _FakeStream:
+        def __init__(self, data: bytes):
+            self.status_code = 200
+            self.headers = {"content-length": str(len(data))}
+            self._data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_bytes(self, chunk_size: int = 131072):
+            yield self._data
+
+    class _FakeClient:
+        def __init__(self, data: bytes, sums_body: str):
+            self._data = data
+            self._sums = sums_body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def stream(self, method: str, url: str, headers=None):
+            return _FakeStream(self._data)
+
+        def get(self, url: str, headers=None):
+            return SimpleNamespace(status_code=200, text=self._sums)
+
+    launched_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(updater, "_launch_windows_patch_applier", lambda **kw: launched_calls.append(kw))
+
+    def _status_for(data: bytes, expected_manifest_sha: str) -> dict[str, object]:
+        return {
+            "current_version": "1.0.12",
+            "latest_version": "1.0.13",
+            "variant": "Full",
+            "update_kind": "patch",
+            "asset_name": "Slushay-AppPatch-1.0.13.zip",
+            "asset_size": len(data),
+            "_asset_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.13/Slushay-AppPatch-1.0.13.zip",
+            "_sums_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.13/SHA256SUMS.txt",
+            "_patch_expected_sha256": expected_manifest_sha,
+            "_target_deps_hash": "a1b2c3d4e5f60718",
+        }
+
+    # 1. Tampered SHA-256 aborts cleanly and never launches applier
+    valid_sha = hashlib.sha256(valid_zip).hexdigest()
+    bad_sums = ("0" * 64) + "  Slushay-AppPatch-1.0.13.zip\n"
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _FakeClient(valid_zip, bad_sums))
+    updater._run_windows_patch_update(_status_for(valid_zip, valid_sha))
+    snap = updater._get_job_snapshot()
+    assert snap["state"] == "error" and "SHA-256" in snap["error"]
+    assert launched_calls == []
+
+    # 2. Zip with ../evil.txt traversal aborts even with matching SHA-256
+    evil_sha = hashlib.sha256(evil_zip).hexdigest()
+    evil_sums = f"{evil_sha}  Slushay-AppPatch-1.0.13.zip\n"
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _FakeClient(evil_zip, evil_sums))
+    updater._run_windows_patch_update(_status_for(evil_zip, evil_sha))
+    snap_evil = updater._get_job_snapshot()
+    assert snap_evil["state"] == "error" and "不安全路径" in snap_evil["error"]
+    assert launched_calls == []
+
+    # 3. Symlink entry is rejected by _validate_patch_zip
+    sym_path = tmp_path / "sym.zip"
+    sym_path.write_bytes(symlink_zip)
+    with pytest.raises(ValueError, match="软链接"):
+        updater._validate_patch_zip(sym_path)
+
+    # 4. Valid zip backs up SQLite DB and launches applier with exact contract kwargs
+    valid_sums = f"{valid_sha}  Slushay-AppPatch-1.0.13.zip\n"
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _FakeClient(valid_zip, valid_sums))
+    updater._run_windows_patch_update(_status_for(valid_zip, valid_sha))
+    snap_ok = updater._get_job_snapshot()
+    assert snap_ok["state"] == "restarting"
+    assert snap_ok["progress"] == 92
+    assert (isolated_update_env.parent / "backups" / "pre-update-v1.0.13.db").is_file()
+    assert len(launched_calls) == 1
+    call = launched_calls[0]
+    assert call["install_dir"] == install_dir
+    assert call["user_root"] == isolated_update_env.parent.parent
+    assert call["target_version"] == "1.0.13"
+    assert call["variant"] == "Full"
+    assert call["deps_hash"] == "a1b2c3d4e5f60718"
+    assert Path(call["patch_zip"]).is_file()
+    assert str(call["log_path"]).endswith("Slushay-AppPatch-1.0.13.patch.log")
+
+    # 5. Verify _launch_windows_patch_applier copies runner and passes exact CLI contract
+    monkeypatch.undo()
+    install_dir2 = _setup_patch_capable_install(tmp_path / "app2", monkeypatch)
+    popen_cmds: list[list[str]] = []
+
+    def _fake_popen(cmd, **kwargs):
+        popen_cmds.append(list(cmd))
+        return SimpleNamespace(pid=12345)
+
+    monkeypatch.setattr(updater.subprocess, "Popen", _fake_popen)
+    patch_zip = tmp_path / "updates" / "Slushay-AppPatch-1.0.13.zip"
+    patch_zip.parent.mkdir(parents=True, exist_ok=True)
+    patch_zip.write_bytes(valid_zip)
+    updater._launch_windows_patch_applier(
+        patch_zip=patch_zip,
+        install_dir=install_dir2,
+        user_root=tmp_path,
+        target_version="1.0.13",
+        variant="Full",
+        deps_hash="a1b2c3d4e5f60718",
+    )
+    assert (patch_zip.parent / "apply_patch_runner.py").is_file()
+    assert len(popen_cmds) == 1
+    cmd = popen_cmds[0]
+    assert cmd[0].endswith("pythonw.exe")
+    assert cmd[1] == "-I"
+    assert cmd[2] == str(patch_zip.parent / "apply_patch_runner.py")
+    assert "--install-dir" in cmd and str(install_dir2) in cmd
+    assert "--user-root" in cmd and str(tmp_path) in cmd
+    assert "--patch-zip" in cmd and str(patch_zip) in cmd
+    assert "--target-version" in cmd and "1.0.13" in cmd
+    assert "--variant" in cmd and "Full" in cmd
+    assert "--deps-hash" in cmd and "a1b2c3d4e5f60718" in cmd
+    assert "--log" in cmd and str(patch_zip.with_suffix(".patch.log")) in cmd
+
+
+def test_patch_manifest_is_cached_within_ttl_without_repeated_network_calls(
+    isolated_update_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup_patch_capable_install(tmp_path, monkeypatch)
+    release = _make_patch_release(version="1.0.13")
+    manifest = {
+        "schema": 1,
+        "version": "1.0.13",
+        "patch_asset": "Slushay-AppPatch-1.0.13.zip",
+        "patch_size": 5_872_026,
+        "patch_sha256": "c" * 64,
+        "deps_hashes": {"Full": "a1b2c3d4e5f60718", "Lite": "fedcba9876543210"},
+        "min_launcher_schema": 1,
+    }
+    fetch_count = 0
+
+    class _CountingClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url: str, headers=None):
+            nonlocal fetch_count
+            fetch_count += 1
+            return SimpleNamespace(status_code=200, json=lambda: dict(manifest))
+
+    monkeypatch.setattr(updater, "fetch_latest_release", lambda force=False: dict(release))
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _CountingClient())
+
+    st1 = updater.public_update_status(force=False)
+    st2 = updater.public_update_status(force=False)
+    st3 = updater.public_update_status(force=False)
+    assert st1["update_kind"] == "patch"
+    assert st2["update_kind"] == "patch"
+    assert st3["update_kind"] == "patch"
+    assert fetch_count == 1
+
+    # Explicit force=True bypasses TTL cache
+    st4 = updater.public_update_status(force=True)
+    assert st4["update_kind"] == "patch"
+    assert fetch_count == 2

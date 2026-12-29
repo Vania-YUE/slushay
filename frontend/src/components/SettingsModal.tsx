@@ -2,6 +2,7 @@ import { hasPersistentSession, type Account } from '../api/session';
 import { AccountPanel } from './AccountPanel';
 import { BilibiliLoginPanel } from './BilibiliLoginPanel';
 import {StudioTabs} from './Studio';
+import { formatUpdateSize } from './UpdateBanner';
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Compass, Download, ExternalLink, HardDrive, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { api } from '../api/client';
@@ -143,10 +144,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (!next.checked) {
         setUpdateHint('暂时无法连接 GitHub 检查更新，请稍后重试');
       } else if (next.update_available) {
+        const patchSize = next.update_kind === 'patch' ? formatUpdateSize(next.asset_size) : '';
+        const patchSuffix = patchSize ? `（增量更新 ${patchSize}）` : '';
         if (next.ignored) {
-          setUpdateHint(`发现新版本 v${next.latest_version}（当前已忽略）`);
+          setUpdateHint(`发现新版本 v${next.latest_version}${patchSuffix}（当前已忽略）`);
+        } else if (!next.can_auto_update && next.message) {
+          setUpdateHint(next.message);
         } else {
-          setUpdateHint(`发现新版本 v${next.latest_version}，可直接在顶部点击「现在更新」`);
+          setUpdateHint(`发现新版本 v${next.latest_version}${patchSuffix}，可直接在顶部点击「现在更新」`);
         }
       } else {
         setUpdateHint(`已是最新版本 v${next.current_version}`);
@@ -877,6 +882,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
                         {updateStatus ? `当前 v${updateStatus.current_version}` : '正在读取版本…'}
                         {updateStatus?.checked && !updateStatus.update_available && ' · 已是最新版本'}
+                        {updateStatus?.update_available && !updateStatus.ignored
+                          ? ` · 有新版本 v${updateStatus.latest_version}${
+                              updateStatus.update_kind === 'patch' && formatUpdateSize(updateStatus.asset_size)
+                                ? `（增量更新 ${formatUpdateSize(updateStatus.asset_size)}）`
+                                : ''
+                            }`
+                          : ''}
                         {updateStatus?.ignored && updateStatus.update_available
                           ? ` · 已忽略 v${updateStatus.latest_version}`
                           : ''}

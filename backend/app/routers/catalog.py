@@ -768,7 +768,7 @@ def _resolve_publish_source(video: dict[str, Any], work_dir: Path, payload: Cata
     # 2. Existing cached media file
     cache_dir = _media_cache_dir()
     for candidate_mode in (("video", "audio") if payload.include_video else ("audio", "video")):
-        cached = _find_cached_media(cache_dir, int(video["id"]), candidate_mode)
+        cached = _find_cached_media(cache_dir, video, candidate_mode)
         if cached and cached.is_file():
             return cached, warnings
 

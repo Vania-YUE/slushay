@@ -190,6 +190,14 @@ def main() -> int:
 
         # 4b. Verify built-in zero-dependency CDP transcript panel & updater metadata
         assert (stage / "build_meta.json").is_file(), "Missing build_meta.json in staged bundle"
+        assert (stage / "launcher" / "apply_patch.py").is_file(), "Missing launcher/apply_patch.py in staged bundle"
+        meta = json.loads((stage / "build_meta.json").read_text(encoding="utf-8-sig"))
+        assert isinstance(meta.get("deps_hash"), str) and len(meta["deps_hash"]) == 16, (
+            f"Expected 16-char deps_hash in build_meta.json, got: {meta}"
+        )
+        assert int(meta.get("patch_schema") or 0) >= 1, (
+            f"Expected patch_schema >= 1 in build_meta.json, got: {meta}"
+        )
         panel_check = subprocess.run(
             [
                 str(python_exe),
