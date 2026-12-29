@@ -10,7 +10,7 @@ import sqlite3
 import statistics
 import threading
 import time
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -58,20 +58,81 @@ _CANCELLED_JOBS: set[str] = set()
 _ASR_PREVIEWS: dict[str, list[dict[str, Any]]] = {}
 
 
-def _preview_cue(job: str, cue) -> None:
+def _preview_cue(job: str, cue, language: str = "") -> None:
     with _CANCEL_LOCK:
         if job in _CANCELLED_JOBS:
             return
         if cue.cue_index == 0:
             _ASR_PREVIEWS[job] = []
-        _ASR_PREVIEWS.setdefault(job, []).append(
-            {"start_ms": cue.start_ms, "end_ms": cue.end_ms, "text": cue.text}
-        )
+        stream = _ASR_PREVIEWS.setdefault(job, [])
+        row = {"start_ms": cue.start_ms, "end_ms": cue.end_ms, "text": cue.text}
+        if language:
+            row["language"] = language
+        stream.append(row)
+    if cue.cue_index == 0 and language in SUPPORTED_LANGS:
+        # One consumer per recognition pass. No network waits in Whisper's callback.
+        context = copy_context()
+        threading.Thread(
+            target=context.run, args=(asyncio.run, _translate_preview(job, stream, language)),
+            name="subtitle-preview", daemon=True,
+        ).start()
+
+
+async def _translate_preview(job, stream, language):
+    from app.services.translation import (
+        _attach_context, _free_with_context, is_builtin_free_translate_enabled, is_valid_free_mt,
+    )
+
+    if not is_builtin_free_translate_enabled():
+        return
+    cursor = 0
+    failures = 0
+    while failures < 2:
+        # Whisper emits a burst of cues for each window. Coalesce adjacent
+        # lines for context while keeping the very first request small.
+        await asyncio.sleep(.2)
+        with _CANCEL_LOCK:
+            if _ASR_PREVIEWS.get(job) is not stream:
+                return
+            if cursor >= len(stream):
+                continue
+            end = min(len(stream), cursor + (4 if not cursor else 12))
+            start = max(0, cursor - 1)
+            batch = [{"text_ru": c["text"]} for c in stream[start:end+1]]
+        _attach_context(batch)
+        targets = batch[cursor-start:end-start]
+
+        async def translate(target, field):
+            try:
+                lines = await asyncio.wait_for(_free_with_context(targets, language, target), timeout=12)
+            except Exception:
+                return False  # Final translation can retry failed previews.
+            accepted = False
+            with _CANCEL_LOCK:
+                if _ASR_PREVIEWS.get(job) is not stream:
+                    return False
+                for pos, text in enumerate(lines, cursor):
+                    if is_valid_free_mt(stream[pos]["text"], text, language, target):
+                        stream[pos] = {
+                            **stream[pos], field: text,
+                            "_context": targets[pos - cursor]["context_hash"],
+                        }
+                        accepted = True
+            return accepted
+
+        tasks = [translate("zh-CN", "text_zh")]
+        if language != "en":
+            tasks.append(translate("en", "text_en"))
+        ok = await asyncio.gather(*tasks)
+        failures = 0 if any(ok) else failures + 1
+        cursor = end
 
 
 def asr_preview(job: str) -> list[dict[str, Any]]:
     with _CANCEL_LOCK:
-        return list(_ASR_PREVIEWS.get(job, ()))
+        snapshot = list(_ASR_PREVIEWS.get(job, ()))
+    return [{k: v for k, v in row.items() if k != "_context"} for row in snapshot]
+
 
 CONNECT_TIMEOUT_SEC = 8.0
 READ_TIMEOUT_SEC = 20.0
@@ -3449,8 +3510,13 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
                 )
                 if inferred in SUPPORTED_LANGS:
                     asr_lang = inferred
-            preview = (lambda cue: _preview_cue(job, cue)) if ref.platform == "bilibili" else None
             asr_meta: dict[str, Any] = {}
+
+            def emit_preview(cue):
+                language = asr_meta.get("detected_language") or asr_lang
+                _preview_cue(job, cue, language)
+
+            preview = emit_preview if ref.platform == "bilibili" and not skip_cc else None
             cues, words, duration, avg_conf, engine = asr.transcribe_audio_auto(
                 path,
                 asr_lang,
@@ -3470,6 +3536,7 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
                 elif pref_lang in SUPPORTED_LANGS:
                     progress("TRANSCRIBING", 36, f"检测到片头非目标语言，改用{_lang_label(pref_lang)}重新识别…")
                     asr_meta = {}
+                    asr_lang = pref_lang
                     cues, words, duration, avg_conf, engine = asr.transcribe_audio_auto(
                         path,
                         pref_lang,
@@ -3909,6 +3976,15 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
         # Immediately transition caption_state to 'ready' so user can study basic captions right away!
         mark("ready", f"字幕已就绪 · {bundle.verification_summary}", stage="TRANSLATING", progress=90, error_code="", clear_job=False)
 
+        # Close the temporary stream. Only exact text + neighbor matches
+        # can be reused after sentence segmentation and optional ASR review.
+        with _CANCEL_LOCK:
+            preview_rows = _ASR_PREVIEWS.pop(job, ())
+        preview_pairs = {
+            (row["text"], row["_context"]): {"zh": row.get("text_zh", ""), "en": row.get("text_en", "")}
+            for row in preview_rows if row.get("_context") and row.get("language") == lang
+        }
+
         # Enhancement stage (strictly isolated: translation failures NEVER fail or wipe basic captions!)
         with get_conn() as conn:
             need_tr = missing_count(conn, vid, lang)
@@ -3925,7 +4001,10 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
 
             try:
                 mark("ready", "字幕已就绪 · 正在后台生成翻译…", stage="TRANSLATING", progress=90)
-                res_tr = asyncio.run(translate_video_sentences(video_id=vid, builtin_only=True, progress_cb=_tr_prog))
+                res_tr = asyncio.run(translate_video_sentences(
+                    video_id=vid, builtin_only=True, progress_cb=_tr_prog,
+                    **({"preview_pairs": preview_pairs} if preview_pairs else {}),
+                ))
                 if res_tr.get("engine") == "disabled":
                     tr_err_code = "FREE_TRANSLATE_DISABLED"
                     tr_note = " · 未启用免费翻译兜底，请一键启用或配置翻译模型"

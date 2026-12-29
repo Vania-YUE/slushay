@@ -724,6 +724,13 @@ def download_youtube_audio(
 
 def _decode_audio_window(audio_path: Path, start_ms: int = 0, window_ms: int | None = 16000):
     """Decode [start_ms, start_ms + window_ms] (or full audio when window_ms is None) to 16kHz mono float32 PCM using PyAV."""
+    import numpy as np
+
+    chunks = list(_audio_frames(audio_path, start_ms, window_ms))
+    return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+
+
+def _audio_frames(audio_path, start_ms=0, window_ms=None):
     import av
     import numpy as np
 
@@ -739,7 +746,6 @@ def _decode_audio_window(audio_path: Path, start_ms: int = 0, window_ms: int | N
             container.seek(target_ts, stream=stream, backward=True)
 
         resampler = av.audio.resampler.AudioResampler(format="flt", layout="mono", rate=16000)
-        chunks = []
         end_sec = ((start_ms + window_ms) / 1000.0) if window_ms is not None else None
         start_sec = start_ms / 1000.0
 
@@ -750,7 +756,7 @@ def _decode_audio_window(audio_path: Path, start_ms: int = 0, window_ms: int | N
                     continue
                 for resampled in resampler.resample(frame):
                     arr = resampled.to_ndarray().reshape(-1).astype(np.float32)
-                    chunks.append(arr)
+                    yield arr
                 if end_sec is not None and pts_sec >= end_sec:
                     break
             else:
@@ -759,13 +765,53 @@ def _decode_audio_window(audio_path: Path, start_ms: int = 0, window_ms: int | N
 
         for resampled in resampler.resample(None):
             arr = resampled.to_ndarray().reshape(-1).astype(np.float32)
-            chunks.append(arr)
+            yield arr
 
-        if not chunks:
-            return np.zeros(0, dtype=np.float32)
-        return np.concatenate(chunks)
     finally:
         container.close()
+
+
+def _speech_blocks(frames, cancel_check):
+    """Read once. Split only inside a quiet interval, never on a fixed word boundary."""
+    import numpy as np
+
+    pending = []
+    count = 0
+    threshold = 40 * 16000
+    for frame in frames:
+        if cancel_check and cancel_check():
+            raise InterruptedError("cancelled")
+        pending.append(frame)
+        count += len(frame)
+        if count < threshold:
+            continue
+        # Inspect only the last ten seconds. Never rescan or copy an
+        # ever-growing recording when there is continuous speech.
+        tail = []
+        length = 0
+        for chunk in reversed(pending):
+            tail.append(chunk)
+            length += len(chunk)
+            if length >= 10 * 16000:
+                break
+        samples = np.concatenate(tail[::-1])[-10 * 16000:]
+        from faster_whisper.vad import get_speech_timestamps
+
+        speech = get_speech_timestamps(samples, min_silence_duration_ms=600, speech_pad_ms=100)
+        boundaries = [0, *(t for span in speech for t in (span["start"], span["end"])), len(samples)]
+        gap = next(((a+b)//2 for a, b in zip(boundaries[::2], boundaries[1::2]) if b-a >= 6400), None)
+        if gap is None:
+            threshold += 9 * 16000
+            continue
+        cut = (count - len(samples) + gap) // 16 * 16
+        audio = np.concatenate(pending)
+        pending = [audio[cut:].copy()]
+        yield audio[:cut]
+        del audio
+        count -= cut
+        threshold = 120 * 16000
+    if pending:
+        yield np.concatenate(pending)
 
 
 def _coalesce_whisper_segment_words(seg_words) -> list[tuple[str, int, int, float]]:
@@ -822,18 +868,18 @@ def _review_memory_available() -> bool:
     return bool(ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))) and status.available >= 3 * 1024**3
 
 
-def _review_uncertain_audio(pcm, lang, cues, words, candidates, cancel_check, progress_cb):
+def _review_uncertain_audio(duration_ms, lang, cues, words, candidates, cancel_check, progress_cb):
     """Second opinion only on isolated speech. Keep the first pass on any ambiguity."""
     if not candidates or lang not in _ASR_INITIAL_PROMPTS or not _is_model_cached("large-v3-turbo"):
         return False
     if not _review_memory_available():
         return False
     # Bound both encoder passes and audio duration.
-    limit = min(3, 1 + len(pcm) // (180 * 16000))
+    limit = min(3, 1 + duration_ms // 180000)
     chosen = sorted(candidates)[:limit]
     changed = False
     reviewer = None
-    for confidence, index, lo, hi in chosen:
+    for confidence, index, lo, hi, clip in chosen:
         if cancel_check and cancel_check():
             raise InterruptedError("cancelled")
         cue = cues[index]
@@ -846,7 +892,7 @@ def _review_uncertain_audio(pcm, lang, cues, words, candidates, cancel_check, pr
             if reviewer is None:
                 reviewer = get_whisper_model("large-v3-turbo")
             segments, _ = reviewer.transcribe(
-                pcm[start*16:end*16], language=lang, beam_size=1, temperature=0,
+                clip, language=lang, beam_size=1, temperature=0,
                 condition_on_previous_text=False, word_timestamps=True,
             )
             segments = list(segments)
@@ -914,12 +960,16 @@ def transcribe_audio_with_whisper(
         except TypeError:
             model = get_whisper_model()
     # Decode via PyAV directly (av==19.1.0 lacks av.open(..., metadata_errors=...) expected by faster-whisper 1.2.1)
-    pcm = _decode_audio_window(audio_path, 0, None)
-    if len(pcm) < 1600:
+    if preview_cb and duration_ms >= 180000:
+        blocks = _speech_blocks(_audio_frames(audio_path), cancel_check)
+    else:
+        blocks = iter([_decode_audio_window(audio_path, 0, None)])
+    pcm = next(blocks, None)
+    if pcm is None or len(pcm) < 1600:
         raise AudioDownloadError("音轨解码后为空，无法执行本地语音识别")
     if cancel_check and cancel_check():
         raise InterruptedError("cancelled")
-    pcm_dur_ms = int(round((len(pcm) / 16000.0) * 1000))
+    pcm_dur_ms = round(len(pcm) / 16)
     device, _ = _detect_asr_device()
     beam_size = _resolve_effective_beam_size(size, device)
     transcribe_kwargs: dict[str, Any] = {
@@ -937,32 +987,56 @@ def transcribe_audio_with_whisper(
     if prompt:
         transcribe_kwargs["initial_prompt"] = prompt
 
-    call_kwargs = dict(transcribe_kwargs)
+    options = dict(transcribe_kwargs)
     try:
         sig = inspect.signature(model.transcribe)
         has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
         if not has_var_kw:
-            call_kwargs = {k: v for k, v in call_kwargs.items() if k in sig.parameters}
+            options = {k: v for k, v in options.items() if k in sig.parameters}
     except (TypeError, ValueError):
         pass
-    try:
-        segments_iter, info = model.transcribe(pcm, **call_kwargs)
-    except TypeError:
-        fallback_kwargs = {
-            k: v
-            for k, v in transcribe_kwargs.items()
-            if k in ("language", "beam_size", "word_timestamps", "vad_filter", "vad_parameters", "condition_on_previous_text")
-        }
-        segments_iter, info = model.transcribe(pcm, **fallback_kwargs)
-    # Whisper detects language before its lazy segment iterator is consumed.
-    # Skip a full discarded pass when a foreign intro triggers a retry.
-    if (lang == "auto" and preferred_language in _ASR_INITIAL_PROMPTS
-            and getattr(info, "language", "") not in _ASR_INITIAL_PROMPTS and "language" in call_kwargs):
-        call_kwargs["language"] = preferred_language
-        segments_iter, info = model.transcribe(pcm, **call_kwargs)
-    if language_result is not None:
-        language_result["detected_language"] = getattr(info, "language", "")
-    est_dur_ms = duration_ms or pcm_dur_ms or int((getattr(info, "duration", 0) or 0) * 1000)
+
+    def recognize(block):
+        call_kwargs = dict(options)
+        try:
+            segments_iter, info = model.transcribe(block, **call_kwargs)
+        except TypeError:
+            fallback_kwargs = {
+                k: v
+                for k, v in options.items()
+                if k in ("language", "beam_size", "word_timestamps", "vad_filter", "vad_parameters", "condition_on_previous_text")
+            }
+            call_kwargs = fallback_kwargs
+            segments_iter, info = model.transcribe(block, **call_kwargs)
+        # Whisper detects language before its lazy segment iterator is consumed.
+        # Skip a full discarded pass when a foreign intro triggers a retry.
+        if (lang == "auto" and preferred_language in _ASR_INITIAL_PROMPTS
+                and getattr(info, "language", "") not in _ASR_INITIAL_PROMPTS and "language" in call_kwargs):
+            call_kwargs["language"] = preferred_language
+            segments_iter, info = model.transcribe(block, **call_kwargs)
+        return segments_iter, getattr(info, "language", "")
+
+    detected = ""
+    est_dur_ms = duration_ms or pcm_dur_ms
+
+    def timeline():
+        nonlocal detected
+        offset = 0
+        block = pcm
+        while block is not None:
+            if cancel_check and cancel_check():
+                raise InterruptedError("cancelled")
+            segments, language = recognize(block)
+            for segment in segments:
+                if not detected:
+                    detected = language
+                    if language_result is not None:
+                        language_result["detected_language"] = detected
+                    if lang == "auto" and detected:
+                        options["language"] = detected
+                yield offset, block, segment
+            offset += round(len(block) / 16)
+            block = next(blocks, None)
 
     cues: list[ParsedCue] = []
     words: list[TimedWord] = []
@@ -970,14 +1044,14 @@ def transcribe_audio_with_whisper(
     last_reported = -1
     last_report_ts = time.monotonic()
 
-    for seg in segments_iter:
+    for offset, block, seg in timeline():
         if cancel_check and cancel_check():
             raise InterruptedError("cancelled")
         text = clean_caption_text(seg.text or "")
         if not text:
             continue
-        s_ms = max(0, round(seg.start * 1000))
-        e_ms = max(s_ms + 150, round(seg.end * 1000))
+        s_ms = offset + max(0, round(seg.start * 1000))
+        e_ms = max(s_ms + 150, offset + round(seg.end * 1000))
         cues.append(ParsedCue(cue_index=len(cues), start_ms=s_ms, end_ms=e_ms, text=text))
 
         if preview_cb is not None:
@@ -987,6 +1061,8 @@ def transcribe_audio_with_whisper(
         if seg_words:
             lo = len(words)
             for w_txt, ws, we, prob in _coalesce_whisper_segment_words(seg_words):
+                ws += offset
+                we += offset
                 if words and ws <= words[-1].start_ms:
                     ws = words[-1].start_ms + 30
                     we = max(ws + 80, we)
@@ -1002,10 +1078,12 @@ def transcribe_audio_with_whisper(
                     )
                 )
 
-            if size == "small" and len(words) - lo >= 3 and 1000 <= e_ms - s_ms <= 12000:
+            if model_size is None and size == "small" and len(words) - lo >= 3 and 1000 <= e_ms - s_ms <= 12000:
                 confidence = statistics.mean(w.confidence for w in words[lo:])
                 if confidence < .68 and words[lo].start_ms >= s_ms and words[-1].end_ms <= e_ms:
-                    candidates.append((confidence, len(cues)-1, lo, len(words)))
+                    clip = block[(s_ms-offset)*16:(e_ms-offset)*16]
+                    candidates.append((confidence, len(cues)-1, lo, len(words), clip.copy() if hasattr(clip, "copy") else clip))
+                    candidates = sorted(candidates)[:3]
 
         if progress_cb and est_dur_ms > 0:
             pct = min(98, max(5, int((e_ms / est_dur_ms) * 100)))
@@ -1016,9 +1094,9 @@ def transcribe_audio_with_whisper(
                 progress_cb(pct, f"本地语音识别中 ({size} · {pct}%)…")
 
     if candidates and model_size is None:
-        del model, segments_iter
+        del model
         corrected = _review_uncertain_audio(
-            pcm, getattr(info, "language", "") if lang == "auto" else lang,
+            est_dur_ms, detected if lang == "auto" else lang,
             cues, words, candidates, cancel_check, progress_cb,
         )
         if corrected:
@@ -1166,7 +1244,8 @@ def transcribe_audio_auto(
         raise TranscriptionUnavailableError("已选择仅云端语音转写，但尚未配置可用的云端 ASR 服务")
     if disabled:
         raise TranscriptionUnavailableError("本地语音转写已禁用，且未配置云端转写")
-    res_meta: dict[str, Any] = {}
+    # Expose Whisper's detected language to the first preview callback.
+    res_meta = language_result if language_result is not None else {}
     result = _call_local_whisper(
         audio_path,
         lang,

@@ -1810,6 +1810,7 @@ async def translate_video_sentences(
     force: bool = False,
     builtin_only: bool = False,
     progress_cb: Any = None,
+    preview_pairs: dict[tuple[str, str], dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Translate pending (or all when force=True) sentences for a video using configured AI Provider or free GTX fallback."""
     with get_conn() as conn:
@@ -2059,6 +2060,8 @@ async def translate_video_sentences(
             mode=mode,
         )
         cached = _read_cache(ck) if not force else None
+        if not cached and not force and preview_pairs:
+            cached = preview_pairs.get((s["text_ru"], s["context_hash"]))
         if (
             cached
             and is_valid_translation(s["text_ru"], cached.get("zh", ""), video_lang, "zh-CN")

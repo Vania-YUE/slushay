@@ -76,6 +76,7 @@ import {
   shouldAutoRetryAfterBiliConfigured,
 } from '../utils/captionEmptyActions';
 import { useTodayYmd } from '../utils/date';
+import { activePreview, LiveTranscript } from './LiveTranscript';
 import { formatMs, formatMsPrecise } from '../utils/time';
 import {
   computeVirtualWindow,
@@ -1918,7 +1919,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     let timer = 0;
 
     const patchVideo = (data: Awaited<ReturnType<typeof api.getPipelineStatus>>) => {
-      setAsrPreview(data.asr_preview);
+      if (data.asr_preview || !isWorkingState(data.state, data.pipeline_stage)) {
+        setAsrPreview(data.asr_preview);
+      }
       if (data.language_code) {
         onSyncLanguage(data.language_code);
       }
@@ -2650,23 +2653,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   }, [video?.id, video?.source_platform, status, sentences.length, pollingActive, starting, biliConfiguredState]);
 
+  const liveCues = !sentences.length && pollingActive ? asrPreview : undefined;
+  const liveIndex = activePreview(liveCues, currentTimeMs - subtitleOffsetMs);
   const transcript = useMemo(() => video && (<>
             {!filteredSentences.length && sentences.length > 0 ? (
               <div className="py-12 text-center text-sm">
                 {notesOnly ? '没有匹配的笔记' : '没有匹配的字幕'}
                 <button className="ml-3 underline" onClick={() => {setSearchText('');setNotesOnly(false);}}>清除筛选</button>
               </div>
-            ) : displayMode !== 'blind' && !sentences.length && pollingActive && asrPreview?.length ? (
-              <section aria-label="识别中的原文预览" className="px-4 py-3">
-                <p className="mb-2 text-xs opacity-75">原文预览 · 识别完成后自动分句</p>
-                {asrPreview.map((cue, index) => (
-                  <button key={index} type="button" onClick={() => seekToMs(cue.start_ms + subtitleOffsetMsRef.current)}
-                    className="flex w-full items-baseline gap-3 rounded px-2 py-2 text-left hover:bg-current/5 focus-visible:outline">
-                    <span className="shrink-0 text-xs tabular-nums opacity-70">{formatMs(cue.start_ms)}</span>
-                    <span lang={videoLang} className="leading-relaxed">{cue.text}</span>
-                  </button>
-                ))}
-              </section>
+            ) : liveCues?.length ? (
+              displayMode !== 'blind' && <LiveTranscript cues={liveCues} active={liveIndex}
+                follow={autoFollow && !userScrolledAway} language={videoLang} display={displayMode}
+                fontSize={ruFontSize} seek={seekToMs} offset={subtitleOffsetMs} />
             ) : filteredSentences.length === 0 ? (
               <section className="caption-empty" aria-busy={pollingActive}>
                 <BookOpenText size={25}/>
@@ -2938,7 +2936,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 )}
               </>
             )}
-  </>), [video, asrPreview, seekToMs, pollingActive, enhancing, status, detectedMismatchLang, biliConfigured, starting, openImportModal, filteredSentences, virtualWindow.startIndex, virtualWindow.endIndex, virtualWindow.topPadPx, virtualWindow.bottomPadPx, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
+  </>), [video, liveCues, liveIndex, autoFollow, userScrolledAway, subtitleOffsetMs, seekToMs, pollingActive, enhancing, status, detectedMismatchLang, biliConfigured, starting, openImportModal, filteredSentences, virtualWindow.startIndex, virtualWindow.endIndex, virtualWindow.topPadPx, virtualWindow.bottomPadPx, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
     focusedWord, wordLoopWindow, singleLoop, playbackRate, editingSentenceId, editDraft, noteId, noteDraft, noteBusy,
     displayMode, revealedSentences, collapsedTransIds, stressMode, showAmbiguousHint, copyWithStress, showMasteryColors, ruFontSize,
     setRowRef, handlePlaySentenceRow, handleCopySentence, handleClickWord, handleOpenWordContextMenu, handlePlayWordOnly, handleToggleWordLoop, handlePlayWordContext, handleToggleSentenceLoopRow, handleChangePlaybackRate, handleQuickSaveWord, handleOpenWordInspectorRow, handleDismissFocusedWord,
@@ -3887,7 +3885,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             const statusText = working
               ? pollError
                 ? '服务连接中断，正在重连…'
-                : `${video.caption_message || stageLabelMap[stage] || '正在自动处理课程…'}${elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ''}`
+                : liveCues?.length
+                  ? '后台转写中 · 已识别至 ' + formatMs(liveCues[liveCues.length - 1].end_ms)
+                  : `${video.caption_message || stageLabelMap[stage] || '正在自动处理课程…'}${elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ''}`
               : enhancing
                 ? pollError
                   ? '服务连接中断，正在重连…'
@@ -4315,7 +4315,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           </div>
 
           {/* Floating "Return to current playback position" button when manually scrolled */}
-          {userScrolledAway && !notesOnly && !searchText && activeSentenceId !== null && (
+          {userScrolledAway && !notesOnly && !searchText && (activeSentenceId !== null || liveIndex >= 0) && (
             <button
               onClick={() => {
                 setUserScrolledAway(false);
@@ -4325,7 +4325,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               style={{ backgroundColor: 'var(--accent)' }}
             >
               <Target size={13} />
-              回到第 {activeIndex + 1} 句
+              回到第 {(liveCues ? liveIndex : activeIndex) + 1} 句
             </button>
           )}
         </section>
