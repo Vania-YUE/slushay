@@ -253,14 +253,17 @@ export const api = {
     model_size?: AsrModelSize;
     provider_mode?: AsrProviderMode;
     beam_size?: number;
+    auto_cleanup_old_models?: boolean;
   }) =>
     request<AsrCapabilitiesResponse>('/api/system/asr-settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  downloadAsrModel: (size: AsrModelSize, activate = true) =>
+  downloadAsrModel: (size: AsrModelSize, activate = true, cleanupOthers?: boolean) =>
     request<AsrModelItem>(
-      `/api/system/asr-models/${encodeURIComponent(size)}/download?activate=${activate ? 'true' : 'false'}`,
+      `/api/system/asr-models/${encodeURIComponent(size)}/download?activate=${activate ? 'true' : 'false'}${
+        typeof cleanupOthers === 'boolean' ? `&cleanup_others=${cleanupOthers ? 'true' : 'false'}` : ''
+      }`,
       { method: 'POST' },
     ),
   deleteAsrModel: (size: AsrModelSize) =>

@@ -10,6 +10,7 @@ import type {
   AIProviderItem,
   AppUpdateStatus,
   AsrCapabilitiesResponse,
+  AsrCleanedModel,
   AsrModelSize,
   AsrProviderMode,
   BilibiliSettingsResponse,
@@ -265,6 +266,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => window.clearInterval(id);
   }, [tab, anyAsrModelBusy]);
 
+  const formatCleanedNote = (cleaned?: AsrCleanedModel[]) => {
+    if (!cleaned || !cleaned.length) return '';
+    const names = cleaned.map((c) => c.id).join('、');
+    const totalMb = cleaned.reduce((acc, c) => acc + (c.freed_mb || 0), 0);
+    return totalMb > 0
+      ? `（已自动清理旧模型 ${names}，释放 ${totalMb.toFixed(1)} MB）`
+      : `（已自动清理旧模型 ${names}）`;
+  };
+
   const handleSelectAsrModel = async (size: AsrModelSize) => {
     setError('');
     setAsrNotice('');
@@ -272,7 +282,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const next = await api.updateAsrSettings({ model_size: size });
       setAsrSettings(next);
-      setAsrNotice(`已将默认语音转写模型切换为 ${size}`);
+      setAsrNotice(`已将默认语音转写模型切换为 ${size}${formatCleanedNote(next.cleaned_models)}`);
     } finally {
       setAsrBusy(false);
     }
@@ -283,10 +293,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setAsrNotice('');
     setAsrBusy(true);
     try {
-      await api.downloadAsrModel(size, true);
+      const item = await api.downloadAsrModel(size, true);
       const next = await api.getAsrSettings();
       setAsrSettings(next);
-      setAsrNotice(`已开始下载 ${size} 模型，完成后将自动启用`);
+      setAsrNotice(`已开始下载 ${size} 模型，完成后将自动启用${formatCleanedNote(item.cleaned_models)}`);
+    } finally {
+      setAsrBusy(false);
+    }
+  };
+
+  const handleToggleAutoCleanupModels = async (enabled: boolean) => {
+    setError('');
+    setAsrNotice('');
+    setAsrBusy(true);
+    try {
+      const next = await api.updateAsrSettings({ auto_cleanup_old_models: enabled });
+      setAsrSettings(next);
+      setAsrNotice(enabled ? '已开启切换/下载模型时自动清理旧模型文件' : '已关闭自动清理，将保留多个离线模型');
     } finally {
       setAsrBusy(false);
     }
@@ -926,6 +949,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {asrSettings && (
+                  <label className="flex items-center justify-between gap-2 pt-1 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                    <span>切换或下载新模型时，自动清理旧的已下载模型（保留内置 Base，节省空间）</span>
+                    <input
+                      type="checkbox"
+                      disabled={asrBusy}
+                      checked={asrSettings.auto_cleanup_old_models ?? true}
+                      onChange={(e) => handleToggleAutoCleanupModels(e.target.checked).catch(report)}
+                      className="w-4 h-4 shrink-0 accent-[var(--accent)]"
+                    />
+                  </label>
+                )}
 
                 {asrNotice && (
                   <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>

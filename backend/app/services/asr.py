@@ -250,7 +250,15 @@ def _resolve_configured_beam_size() -> int:
     return val if 0 <= val <= 5 else 0
 
 
-def _resolve_effective_beam_size(size: str, device: str) -> int:
+def _resolve_auto_cleanup() -> bool:
+    db_cfg = _read_db_asr_settings()
+    raw = db_cfg.get("auto_cleanup_old_models")
+    if isinstance(raw, bool):
+        return raw
+    return True
+
+
+def _resolve_effective_beam_size(size: str, device: str, lang: str = "") -> int:
     db_beam = _resolve_configured_beam_size()
     if 1 <= db_beam <= 5:
         return db_beam
@@ -261,7 +269,48 @@ def _resolve_effective_beam_size(size: str, device: str) -> int:
         return 5
     if size == "large-v3-turbo":
         return 1
+    if lang == "en" and size in ("base", "small"):
+        return 1
     return 3
+
+
+def _cleanup_other_downloaded_models(keep_size: str) -> list[dict[str, Any]]:
+    """Remove other user-downloaded Whisper model directories to free disk space.
+    Never deletes the bundled `base` model or the target `keep_size`.
+    """
+    cleaned: list[dict[str, Any]] = []
+    models_root = get_db_path().parent / "whisper-models"
+    cleaned_ids: set[str] = set()
+    for mid, spec in ASR_MODEL_SPECS.items():
+        if mid == keep_size or spec.get("builtin"):
+            continue
+        managed = models_root / mid
+        if not managed.exists():
+            continue
+        freed_mb = _dir_size_mb(managed)
+        shutil.rmtree(managed, ignore_errors=True)
+        with _MODEL_LOCK:
+            _MODELS.pop(mid, None)
+        with _MODEL_DOWNLOAD_LOCK:
+            _MODEL_DOWNLOAD_STATES.pop(mid, None)
+        cleaned.append({"id": mid, "freed_mb": freed_mb})
+        cleaned_ids.add(mid)
+    if cleaned_ids:
+        db_cfg = _read_db_asr_settings()
+        if db_cfg.get("model_size") in cleaned_ids:
+            db_cfg["model_size"] = "base"
+            try:
+                with get_conn(system=True) as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO app_settings (user_id, key, value_json) VALUES (?, ?, ?)
+                        ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json
+                        """,
+                        (ADMIN_ID, _ASR_SETTING_KEY, json.dumps(db_cfg, ensure_ascii=False)),
+                    )
+            except Exception:
+                pass
+    return cleaned
 
 
 def get_asr_settings() -> dict[str, Any]:
@@ -277,6 +326,7 @@ def save_asr_settings(
     model_size: str | None = None,
     provider_mode: str | None = None,
     beam_size: int | None = None,
+    auto_cleanup_old_models: bool | None = None,
 ) -> dict[str, Any]:
     updated = dict(_read_db_asr_settings())
     if model_size is not None:
@@ -293,6 +343,8 @@ def save_asr_settings(
         if isinstance(beam_size, bool) or not isinstance(beam_size, int) or not (0 <= beam_size <= 5):
             raise ValueError("beam_size 必须为 0-5 的整数")
         updated["beam_size"] = beam_size
+    if auto_cleanup_old_models is not None:
+        updated["auto_cleanup_old_models"] = bool(auto_cleanup_old_models)
     with get_conn(system=True) as conn:
         conn.execute(
             """
@@ -301,7 +353,15 @@ def save_asr_settings(
             """,
             (ADMIN_ID, _ASR_SETTING_KEY, json.dumps(updated, ensure_ascii=False)),
         )
-    return get_asr_capabilities()
+    cleaned: list[dict[str, Any]] = []
+    if model_size is not None and _resolve_auto_cleanup():
+        ms = updated["model_size"]
+        if ms == "base" or _is_model_cached(ms):
+            cleaned = _cleanup_other_downloaded_models(keep_size=ms)
+    caps = get_asr_capabilities()
+    if cleaned:
+        caps["cleaned_models"] = cleaned
+    return caps
 
 
 def _build_model_item(size: str, active_model: str | None = None) -> dict[str, Any]:
@@ -353,16 +413,29 @@ def _build_model_item(size: str, active_model: str | None = None) -> dict[str, A
     }
 
 
-def start_model_download(size: str, *, activate: bool = True) -> dict[str, Any]:
+def start_model_download(
+    size: str,
+    *,
+    activate: bool = True,
+    cleanup_others: bool | None = None,
+) -> dict[str, Any]:
     size = str(size or "").strip()
     if size not in ASR_MODEL_SPECS:
         raise ValueError(f"不支持的语音识别模型：{size}")
+    do_cleanup = _resolve_auto_cleanup() if cleanup_others is None else bool(cleanup_others)
     if _is_model_cached(size):
         with _MODEL_DOWNLOAD_LOCK:
             _MODEL_DOWNLOAD_STATES[size] = {"state": "ready", "progress": 100, "message": "模型已就绪"}
+        cleaned: list[dict[str, Any]] = []
         if activate:
-            save_asr_settings(model_size=size)
-        return _build_model_item(size)
+            res = save_asr_settings(model_size=size)
+            cleaned = list(res.get("cleaned_models") or [])
+        elif do_cleanup:
+            cleaned = _cleanup_other_downloaded_models(keep_size=size)
+        item = _build_model_item(size)
+        if cleaned:
+            item["cleaned_models"] = cleaned
+        return item
 
     with _MODEL_DOWNLOAD_LOCK:
         cur = _MODEL_DOWNLOAD_STATES.get(size)
@@ -377,6 +450,10 @@ def start_model_download(size: str, *, activate: bool = True) -> dict[str, Any]:
             }
     if already:
         return _build_model_item(size)
+
+    cleaned_before: list[dict[str, Any]] = []
+    if do_cleanup:
+        cleaned_before = _cleanup_other_downloaded_models(keep_size=size)
 
     def _worker() -> None:
         models_root = get_models_dir()
@@ -442,7 +519,10 @@ def start_model_download(size: str, *, activate: bool = True) -> dict[str, Any]:
                 }
 
     threading.Thread(target=_worker, daemon=True, name=f"whisper-dl-{size}").start()
-    return _build_model_item(size)
+    item = _build_model_item(size)
+    if cleaned_before:
+        item["cleaned_models"] = cleaned_before
+    return item
 
 
 def delete_asr_model(size: str) -> dict[str, Any]:
@@ -506,6 +586,7 @@ def get_asr_capabilities() -> dict[str, Any]:
         "cpu_count": os.cpu_count() or 2,
         "provider_mode": provider_mode,
         "beam_size": beam_size,
+        "auto_cleanup_old_models": _resolve_auto_cleanup(),
         "cloud_configured": cloud_configured,
         "cloud_provider_label": cloud_label,
         "models": models,
@@ -950,6 +1031,19 @@ def transcribe_audio_with_whisper(
     if cancel_check and cancel_check():
         raise InterruptedError("cancelled")
     size = _resolve_model_size(model_size)
+    # Prevent silent multi-minute blocking download inside a live transcription request
+    # when the real model loader is in use and the selected model isn't locally installed yet.
+    if getattr(get_whisper_model, "__module__", "") == __name__ and size != "base" and not _is_model_cached(size):
+        with _MODEL_DOWNLOAD_LOCK:
+            dl_state = (_MODEL_DOWNLOAD_STATES.get(size) or {}).get("state")
+        if model_size is not None:
+            if dl_state == "downloading":
+                raise TranscriptionUnavailableError(f"语音模型 {size} 正在后台下载中，请等待下载完成后再切换。")
+            raise TranscriptionUnavailableError(f"语音模型 {size} 尚未下载，请先在「设置 → 字幕」中下载。")
+        if _bundled_model("base") is not None:
+            if progress_cb:
+                progress_cb(5, f"模型 {size} 尚未就绪，临时改用内置 base 模型…")
+            size = "base"
     if progress_cb:
         progress_cb(5, f"正在加载语音识别模型 ({size})…")
     if model_size is not None:
@@ -959,6 +1053,8 @@ def transcribe_audio_with_whisper(
             model = get_whisper_model(size)
         except TypeError:
             model = get_whisper_model()
+    if progress_cb:
+        progress_cb(8, f"模型已就绪，正在解码首段音轨 ({size})…")
     # Decode via PyAV directly (av==19.1.0 lacks av.open(..., metadata_errors=...) expected by faster-whisper 1.2.1)
     if preview_cb and duration_ms >= 180000:
         blocks = _speech_blocks(_audio_frames(audio_path), cancel_check)
@@ -969,9 +1065,14 @@ def transcribe_audio_with_whisper(
         raise AudioDownloadError("音轨解码后为空，无法执行本地语音识别")
     if cancel_check and cancel_check():
         raise InterruptedError("cancelled")
+    if progress_cb:
+        progress_cb(11, f"正在识别首段语音 ({size})…")
     pcm_dur_ms = round(len(pcm) / 16)
     device, _ = _detect_asr_device()
-    beam_size = _resolve_effective_beam_size(size, device)
+    try:
+        beam_size = _resolve_effective_beam_size(size, device, lang)
+    except TypeError:
+        beam_size = _resolve_effective_beam_size(size, device)
     transcribe_kwargs: dict[str, Any] = {
         "language": None if lang == "auto" else lang,
         "beam_size": beam_size,

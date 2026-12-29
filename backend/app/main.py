@@ -189,17 +189,22 @@ def update_asr_settings_endpoint(payload: AsrSettingsUpdate):
             model_size=payload.model_size,
             provider_mode=payload.provider_mode,
             beam_size=payload.beam_size,
+            auto_cleanup_old_models=payload.auto_cleanup_old_models,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/system/asr-models/{size}/download", dependencies=[Depends(auth.admin)])
-async def download_asr_model_endpoint(size: str, activate: bool = True):
+async def download_asr_model_endpoint(
+    size: str,
+    activate: bool = True,
+    cleanup_others: bool | None = None,
+):
     from app.services.asr import start_model_download
 
     try:
-        return start_model_download(size, activate=activate)
+        return start_model_download(size, activate=activate, cleanup_others=cleanup_others)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

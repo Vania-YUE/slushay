@@ -569,3 +569,135 @@ def test_retranscribe_skips_cc_uses_asr_model_and_records_diagnostics(tmp_path, 
     assert diag["asr_model"] == "small"
     assert diag["asr_avg_confidence"] == pytest.approx(0.934, abs=0.001)
     assert diag["asr_beam_size"] == 3
+
+
+def test_asr_granular_progress_and_english_cpu_beam_speedup(monkeypatch):
+    monkeypatch.setattr(asr, "_detect_asr_device", lambda: ("cpu", "int8"))
+    monkeypatch.setattr(asr, "_decode_audio_window", lambda *a, **k: [0.0] * 32000)
+    monkeypatch.setattr(asr, "_local_model_dir", lambda size: Path("fake_dir"))
+
+    seg = SimpleNamespace(
+        text="Good morning everyone.",
+        start=0.0,
+        end=1.8,
+        words=[
+            SimpleNamespace(word=" Good", start=0.0, end=0.5, probability=0.96),
+            SimpleNamespace(word=" morning", start=0.55, end=1.1, probability=0.95),
+            SimpleNamespace(word=" everyone.", start=1.15, end=1.75, probability=0.94),
+        ],
+    )
+    model = Mock()
+    model.transcribe.return_value = ([seg], SimpleNamespace(language="en", duration=2.0))
+    monkeypatch.setattr(asr, "get_whisper_model", lambda size=None: model)
+
+    events: list[tuple[int, str]] = []
+    cues, words, _, _ = asr.transcribe_audio_with_whisper(
+        Path("dummy.m4a"),
+        "en",
+        progress_cb=lambda pct, msg: events.append((pct, msg)),
+        model_size="small",
+    )
+    assert len(cues) == 1 and len(words) == 3
+    # English small on CPU defaults to beam_size=1 for ~2x speedup
+    assert model.transcribe.call_args.kwargs["beam_size"] == 1
+    # Granular progress messages distinguish model load vs audio decode vs first-block inference
+    msgs = [m for _, m in events]
+    assert any("正在加载语音识别模型 (small)" in m for m in msgs)
+    assert any("模型已就绪，正在解码首段音轨 (small)" in m for m in msgs)
+    assert any("正在识别首段语音 (small)" in m for m in msgs)
+
+
+def test_auto_cleanup_deletes_previous_downloaded_models_on_switch_and_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(asr, "_hf_candidate_repos", lambda size: [])
+    fake_bundled = tmp_path / "whisper-base"
+    fake_bundled.mkdir()
+    for fname in ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"):
+        (fake_bundled / fname).write_bytes(b"ok")
+    monkeypatch.setattr(asr, "_bundled_model", lambda size: fake_bundled if size == "base" else None)
+
+    models_dir = asr.get_models_dir()
+    old_small = models_dir / "small"
+    old_small.mkdir(parents=True)
+    (old_small / "model.bin").write_bytes(b"\x01" * 2048)
+
+    # Default auto_cleanup_old_models is True
+    assert asr.get_asr_capabilities()["auto_cleanup_old_models"] is True
+
+    # Starting download of large-v3-turbo cleans old downloaded small BEFORE pulling the new model
+    fake_fw = types.ModuleType("faster_whisper")
+
+    def fake_download_model(repo_or_size, output_dir=None):
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "model.bin").write_bytes(b"\x02" * 4096)
+        (out / "config.json").write_text("{}", encoding="utf-8")
+        return str(out)
+
+    fake_fw.download_model = fake_download_model  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    monkeypatch.setattr(asr, "_is_huggingface_reachable", lambda timeout=4.0: True)
+
+    asr.save_asr_settings(model_size="small")
+    started = asr.start_model_download("large-v3-turbo", activate=True)
+    assert not old_small.exists()
+    assert fake_bundled.exists()  # builtin base never deleted
+    assert [c["id"] for c in started.get("cleaned_models", [])] == ["small"]
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        caps = asr.get_asr_capabilities()
+        turbo = next(m for m in caps["models"] if m["id"] == "large-v3-turbo")
+        if turbo["state"] == "ready":
+            break
+        time.sleep(0.02)
+    assert (models_dir / "large-v3-turbo" / "model.bin").is_file()
+
+    # Switching back to base with auto_cleanup=True removes large-v3-turbo
+    switched = asr.save_asr_settings(model_size="base")
+    assert not (models_dir / "large-v3-turbo").exists()
+    assert [c["id"] for c in switched.get("cleaned_models", [])] == ["large-v3-turbo"]
+
+    # When auto_cleanup_old_models is False, switching preserves other downloaded models
+    old_medium = models_dir / "medium"
+    old_medium.mkdir(parents=True)
+    (old_medium / "model.bin").write_bytes(b"\x03" * 2048)
+    asr.save_asr_settings(auto_cleanup_old_models=False)
+    switched_keep = asr.save_asr_settings(model_size="base")
+    assert old_medium.exists()
+    assert "cleaned_models" not in switched_keep
+
+
+def test_mid_run_retranscribe_preempts_inflight_transcription():
+    now = utc_now()
+    with get_conn() as conn:
+        vid = conn.execute(
+            """
+            INSERT INTO main.videos (
+                youtube_id, url, title, language_code, source_platform, source_id,
+                caption_state, pipeline_stage, caption_job, created_at, updated_at
+            ) VALUES ('BV1midswitch', 'https://www.bilibili.com/video/BV1midswitch',
+                      'Long Bili', 'en', 'bilibili', 'BV1midswitch',
+                      'fetching', 'TRANSCRIBING', 'old_job_123', ?, ?)
+            """,
+            (now, now),
+        ).lastrowid
+        video_row = dict(conn.execute("SELECT * FROM videos WHERE id = ?", (vid,)).fetchone())
+
+    yt._preview_cue("old_job_123", ParsedCue(0, 0, 1000, "Stale preview"), "en")
+    queued = []
+
+    class _Tasks:
+        def add_task(self, fn, *args, **kwargs):
+            queued.append((fn, args, kwargs))
+
+    with get_conn() as conn:
+        yt.enqueue(conn, _Tasks(), video_row, action="retranscribe", force=True, asr_model="large-v3-turbo")
+
+    assert yt.is_cancelled("old_job_123") is True
+    assert yt.asr_preview("old_job_123") == []
+    assert len(queued) == 1
+    with get_conn() as conn:
+        updated = dict(conn.execute("SELECT * FROM videos WHERE id = ?", (vid,)).fetchone())
+    assert updated["caption_job"] and updated["caption_job"] != "old_job_123"
+    assert updated["pipeline_stage"] == "TRANSCRIBING"
+    assert "large-v3-turbo" in updated["caption_message"]

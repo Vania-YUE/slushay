@@ -3222,10 +3222,15 @@ word_timing_healer = WordTimingHealer()
 
 
 def enqueue(conn, tasks, video, action: str = "full", force: bool = False, asr_model: str | None = None):
+    preempting = action == "retranscribe" or (force and asr_model is not None)
     if video["caption_job"] and video["pipeline_stage"] in ("TRANSLATING", "translating_zh", "translating_en", "ALIGNING"):
-        return
+        if not preempting:
+            return
     if video["caption_state"] in ("fetching", "checking") and action in ("full", "retranscribe"):
-        return
+        if not preempting:
+            return
+    if preempting and (video["caption_job"] or video["caption_state"] in ("fetching", "checking")):
+        cancel_job(conn, video["id"], video["caption_job"])
     if action == "full" and video["caption_error_code"] == "RATE_LIMITED":
         last = datetime.fromisoformat(video["caption_heartbeat_at"] or utc_now())
         if last.tzinfo is None:
@@ -3516,7 +3521,7 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
                 language = asr_meta.get("detected_language") or asr_lang
                 _preview_cue(job, cue, language)
 
-            preview = emit_preview if ref.platform == "bilibili" and not skip_cc else None
+            preview = emit_preview if ref.platform == "bilibili" else None
             cues, words, duration, avg_conf, engine = asr.transcribe_audio_auto(
                 path,
                 asr_lang,

@@ -67,6 +67,7 @@ class AsrSettingsUpdate(BaseModel):
     model_size: AsrModelSize | None = None
     provider_mode: AsrProviderMode | None = None
     beam_size: int | None = Field(default=None, ge=0, le=5)
+    auto_cleanup_old_models: bool | None = None
 
 
 class PipelineRunRequest(BaseModel):

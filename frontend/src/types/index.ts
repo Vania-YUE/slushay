@@ -91,6 +91,11 @@ export interface CaptionPreviewResponse {
 export type AsrModelSize = 'base' | 'small' | 'medium' | 'large-v3-turbo';
 export type AsrProviderMode = 'local' | 'cloud' | 'auto';
 
+export interface AsrCleanedModel {
+  id: AsrModelSize;
+  freed_mb: number;
+}
+
 export interface AsrModelItem {
   id: AsrModelSize;
   label: string;
@@ -103,6 +108,7 @@ export interface AsrModelItem {
   state: 'not_installed' | 'downloading' | 'ready' | 'error';
   progress: number;
   message: string;
+  cleaned_models?: AsrCleanedModel[];
 }
 
 export interface AsrCapabilitiesResponse {
@@ -117,6 +123,8 @@ export interface AsrCapabilitiesResponse {
   cpu_count: number;
   provider_mode?: AsrProviderMode;
   beam_size?: number;
+  auto_cleanup_old_models?: boolean;
+  cleaned_models?: AsrCleanedModel[];
   cloud_configured?: boolean;
   cloud_provider_label?: string;
   models?: AsrModelItem[];

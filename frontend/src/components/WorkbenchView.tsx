@@ -53,6 +53,8 @@ import {
 } from '../media/subtitleSyncEngine';
 import type {
   AppUpdateStatus,
+  AsrCapabilitiesResponse,
+  AsrModelSize,
   CatalogTopic,
   CompareTranslationItem,
   DisplayMode,
@@ -379,6 +381,38 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   }, []);
   const [showInsights, setShowInsights] = useState(false);
   const [showRepairMenu, setShowRepairMenu] = useState(false);
+  const [showModelSwitchMenu, setShowModelSwitchMenu] = useState(false);
+  const [asrSwitchStatus, setAsrSwitchStatus] = useState<AsrCapabilitiesResponse | null>(null);
+  const [switchingModel, setSwitchingModel] = useState(false);
+  const modelSwitchMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showModelSwitchMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (modelSwitchMenuRef.current && !modelSwitchMenuRef.current.contains(e.target as Node)) {
+        setShowModelSwitchMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowModelSwitchMenu(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showModelSwitchMenu]);
+
+  const toggleModelSwitchMenu = useCallback(() => {
+    setShowModelSwitchMenu((prev) => {
+      const next = !prev;
+      if (next) {
+        api.getAsrSettings().then(setAsrSwitchStatus).catch(() => {});
+      }
+      return next;
+    });
+  }, []);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [upgradePreview, setUpgradePreview] = useState<UpgradePreviewResponse | null>(null);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
@@ -2385,9 +2419,34 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   };
 
+  const handleSwitchAsrModelMidRun = async (targetModel: AsrModelSize) => {
+    if (!video || switchingModel) return;
+    setShowModelSwitchMenu(false);
+    setSwitchingModel(true);
+    const prevHeartbeat = video.caption_heartbeat_at || '';
+    try {
+      const updated = await api.updateAsrSettings({ model_size: targetModel });
+      setAsrSwitchStatus(updated);
+      await api.runPipelineAction(video.id, 'retranscribe', true, { asr_model: targetModel });
+      lastSeenTranslatedRef.current = -1;
+      await loadData(true);
+      armGrace('handoff', 10000, 'refetch', prevHeartbeat);
+      const cleaned = updated.cleaned_models || [];
+      const freedMb = cleaned.reduce((acc, c) => acc + (c.freed_mb || 0), 0);
+      const cleanNote = cleaned.length
+        ? `（已清理旧模型 ${cleaned.map((c) => c.id).join('、')}${freedMb > 0 ? `，释放 ${freedMb.toFixed(1)} MB` : ''}）`
+        : '';
+      setSuccess({ text: `已中止原转写并改用 ${targetModel} 重新识别${cleanNote}` });
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '切换转写模型失败');
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
   const runRepair = async (action: 'auto_repair' | 'refetch_captions' | 'retranscribe' | 'retranslate' | 'align_words' | 'verify_audio', force = false) => {
     if (!video || starting) return;
-    if (pollingActive) {
+    if (pollingActive && action !== 'retranscribe') {
       setNotice('后台任务正在进行中，请稍候完成后再操作');
       return;
     }
@@ -3973,15 +4032,58 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   {statusText}
                 </span>
                 {working ? (
-                  <button
-                    type="button"
-                    disabled={cancelling}
-                    onClick={() => void handleCancelCaptions()}
-                    className="underline shrink-0 cursor-pointer text-xs"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {cancelling ? '取消中…' : '取消任务'}
-                  </button>
+                  <div ref={modelSwitchMenuRef} className="relative shrink-0 flex items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={switchingModel || cancelling}
+                      aria-expanded={showModelSwitchMenu}
+                      onClick={toggleModelSwitchMenu}
+                      className="underline shrink-0 cursor-pointer text-xs font-medium disabled:opacity-50"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      {switchingModel ? '正在切换…' : '切换模型'}
+                    </button>
+                    {showModelSwitchMenu && (
+                      <div className="word-context-menu" style={{ position: 'absolute', right: 0, top: '100%', marginTop: 4, minWidth: 230 }}>
+                        {(asrSwitchStatus?.models || []).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            disabled={switchingModel || m.state === 'downloading'}
+                            onClick={() => {
+                              if (m.installed) {
+                                void handleSwitchAsrModelMidRun(m.id);
+                              } else {
+                                setShowModelSwitchMenu(false);
+                                onOpenSettings('sync');
+                              }
+                            }}
+                          >
+                            {m.label}
+                            {m.active ? '（当前）' : m.state === 'downloading' ? `（下载中 ${Math.round(m.progress || 0)}%）` : m.installed ? ' · 立即切换' : `（未下载 · 约 ${m.approx_size_mb} MB）`}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowModelSwitchMenu(false);
+                            onOpenSettings('sync');
+                          }}
+                        >
+                          管理 / 下载更多模型…
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={cancelling || switchingModel}
+                      onClick={() => void handleCancelCaptions()}
+                      className="underline shrink-0 cursor-pointer text-xs disabled:opacity-50"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {cancelling ? '取消中…' : '取消任务'}
+                    </button>
+                  </div>
                 ) : (
                   <div className="relative shrink-0 flex items-center gap-3">
                     {(status === 'failed' || status === 'cancelled') && sentences.length === 0 ? (
