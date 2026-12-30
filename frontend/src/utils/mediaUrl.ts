@@ -6,6 +6,7 @@ export interface ParsedMediaInput {
   platform?: SourcePlatform;
   label?: string;
   canonicalInput?: string;
+  importUrl?: string;
   reason?: string;
 }
 
@@ -41,8 +42,10 @@ export function parseMediaInput(raw: string): ParsedMediaInput {
       platform: 'youtube',
       label: `YouTube · ${yt.videoId}`,
       canonicalInput: yt.canonicalUrl,
+      importUrl: yt.startTime ? `${yt.canonicalUrl}&t=${encodeURIComponent(yt.startTime)}` : undefined,
     };
   }
+  if (yt.isYouTube) return { ok: false, platform: 'youtube', reason: yt.reason };
 
   // 2. Check Bilibili (BV / av / b23.tv / App share text)
   const extractedUrl = text.match(URL_EXTRACT_RE)?.[0]?.replace(/[。，、！!？?；;,.]+$/, '') || '';

@@ -2,12 +2,14 @@ export interface ParsedYouTubeUrl {
   ok: true;
   videoId: string;
   canonicalUrl: string;
+  startTime?: string;
   hadExtraParams: boolean;
 }
 
 export interface InvalidYouTubeUrl {
   ok: false;
   reason: string;
+  isYouTube?: boolean;
 }
 
 export type YouTubeUrlParseResult = ParsedYouTubeUrl | InvalidYouTubeUrl;
@@ -67,7 +69,7 @@ export function parseYouTubeUrl(rawInput: string): YouTubeUrlParseResult {
 
   const vParam = parsed.searchParams.get('v');
   if (parsed.pathname === '/playlist' && !vParam) {
-    return { ok: false, reason: '当前是播放列表链接，请粘贴具体单个视频的 YouTube 链接' };
+    return { ok: false, isYouTube: true, reason: '这是播放列表链接，请粘贴其中一个视频的链接' };
   }
 
   let videoId = '';
@@ -88,7 +90,12 @@ export function parseYouTubeUrl(rawInput: string): YouTubeUrlParseResult {
   }
 
   if (!videoId) {
-    return { ok: false, reason: '未在链接中找到有效的 11 位 YouTube 视频 ID' };
+    const channel = /^\/(?:@|channel\/|c\/|user\/)/i.test(parsed.pathname);
+    return {
+      ok: false,
+      isYouTube: true,
+      reason: channel ? '这是频道主页，请粘贴具体视频的链接' : 'YouTube 视频链接不完整，请重新复制视频链接',
+    };
   }
 
   const extraKeys = Array.from(parsed.searchParams.keys()).filter((k) => k !== 'v');
@@ -101,6 +108,8 @@ export function parseYouTubeUrl(rawInput: string): YouTubeUrlParseResult {
     ok: true,
     videoId,
     canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    startTime: parsed.searchParams.get('t') || parsed.searchParams.get('start') ||
+      new URLSearchParams(parsed.hash.slice(1)).get('t') || undefined,
     hadExtraParams,
   };
 }

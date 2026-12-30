@@ -45,7 +45,7 @@ from app.services.segmenter import (
     match_words,
     tokens,
 )
-from app.services.study_rows import missing_count
+from app.services.study_rows import missing_count, reading_rows
 from app.services.translation import translate_video_sentences
 
 router = APIRouter(prefix="/api", tags=["captions"])
@@ -1737,7 +1737,7 @@ def _safe_export_stem(title: str) -> str:
     return cleaned or "slushay-captions"
 
 
-def _export_lines_for_sentence(row: sqlite3.Row, export_mode: str, language_code: str) -> list[str]:
+def _export_lines_for_sentence(row: sqlite3.Row | dict, export_mode: str, language_code: str) -> list[str]:
     text_src = (row["text_ru"] or "").strip()
     text_zh = (row["text_zh"] or "").strip()
     text_en = (row["text_en"] or "").strip()
@@ -1797,6 +1797,11 @@ def export_video_captions(
         raise HTTPException(400, "该课程暂无可导出的字幕")
 
     language_code = (video["language_code"] or "ru").strip().lower()
+    if export_mode == "bilingual" and video["source_platform"] == "youtube":
+        rows = reading_rows(
+            [dict(row) for row in rows if not re.fullmatch(r">{2,}", (row["text_ru"] or "").strip())],
+            language_code,
+        )
     entries: list[tuple[int, int, list[str]]] = []
     for row in rows:
         lines = _export_lines_for_sentence(row, export_mode, language_code)

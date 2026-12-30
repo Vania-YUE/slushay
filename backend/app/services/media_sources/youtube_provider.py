@@ -1,4 +1,6 @@
+import re
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import yt_dlp
 
@@ -7,10 +9,24 @@ from .base import MediaMetadata, MediaSourceRef, MediaUnavailableError, output_s
 from .generic_provider import GenericProvider
 
 
+def _start_ms(raw: str) -> int:
+    parts = urlsplit(raw)
+    query = parse_qs(parts.query)
+    fragment = parse_qs(parts.fragment)
+    value = (query.get("t") or query.get("start") or fragment.get("t") or [""])[0]
+    match = re.fullmatch(r"(?:(\d{1,3})h)?(?:(\d{1,5})m)?(?:(\d{1,6})s?)?", value, re.I)
+    if not match:
+        return 0
+    hours, minutes, seconds = map(int, match.groups("0"))
+    return (hours * 3600 + minutes * 60 + seconds) * 1000
+
+
 def parse_youtube(raw: str) -> MediaSourceRef:
     ident = youtube.extract_youtube_id(raw)
+    start = _start_ms(raw)
     return MediaSourceRef("youtube", ident, f"https://www.youtube.com/watch?v={ident}",
-                          thumbnail_url=f"https://i.ytimg.com/vi/{ident}/hqdefault.jpg")
+                          thumbnail_url=f"https://i.ytimg.com/vi/{ident}/hqdefault.jpg",
+                          meta={"start_ms": start} if start else {})
 
 
 class YouTubeProvider(GenericProvider):

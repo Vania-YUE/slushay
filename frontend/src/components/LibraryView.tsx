@@ -255,6 +255,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const [importOptions, setImportOptions] = useState(false);
   const parsedInput = url.trim() ? parseMediaInput(url) : null;
+  const youtubeError = parsedInput?.platform === 'youtube' && !parsedInput.ok ? parsedInput.reason : '';
   const [resolvedMeta, setResolvedMeta] = useState<ResolvedVideoMeta | null>(null);
   const [resolvingMeta, setResolvingMeta] = useState(false);
   const handledShareIdRef = useRef<number>(0);
@@ -305,7 +306,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setUrl(incomingShare.text);
     if (/^av\d{9}$/i.test(incomingShare.text.trim())) return;
     if (!normalized.ok || !normalized.canonicalInput) {
-      setError(normalized.reason || '收到的分享内容未包含可识别的视频链接');
+      setError(normalized.platform === 'youtube' ? '' : normalized.reason || '收到的分享内容未包含可识别的视频链接');
       return;
     }
     setBusy(true);
@@ -313,7 +314,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setNotice(`已接收分享（${normalized.label}），正在创建精听课程…`);
     api
       .createVideo({
-        url: normalized.canonicalInput,
+        url: normalized.importUrl ?? normalized.canonicalInput,
         title: '',
         language_code: 'auto',
         preferred_language: activeLanguage,
@@ -336,7 +337,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (busy || !url.trim()) return;
     const normalized = parseMediaInput(url);
     if (!normalized.ok || !normalized.canonicalInput) {
-      setError(normalized.reason || '链接无效');
+      if (normalized.platform !== 'youtube') setError(normalized.reason || '链接无效');
       return;
     }
     setBusy(true);
@@ -344,7 +345,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     try {
       const metaMatches = resolvedMeta && resolvedMeta.canonical_url === normalized.canonicalInput;
       const created = await api.createVideo({
-        url: normalized.canonicalInput,
+        url: normalized.importUrl ?? normalized.canonicalInput,
         title: title.trim() || (metaMatches ? resolvedMeta.title : ''),
         channel: metaMatches ? resolvedMeta.channel : '',
         duration_ms: metaMatches && resolvedMeta.duration_ms > 0 ? resolvedMeta.duration_ms : 0,
@@ -949,6 +950,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <input
                   ref={inputRef}
                   aria-label="课程链接"
+                  aria-invalid={Boolean(youtubeError)}
+                  aria-describedby={youtubeError ? 'youtube-link-error' : undefined}
                   value={url}
                   onChange={(e) => {
                     setUrl(e.target.value);
@@ -973,7 +976,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <SlidersHorizontal size={17} />
                 {newVideoLang !== 'auto' && newVideoLang.toUpperCase()}
               </button>
-              <button className="primary" aria-busy={busy} disabled={busy || !url.trim()}>
+              <button className="primary" aria-busy={busy} disabled={busy || !url.trim() || !!youtubeError}>
                 <Plus size={17} />
                 {busy ? '连接中…' : '开始精听'}
               </button>
@@ -1004,6 +1007,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </label>
               </div>
             </form>
+            {youtubeError && <p id="youtube-link-error" role="alert" style={{ color: 'var(--danger)' }}>{youtubeError}</p>}
             {/^av\d{9}$/i.test(url.trim()) && (
               <button type="button" className="underline" disabled={busy} onClick={() => {
                 setError('');

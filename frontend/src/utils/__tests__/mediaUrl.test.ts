@@ -7,6 +7,19 @@ describe('parseMediaInput', () => {
     expect(res.ok).toBe(true);
     expect(res.platform).toBe('youtube');
     expect(res.canonicalInput).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(res.importUrl).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30');
+  });
+
+  it.each(['https://www.youtube.com/playlist?list=PL123', 'https://youtu.be/short',
+    'https://www.youtube.com/@example', 'youtube.com/channel/abc'])('rejects %s before generic fallback', url => {
+    expect(parseMediaInput(url)).toMatchObject({ ok: false, platform: 'youtube' });
+  });
+
+  it('keeps only the requested start time on import', () => {
+    expect(parseMediaInput('分享 https://youtu.be/abcdefghijk?si=abc#t=1m20s。').importUrl)
+      .toBe('https://www.youtube.com/watch?v=abcdefghijk&t=1m20s');
+    expect(parseMediaInput('https://www.youtube.com/embed/abcdefghijk?start=20').importUrl)
+      .toBe('https://www.youtube.com/watch?v=abcdefghijk&t=20');
   });
 
   it('distinguishes bare AV numbers from explicit YouTube links', () => {

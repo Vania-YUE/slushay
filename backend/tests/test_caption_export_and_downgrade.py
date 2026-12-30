@@ -283,3 +283,43 @@ def test_media_api_downgrade_sanitizes_raw_ytdlp_and_preserves_ffmpeg(tmp_path, 
         assert data2["mode"] == "audio"
         assert data2["downgraded_from"] == "video"
         assert "ffmpeg" in data2.get("downgrade_reason", "")
+
+
+@pytest.mark.parametrize("fmt", ["srt", "vtt", "txt"])
+def test_youtube_bilingual_export_skips_standalone_speaker_markers(fmt):
+    vid = _seed_video_with_sentences(title="Dialog", sentences=[
+        (0, 700, "Да.", "是。", "Yes."),
+        (700, 900, " >> ", "", ""),
+        (900, 1900, ">> Нет.", "不。", "No."),
+        (2000, 2300, "Ah.", "", ""),
+    ])
+    client = TestClient(app)
+    url = f"/api/videos/{vid}/captions/export?format={fmt}"
+    study = client.get(url + "&mode=bilingual").text
+    original = client.get(url + "&mode=source").text
+    assert study.count(">>") == 1 and ">> Нет." in study and "不。" in study
+    assert original.count(">>") == 2 and "Ah." in original and "Ah." not in study
+    if fmt != "txt":
+        assert study.count(" --> ") == 2
+
+
+@pytest.mark.parametrize("suffix,position", [
+    ("?t=35", 35000), ("?t=1m05s", 65000), ("#t=1h2m3s", 3723000),
+    ("?start=45", 45000), ("?t=-3", 0), ("?t=999999", 0), ("?t=oops", 0),
+])
+def test_youtube_start_only_on_first_import(monkeypatch, suffix, position):
+    monkeypatch.setattr(videos, "enqueue", lambda *a, **kw: None)
+    client = TestClient(app)
+    def create(url):
+        res = client.post("/api/videos", json={"url": url, "title": "Video", "channel": "Channel",
+                                               "duration_ms": 4000000, "language_code": "es"})
+        assert res.status_code == 200
+        return res.json()
+
+    first = create("https://youtu.be/abcdefghijk" + suffix)
+    assert first["last_position_ms"] == position
+    assert first["url"] == "https://www.youtube.com/watch?v=abcdefghijk"
+    with get_conn() as conn:
+        conn.execute("UPDATE main.videos SET last_position_ms=12345 WHERE id=?", (first["id"],))
+    again = create(first["url"] + "&t=50")
+    assert again["id"] == first["id"] and again["last_position_ms"] == 12345

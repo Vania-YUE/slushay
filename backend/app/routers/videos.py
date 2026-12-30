@@ -205,6 +205,7 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
         thumb = f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg"
         title_hint = ""
         source_meta = {}
+    start_ms = source_meta.pop("start_ms", 0) if platform == "youtube" else 0
     if payload.preferred_language in ("ru", "en", "es"):
         source_meta["preferred_language"] = payload.preferred_language
     source_meta_json = json.dumps(source_meta, ensure_ascii=False)
@@ -311,9 +312,9 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
             INSERT INTO main.videos (
                 youtube_id, url, title, channel, duration_ms, thumbnail_url,
                 language_code, source_platform, source_id, source_meta_json,
-                created_at, updated_at
+                last_position_ms, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 yt_id,
@@ -326,6 +327,7 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
                 platform,
                 source_id,
                 source_meta_json,
+                start_ms if not duration_hint or start_ms < duration_hint else 0,
                 now,
                 now,
             ),
