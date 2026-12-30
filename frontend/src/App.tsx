@@ -4,6 +4,12 @@ import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { api } from './api/client';
 import { LibraryView } from './components/LibraryView';
 import { hasCompletedOnboardingTour, OnboardingTour } from './components/OnboardingTour';
+import {
+  dismissWelcomeNoticePermanently,
+  isWelcomeNoticeDismissed,
+  shouldAutoShowWelcomeNotice,
+  WelcomeNoticeModal,
+} from './components/WelcomeNoticeModal';
 import { UpdateBanner } from './components/UpdateBanner';
 import { AppearanceProvider } from './theme/Appearance';
 import type { LiteraryTheme } from './splash/literaryThemes';
@@ -72,6 +78,8 @@ export function App({ user }: { user: Account }) {
   const [showCorpus, setShowCorpus] = useState(false);
   const [corpusInitialTab, setCorpusInitialTab] = useState<'items' | 'review' | 'history' | 'notes' | 'search' | 'stats'>('items');
   const [tourOpen, setTourOpen] = useState(false);
+  const [welcomeDismissedForever, setWelcomeDismissedForever] = useState<boolean>(isWelcomeNoticeDismissed);
+  const [welcomeDismissedSession, setWelcomeDismissedSession] = useState(false);
   const [forceShelfSignal, setForceShelfSignal] = useState(0);
   const tourAutoCheckedRef = React.useRef(false);
   const [incomingShare, setIncomingShare] = useState<{ id: number; text: string } | null>(null);
@@ -199,16 +207,23 @@ export function App({ user }: { user: Account }) {
     refreshVideos();
   }, [refreshVideos]);
 
-  // Auto-open interactive onboarding tour once for brand-new users (no existing real courses & never completed/skipped)
+  const welcomeNoticeOpen = shouldAutoShowWelcomeNotice({
+    booting,
+    activeVideoId,
+    dismissedForever: welcomeDismissedForever,
+    dismissedSession: welcomeDismissedSession,
+  });
+
+  // Auto-open interactive onboarding tour once for brand-new users (after welcome notice is closed)
   useEffect(() => {
-    if (booting || tourAutoCheckedRef.current || activeVideoId !== null) return;
+    if (booting || welcomeNoticeOpen || tourAutoCheckedRef.current || activeVideoId !== null) return;
     tourAutoCheckedRef.current = true;
     if (hasCompletedOnboardingTour()) return;
     const hasRealCourses = videos.some((v) => v.channel !== 'Слушай Built-in Fixture');
     if (hasRealCourses) return;
     const timer = window.setTimeout(() => setTourOpen(true), 450);
     return () => window.clearTimeout(timer);
-  }, [booting, activeVideoId, videos]);
+  }, [booting, welcomeNoticeOpen, activeVideoId, videos]);
 
   const handleStartTour = useCallback(() => {
     setShowCorpus(false);
@@ -468,6 +483,17 @@ export function App({ user }: { user: Account }) {
           />
         </Suspense>
       )}
+
+      <WelcomeNoticeModal
+        open={welcomeNoticeOpen}
+        onAcknowledge={() => setWelcomeDismissedSession(true)}
+        onClose={() => setWelcomeDismissedSession(true)}
+        onDismissForever={() => {
+          dismissWelcomeNoticePermanently();
+          setWelcomeDismissedForever(true);
+          setWelcomeDismissedSession(true);
+        }}
+      />
 
       <OnboardingTour
         open={tourOpen}
