@@ -198,10 +198,18 @@ def check():
         media = page.locator("video")
         media.evaluate("""v => {v.currentTime = 25; v.play()}""")
         page.wait_for_function("document.querySelector('video').currentTime > 25.05")
+        cue = lesson["sentences"][1]
+        sent_start = int(cue["start_ms"])
+        cue_word_sources = [t.get("timing_source") for t in (cue.get("tokens") or []) if not t.get("is_punctuation")]
         words = page.locator(".study-cue").nth(1).locator(".word-token")
         for index in (2, 0, 0):
             word = words.nth(index)
-            target = max(0, int(word.get_attribute("data-start-ms")) - 140)
+            raw_start = int(word.get_attribute("data-start-ms"))
+            src = cue_word_sources[index] if index < len(cue_word_sources) else ""
+            lead = 80 if src == "estimated" else 140
+            target = max(0, raw_start - lead)
+            if raw_start >= sent_start:
+                target = max(sent_start, target)
             media.evaluate("""v => {window.seekEvent = null;
                 v.addEventListener('seeking', () => window.seekEvent = v.currentTime * 1000, {once:true})}""")
             word.click()
@@ -230,6 +238,31 @@ def check():
         close.click()
         page.wait_for_function("!document.querySelector('video').paused")
         print("Phrase selection paused without seeking and resumed on close")
+        # Pause -> scroll transcript away -> click Play -> transcript auto-recenters on active cue
+        page.set_viewport_size({"width": 1440, "height": 480})
+        play_btn = page.get_by_role("button", name="播放/暂停", exact=True)
+        play_btn.click()
+        page.wait_for_function("document.querySelector('video').paused")
+        scrolled_away = page.evaluate("""() => {
+            const list = document.querySelector('.study-transcript');
+            if (!list || list.scrollHeight <= list.clientHeight + 40) return false;
+            list.dispatchEvent(new WheelEvent('wheel', {deltaY: 400, bubbles: true}));
+            list.scrollTop = list.scrollHeight;
+            return list.scrollTop > 40;
+        }""")
+        assert scrolled_away, "Transcript list did not scroll away as expected"
+        page.wait_for_timeout(150)
+        play_btn.click()
+        page.wait_for_function("!document.querySelector('video').paused")
+        page.wait_for_function("""() => {
+            const list = document.querySelector('.study-transcript');
+            const active = document.querySelector('.study-cue[aria-current="true"]');
+            if (!list || !active) return false;
+            const lr = list.getBoundingClientRect();
+            const ar = active.getBoundingClientRect();
+            return ar.top >= lr.top - 4 && ar.bottom <= lr.bottom + 4;
+        }""", timeout=3000)
+        print("Play resume auto-recentered transcript OK")
         browser.close()
 
 

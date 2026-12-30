@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { maxClockExtrapolationMs, PlaybackClockAnchor } from '../playerAdapter';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  maxClockExtrapolationMs,
+  PlaybackClockAnchor,
+  YouTubeAdapter,
+} from '../playerAdapter';
 import {
   computeWordSeekMs,
   findActiveTokenIndex,
@@ -185,6 +189,23 @@ describe('Word-level intensive listening sync', () => {
     expect(computeWordSeekMs(12960, 200, 150)).toBe(13010);
   });
 
+  it('clamps sentence-initial words to minStartMs without backing into the previous sentence', () => {
+    // Word at sentence start (5000ms) with 140ms lead -> clamped to sentence start 5000ms
+    expect(computeWordSeekMs(5000, 0, 140, 5000)).toBe(5000);
+    // Word 60ms after sentence start with 140ms lead -> clamped to 5000ms
+    expect(computeWordSeekMs(5060, 0, 140, 5000)).toBe(5000);
+    // Word well inside sentence (5300ms) -> retains full 140ms pre-roll
+    expect(computeWordSeekMs(5300, 0, 140, 5000)).toBe(5160);
+    // Works with positive and negative subtitle offsets
+    expect(computeWordSeekMs(5000, 200, 140, 5200)).toBe(5200);
+    expect(computeWordSeekMs(5000, -300, 140, 4700)).toBe(4700);
+    // If word precedes minStartMs (wordStartMs + offset < minStartMs), does not push forward
+    expect(computeWordSeekMs(4800, 0, 140, 5000)).toBe(4660);
+    // Negative minStartMs clamps at 0; non-finite minStartMs is ignored
+    expect(computeWordSeekMs(30, 0, 140, -50)).toBe(0);
+    expect(computeWordSeekMs(5000, 0, 140, Number.NaN)).toBe(4860);
+  });
+
   it('tracks active token across speech, punctuation skips, and micro-gaps', () => {
     const tokens = [
       { is_punctuation: 0, start_ms: 12100, end_ms: 12350 },
@@ -325,5 +346,158 @@ describe('PlaybackClockAnchor high-precision interpolation', () => {
     engine.lockCue(3);
     expect(engine.tick(10270, true, 3000).command).toBe('none');
     expect(engine.tick(10275, true, 3010)).toMatchObject({ command: 'seek', seekToMs: 6040 });
+  });
+});
+
+describe('YouTubeAdapter seek anti-bounce guard', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function setupMockYouTubeEnv(initialTimeSec = 5) {
+    let remoteTimeSec = initialTimeSec;
+    let onStateChangeCb: ((ev: { data: number }) => void) | undefined;
+    const seekToSpy = vi.fn();
+    const playVideoSpy = vi.fn();
+    const cueVideoByIdSpy = vi.fn();
+
+    class FakeYTPlayer {
+      constructor(
+        _el: unknown,
+        opts: {
+          events?: {
+            onReady?: () => void;
+            onStateChange?: (ev: { data: number }) => void;
+          };
+        },
+      ) {
+        onStateChangeCb = opts.events?.onStateChange;
+        queueMicrotask(() => opts.events?.onReady?.());
+      }
+      loadVideoById = vi.fn();
+      cueVideoById = cueVideoByIdSpy;
+      playVideo = playVideoSpy;
+      pauseVideo = vi.fn();
+      seekTo = seekToSpy;
+      getCurrentTime = () => remoteTimeSec;
+      getDuration = () => 180;
+      getPlaybackRate = () => 1;
+      getAvailablePlaybackRates = () => [0.5, 0.75, 1, 1.25, 1.5];
+      setPlaybackRate = vi.fn();
+      getVolume = () => 100;
+      setVolume = vi.fn();
+      mute = vi.fn();
+      unMute = vi.fn();
+      isMuted = () => false;
+      destroy = vi.fn();
+    }
+
+    const PlayerState = {
+      UNSTARTED: -1,
+      ENDED: 0,
+      PLAYING: 1,
+      PAUSED: 2,
+      BUFFERING: 3,
+      CUED: 5,
+    };
+
+    vi.stubGlobal('window', {
+      YT: { Player: FakeYTPlayer, PlayerState },
+      location: { origin: 'http://127.0.0.1:8765' },
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    });
+    vi.stubGlobal('document', {
+      createElement: () => ({ style: {} }),
+    });
+
+    const container = {
+      innerHTML: '',
+      appendChild: vi.fn(),
+      querySelector: () => null,
+    } as unknown as HTMLElement;
+
+    return {
+      container,
+      PlayerState,
+      seekToSpy,
+      playVideoSpy,
+      cueVideoByIdSpy,
+      setRemoteTimeSec: (sec: number) => {
+        remoteTimeSec = sec;
+      },
+      emitYTState: (code: number) => {
+        onStateChangeCb?.({ data: code });
+      },
+    };
+  }
+
+  it('prevents stale paused timestamp from bouncing back after seek + play, then releases once settled', async () => {
+    let nowMs = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+
+    const env = setupMockYouTubeEnv(5.0);
+    const adapter = new YouTubeAdapter(env.container);
+    await adapter.load('video-es-1', 5000);
+    env.emitYTState(env.PlayerState.PAUSED);
+
+    // Paused at 5s; user clicks a word at 42.0s and starts playing
+    adapter.seek(42000);
+    adapter.play();
+    expect(env.seekToSpy).toHaveBeenLastCalledWith(42, true);
+    expect(env.playVideoSpy).toHaveBeenCalledTimes(1);
+
+    // 100ms later: iframe enters BUFFERING / PLAYING but still reports stale 5.0s (> 750ms away)
+    nowMs += 100;
+    env.emitYTState(env.PlayerState.BUFFERING);
+    expect(adapter.getCurrentTime()).toBe(42000);
+
+    nowMs += 150;
+    env.emitYTState(env.PlayerState.PLAYING);
+    adapter.resetClockAnchor();
+    expect(adapter.getCurrentTime()).toBe(42000);
+
+    // Still within 650ms window at +400ms total; iframe still reports stale 5.0s -> stays at 42000ms
+    nowMs += 150;
+    expect(adapter.getCurrentTime()).toBe(42000);
+
+    // At +450ms total, iframe finally catches up to 42.2s (within 750ms tolerance) -> guard clears immediately
+    nowMs += 50;
+    env.setRemoteTimeSec(42.2);
+    expect(adapter.getCurrentTime()).toBe(42200);
+
+    // Next frame 40ms later with unchanged raw tick -> resumes normal PlaybackClockAnchor extrapolation
+    nowMs += 40;
+    expect(adapter.getCurrentTime()).toBe(42240);
+
+    adapter.destroy();
+  });
+
+  it('releases seek guard after 650ms window expires and clears state on load/destroy', async () => {
+    let nowMs = 2000;
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+
+    const env = setupMockYouTubeEnv(10.0);
+    const adapter = new YouTubeAdapter(env.container);
+    await adapter.load('video-es-2', 10000);
+    env.emitYTState(env.PlayerState.PAUSED);
+
+    adapter.seek(60000);
+    nowMs += 600;
+    expect(adapter.getCurrentTime()).toBe(60000);
+
+    // Once 650ms window expires, raw player time is trusted again
+    nowMs += 100;
+    expect(adapter.getCurrentTime()).toBe(10000);
+
+    // Starting a new seek and reloading clears pending seek state cleanly
+    adapter.seek(90000);
+    nowMs += 50;
+    await adapter.load('video-es-3', 3000);
+    env.setRemoteTimeSec(3.0);
+    expect(adapter.getCurrentTime()).toBe(3000);
+
+    adapter.destroy();
   });
 });

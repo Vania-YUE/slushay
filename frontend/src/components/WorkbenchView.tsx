@@ -216,6 +216,158 @@ function formatOffsetSec(ms: number): string {
   return ms > 0 ? `+${formatted}s` : `${formatted}s`;
 }
 
+export function computeEffectiveWordLeadMs(
+  timingSource: string | undefined,
+  wordLeadMs: number,
+): number {
+  return timingSource === 'estimated' && wordLeadMs > 80
+    ? Math.min(wordLeadMs, 80)
+    : wordLeadMs;
+}
+
+export function resolveWordSeekParams(input: {
+  rawStartMs: number;
+  sentenceStartMs: number;
+  subtitleOffsetMs: number;
+  wordLeadMs: number;
+  timingSource?: string;
+}): {
+  effectiveLeadMs: number;
+  sentenceFloorMs: number | undefined;
+  startMs: number;
+  highlightAnchorMs: number;
+} {
+  const { rawStartMs, sentenceStartMs, subtitleOffsetMs, wordLeadMs, timingSource } = input;
+  const effectiveLeadMs = computeEffectiveWordLeadMs(timingSource, wordLeadMs);
+  const sentenceFloorMs =
+    rawStartMs >= sentenceStartMs
+      ? Math.max(0, Math.round(sentenceStartMs + subtitleOffsetMs))
+      : undefined;
+  const startMs = computeWordSeekMs(rawStartMs, subtitleOffsetMs, effectiveLeadMs, sentenceFloorMs);
+  const highlightAnchorMs = Math.max(startMs, Math.round(rawStartMs + subtitleOffsetMs));
+  return { effectiveLeadMs, sentenceFloorMs, startMs, highlightAnchorMs };
+}
+
+export function didEnterPlayingState(
+  prevState: PlayerState,
+  nextState: PlayerState,
+): boolean {
+  return prevState !== 'playing' && nextState === 'playing';
+}
+
+export interface TranscriptRecenterDecisionInput {
+  loading: boolean;
+  showingPreview: boolean;
+  activeSentenceId: number | null;
+  autoFollow: boolean;
+  userScrolledAway: boolean;
+  searchText: string;
+  notesOnly: boolean;
+  noteId: number | null;
+  editingSentenceId: number | null;
+  playRecenterSeq: number;
+  lastHandledPlayRecenterSeq: number;
+  pendingRecenterSentenceId: number | null;
+  hasMountedElement: boolean;
+}
+
+export interface TranscriptRecenterDecision {
+  shouldScroll: boolean;
+  mode: 'none' | 'scroll_mounted' | 'jump_virtual';
+  nextHandledPlayRecenterSeq: number;
+  nextPendingRecenterSentenceId: number | null;
+}
+
+export function decideTranscriptRecenter(
+  input: TranscriptRecenterDecisionInput,
+): TranscriptRecenterDecision {
+  const {
+    loading,
+    showingPreview,
+    activeSentenceId,
+    autoFollow,
+    userScrolledAway,
+    searchText,
+    notesOnly,
+    noteId,
+    editingSentenceId,
+    playRecenterSeq,
+    lastHandledPlayRecenterSeq,
+    pendingRecenterSentenceId,
+    hasMountedElement,
+  } = input;
+
+  if (loading) {
+    return {
+      shouldScroll: false,
+      mode: 'none',
+      nextHandledPlayRecenterSeq: lastHandledPlayRecenterSeq,
+      nextPendingRecenterSentenceId: pendingRecenterSentenceId,
+    };
+  }
+
+  const isForcedPlayRecenter = playRecenterSeq !== lastHandledPlayRecenterSeq;
+  const nextHandledPlayRecenterSeq = playRecenterSeq;
+  const isPendingVirtualRecenter =
+    activeSentenceId !== null && pendingRecenterSentenceId === activeSentenceId;
+
+  const blockedByUiState =
+    showingPreview ||
+    activeSentenceId === null ||
+    Boolean(searchText) ||
+    notesOnly ||
+    noteId !== null ||
+    editingSentenceId !== null;
+
+  if (blockedByUiState) {
+    return {
+      shouldScroll: false,
+      mode: 'none',
+      nextHandledPlayRecenterSeq,
+      nextPendingRecenterSentenceId: null,
+    };
+  }
+
+  const canNormalFollow = autoFollow && !userScrolledAway;
+  const canContinueVirtual = isPendingVirtualRecenter && !userScrolledAway;
+  if (!isForcedPlayRecenter && !canNormalFollow && !canContinueVirtual) {
+    return {
+      shouldScroll: false,
+      mode: 'none',
+      nextHandledPlayRecenterSeq,
+      nextPendingRecenterSentenceId: null,
+    };
+  }
+
+  if (hasMountedElement) {
+    return {
+      shouldScroll: true,
+      mode: 'scroll_mounted',
+      nextHandledPlayRecenterSeq,
+      nextPendingRecenterSentenceId: null,
+    };
+  }
+
+  return {
+    shouldScroll: true,
+    mode: 'jump_virtual',
+    nextHandledPlayRecenterSeq,
+    nextPendingRecenterSentenceId: activeSentenceId,
+  };
+}
+
+export function computeComfortableScrollDelta(
+  dy: number,
+  elHeight: number,
+  viewportHeight: number,
+): number | null {
+  if (viewportHeight <= 0) return null;
+  if (dy < viewportHeight * 0.12 || dy + elHeight > viewportHeight * 0.78) {
+    return dy - Math.max(0, (viewportHeight - elHeight) * 0.34);
+  }
+  return null;
+}
+
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   user,
   catalogTopics = [],
@@ -359,6 +511,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [autoFollow, setAutoFollow] = useState(() => preferences.getItem('slushay_follow') !== 'off');
   useEffect(() => { preferences.setItem('slushay_follow', autoFollow ? 'on' : 'off'); }, [autoFollow]);
   const [userScrolledAway, setUserScrolledAway] = useState(false);
+  const [playRecenterSeq, setPlayRecenterSeq] = useState(0);
+  const lastHandledPlayRecenterSeqRef = useRef(0);
+  const pendingRecenterSentenceIdRef = useRef<number | null>(null);
   const [ruFontSize, setRuFontSize] = useState(() => Number(preferences.getItem("slushay_font")) || 21);
   const [showMasteryColors, setShowMasteryColors] = useState(() => preferences.getItem('slushay_word_color') === '1');
   useEffect(() => {
@@ -751,6 +906,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     rawLinesRef.current = false;
     setRawLines(false);
     rowHeightsRef.current.clear();
+    pendingRecenterSentenceIdRef.current = null;
     setTranscriptScrollTop(0);
     setRowHeightVersion((v) => v + 1);
     clearGrace();
@@ -887,6 +1043,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   );
   const syncFrameRef = useRef(syncFrame);
   syncFrameRef.current = syncFrame;
+
+  const recenterTranscriptOnPlay = useCallback(() => {
+    setUserScrolledAway(false);
+    if (activeSentenceIdRef.current === null) {
+      syncFrameRef.current({ forceUiTime: true, resetAnchor: true });
+    }
+    setPlayRecenterSeq((seq) => seq + 1);
+  }, []);
+  const recenterTranscriptOnPlayRef = useRef(recenterTranscriptOnPlay);
+  recenterTranscriptOnPlayRef.current = recenterTranscriptOnPlay;
 
   const adjustSubtitleOffset = useCallback(
     (nextOffsetMs: number) => {
@@ -1040,6 +1206,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     setPlayerError(null);
 
     const unsub = adapter.onStateChange((st, err) => {
+      const prevPlayerState = playerStateRef.current;
       playerStateRef.current = st;
       setPlayerState(st);
       if (st === 'playing' || st === 'cued') setPlayerError(null);
@@ -1086,6 +1253,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       }
       if (st === 'playing' || st === 'paused' || st === 'buffering' || st === 'ended' || st === 'cued') {
         syncFrameRef.current({ forceUiTime: true, resetAnchor: true });
+      }
+      if (didEnterPlayingState(prevPlayerState, st)) {
+        recenterTranscriptOnPlayRef.current();
       }
     });
 
@@ -1264,8 +1434,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     } else {
       engineRef.current.markPlaying();
       adapter.play();
+      recenterTranscriptOnPlay();
     }
-  }, [playerState, localFile]);
+  }, [playerState, localFile, recenterTranscriptOnPlay]);
 
   const seekToSentence = useCallback(
     (s: SentenceItem, playImmediately = true) => {
@@ -1570,8 +1741,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       const adapter = adapterRef.current;
       const rawStart = tok.start_ms ?? sentence.start_ms;
       const rawEnd = tok.end_ms ?? Math.min(sentence.end_ms, rawStart + 420);
-      const startMs = computeWordSeekMs(rawStart, subtitleOffsetMs, wordLeadMs);
-      const ctxStartMs = Math.max(0, Math.min(sentence.start_ms + subtitleOffsetMs, startMs), rawStart + subtitleOffsetMs - 1800);
+      const { startMs, highlightAnchorMs } = resolveWordSeekParams({
+        rawStartMs: rawStart,
+        sentenceStartMs: sentence.start_ms,
+        subtitleOffsetMs,
+        wordLeadMs,
+        timingSource: tok.timing_source,
+      });
+      const contextBaseStartMs = computeWordSeekMs(rawStart, subtitleOffsetMs, wordLeadMs);
+      const ctxStartMs = Math.max(0, Math.min(sentence.start_ms + subtitleOffsetMs, contextBaseStartMs), rawStart + subtitleOffsetMs - 1800);
       const ctxEndMs = Math.min(durationMs || Infinity, Math.max(sentence.end_ms + subtitleOffsetMs, rawEnd + subtitleOffsetMs + 1800));
 
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -1580,11 +1758,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       engineRef.current.onUserSeek();
 
       if (windowMode === 'continuous') {
+        engineRef.current.lockCue(sentence.id);
         setWordLoopWindow(null);
         liveTimeMsRef.current = startMs;
         lastUiTimeUpdateRef.current = nowPerf;
         setCurrentTimeMs(startMs);
-        commitActiveHighlight(sentence.id, startMs, subtitleOffsetMs);
+        commitActiveHighlight(sentence.id, highlightAnchorMs, subtitleOffsetMs);
         if (adapter) {
           adapter.seek(startMs);
           engineRef.current.markPlaying();
@@ -1594,12 +1773,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       }
 
       if (windowMode === 'once') {
+        engineRef.current.lockCue(sentence.id);
         const endMs = Math.max(startMs + 380, rawEnd + subtitleOffsetMs + 90);
         setWordLoopWindow({ mode: 'once', startMs, endMs, sentenceId: sentence.id, tokenId: tok.id });
         liveTimeMsRef.current = startMs;
         lastUiTimeUpdateRef.current = nowPerf;
         setCurrentTimeMs(startMs);
-        commitActiveHighlight(sentence.id, startMs, subtitleOffsetMs);
+        commitActiveHighlight(sentence.id, highlightAnchorMs, subtitleOffsetMs);
         wordSeekCooldownRef.current = Date.now();
         if (adapter) {
           adapter.seek(startMs);
@@ -1614,12 +1794,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           setWordLoopWindow(null);
           return;
         }
+        engineRef.current.lockCue(sentence.id);
         const endMs = Math.max(startMs + 480, rawEnd + subtitleOffsetMs + 110);
         setWordLoopWindow({ mode: 'loop', startMs, endMs, sentenceId: sentence.id, tokenId: tok.id });
         liveTimeMsRef.current = startMs;
         lastUiTimeUpdateRef.current = nowPerf;
         setCurrentTimeMs(startMs);
-        commitActiveHighlight(sentence.id, startMs, subtitleOffsetMs);
+        commitActiveHighlight(sentence.id, highlightAnchorMs, subtitleOffsetMs);
         wordSeekCooldownRef.current = Date.now();
         if (adapter) {
           adapter.seek(startMs);
@@ -1832,23 +2013,42 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   // Scroll just the transcript, even on short screens (and jump cleanly into virtualized windows).
   useEffect(() => {
-    if (showingPreview || loading || !autoFollow || userScrolledAway || activeSentenceId === null || searchText || notesOnly || noteId || editingSentenceId) return;
     const list = subtitleListRef.current;
-    if (!list) return;
-    const el = sentenceElMap.current.get(activeSentenceId);
-    if (el) {
+    const el = activeSentenceId !== null ? sentenceElMap.current.get(activeSentenceId) : undefined;
+    const decision = decideTranscriptRecenter({
+      loading,
+      showingPreview,
+      activeSentenceId,
+      autoFollow,
+      userScrolledAway,
+      searchText,
+      notesOnly,
+      noteId,
+      editingSentenceId,
+      playRecenterSeq,
+      lastHandledPlayRecenterSeq: lastHandledPlayRecenterSeqRef.current,
+      pendingRecenterSentenceId: pendingRecenterSentenceIdRef.current,
+      hasMountedElement: Boolean(el),
+    });
+    lastHandledPlayRecenterSeqRef.current = decision.nextHandledPlayRecenterSeq;
+    pendingRecenterSentenceIdRef.current = decision.nextPendingRecenterSentenceId;
+    if (!decision.shouldScroll || !list || activeSentenceId === null) return;
+    if (decision.mode === 'scroll_mounted' && el) {
       const dy = el.getBoundingClientRect().top - list.getBoundingClientRect().top;
-      const h = list.clientHeight;
-      if (dy < h * .12 || dy + el.offsetHeight > h * .78) {
+      const delta = computeComfortableScrollDelta(dy, el.offsetHeight, list.clientHeight);
+      if (delta !== null) {
         list.scrollBy({
-          top: dy - Math.max(0, (h - el.offsetHeight) * .34),
+          top: delta,
           behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
         });
       }
       return;
     }
     const idx = filteredSentences.findIndex((s) => s.id === activeSentenceId);
-    if (idx < 0) return;
+    if (idx < 0) {
+      pendingRecenterSentenceIdRef.current = null;
+      return;
+    }
     const targetTop = estimateScrollTopForIndex(
       virtualWindowRef.current.offsets,
       idx,
@@ -1862,6 +2062,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     activeSentenceId,
     autoFollow,
     userScrolledAway,
+    playRecenterSeq,
     searchText,
     notesOnly,
     noteId,

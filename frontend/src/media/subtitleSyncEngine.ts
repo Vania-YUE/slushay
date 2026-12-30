@@ -261,13 +261,26 @@ export interface TimedTokenLike {
 
 /**
  * Compute target player seek position for a clicked word (with pre-roll lead and global subtitle offset).
+ * When minStartMs is finite and the offset-adjusted word start is at or after minStartMs,
+ * clamps the lower bound to Math.max(0, Math.round(minStartMs)) so sentence-initial words
+ * do not back up into the tail of the previous sentence.
  */
 export function computeWordSeekMs(
   wordStartMs: number,
   subtitleOffsetMs = 0,
   wordLeadMs = 140,
+  minStartMs?: number,
 ): number {
-  return Math.max(0, Math.round(wordStartMs + subtitleOffsetMs - wordLeadMs));
+  const adjustedWordStart = wordStartMs + subtitleOffsetMs;
+  const rawTarget = Math.max(0, Math.round(adjustedWordStart - wordLeadMs));
+  if (
+    minStartMs !== undefined &&
+    Number.isFinite(minStartMs) &&
+    adjustedWordStart >= minStartMs
+  ) {
+    return Math.max(rawTarget, Math.max(0, Math.round(minStartMs)));
+  }
+  return rawTarget;
 }
 
 export interface SentenceBounds {

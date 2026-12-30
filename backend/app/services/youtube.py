@@ -1974,7 +1974,7 @@ def _fetch_ytdlp_word_stream(
                             status_out["error_code"] = "REQUEST_BLOCKED"
                         continue
                     if ext == "json3":
-                        _, words = parse_json3_payload(r.text)
+                        _, words = parse_json3_payload(r.json())
                     elif ext == "srv3":
                         _, words = parse_srv3_payload(r.text)
                     else:
@@ -3102,7 +3102,50 @@ class WordTimingHealer:
             "cooldown_remaining_sec": rem,
         }
 
-    def heal_once(self, *, video_ids: list[int] | None = None, allow_in_pytest: bool = False) -> dict[str, Any]:
+    def _try_local_asr_align(self, vid: int, yt_id: str, lang: str, duration_ms: int) -> list[TimedWord]:
+        """Offline local Whisper fallback when YouTube timedtext is rate-limited/unavailable.
+        Only runs if faster-whisper and its configured model are already cached locally (zero surprise downloads or cloud calls)."""
+        if os.environ.get("SLUSHAY_DISABLE_ASR"):
+            return []
+        caps = asr.get_asr_capabilities()
+        if not caps.get("available"):
+            return []
+        model_size = asr._resolve_model_size()
+        if not asr._is_model_cached(model_size):
+            if asr._is_model_cached("base") or asr._bundled_model("base") is not None:
+                model_size = "base"
+            else:
+                return []
+        device, _ = asr._detect_asr_device()
+        try:
+            max_cpu_sec = int(os.environ.get("SLUSHAY_ASR_MAX_CPU_DURATION_SEC", "1200") or "1200")
+        except ValueError:
+            max_cpu_sec = 1200
+        if device == "cpu" and max_cpu_sec > 0 and duration_ms > max_cpu_sec * 1000:
+            return []
+        audio_p = None
+        try:
+            audio_p, _ = asr.download_youtube_audio(yt_id, f"heal_{vid}", proxy=get_effective_youtube_proxy())
+            _, asr_words, _, _ = asr.transcribe_audio_with_whisper(
+                audio_p,
+                lang,
+                duration_ms=duration_ms,
+                cancel_check=lambda: self._stop_event.is_set(),
+                model_size=model_size,
+            )
+            return list(asr_words or [])
+        except Exception:
+            return []
+        finally:
+            asr.cleanup_audio_file(audio_p)
+
+    def heal_once(
+        self,
+        *,
+        video_ids: list[int] | None = None,
+        allow_in_pytest: bool = False,
+        allow_local_asr: bool | None = None,
+    ) -> dict[str, Any]:
         """Run one gentle probe/upgrade step for a single low-precision video."""
         now_m = time.monotonic()
         with self._lock:
@@ -3134,9 +3177,17 @@ class WordTimingHealer:
 
         yt_id = str(picked["youtube_id"])
         lang = str(picked["language_code"] or "ru")
+        duration_ms = int(picked.get("duration_ms") or 0)
+        eff_allow_local_asr = (not bool(os.environ.get("PYTEST_CURRENT_TEST"))) if allow_local_asr is None else bool(allow_local_asr)
         status_out: dict[str, Any] = {}
         try:
             words = _call_word_stream_fetcher(yt_id, lang, status_out=status_out, allow_in_pytest=allow_in_pytest)
+            word_src = "caption"
+            if not words and eff_allow_local_asr:
+                local_words = self._try_local_asr_align(vid, yt_id, lang, duration_ms)
+                if local_words:
+                    words = local_words
+                    word_src = "asr"
             if words:
                 with get_conn() as conn:
                     sents = [
@@ -3147,17 +3198,19 @@ class WordTimingHealer:
                         ).fetchall()
                     ]
                 cov = _apply_word_stream_to_video(
-                    vid, yt_id, lang, sents, words, "caption", update_caption_message=True
+                    vid, yt_id, lang, sents, words, word_src, update_caption_message=True
                 )
                 with self._lock:
-                    self._backoff_sec = 900
-                    self._cooldown_until = 0.0
-                    self._last_error_code = ""
+                    if word_src == "caption":
+                        self._backoff_sec = 900
+                        self._cooldown_until = 0.0
+                        self._last_error_code = ""
                     self._last_run_at = utc_now()
                     if cov > 0:
                         self._upgraded_count += 1
-                        self._last_message = f"课程 #{vid} 已自动升级为原生逐词毫秒（{int(round(cov * 100))}%）"
-                        return {"action": "upgraded", "video_id": vid, "coverage": round(cov, 3)}
+                        label = "本地音频离线词级对齐" if word_src == "asr" else "原生逐词毫秒"
+                        self._last_message = f"课程 #{vid} 已自动升级为{label}（{int(round(cov * 100))}%）"
+                        return {"action": "upgraded", "video_id": vid, "coverage": round(cov, 3), "word_source": word_src}
                     self._skip_until[vid] = time.monotonic() + 21600
                     self._last_message = f"课程 #{vid} 词流未能匹配现有句段，稍后重试"
                     return {"action": "no_match", "video_id": vid}

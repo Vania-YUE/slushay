@@ -233,7 +233,11 @@ export class YouTubeAdapter implements PlayerAdapter {
   private desiredVolume = 100;
   private desiredMuted = false;
   private lastVolumeWriteAt = -Infinity;
+  private pendingSeekTargetMs: number | null = null;
+  private pendingSeekUntilPerf = -Infinity;
   private static readonly VOLUME_SETTLE_MS = 650;
+  private static readonly SEEK_SETTLE_WINDOW_MS = 650;
+  private static readonly SEEK_SETTLE_TOLERANCE_MS = 750;
 
   private perfNow(): number {
     return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -243,6 +247,29 @@ export class YouTubeAdapter implements PlayerAdapter {
 
   private withinVolumeSettleWindow(): boolean {
     return this.perfNow() - this.lastVolumeWriteAt < YouTubeAdapter.VOLUME_SETTLE_MS;
+  }
+
+  private clearPendingSeek(): void {
+    this.pendingSeekTargetMs = null;
+    this.pendingSeekUntilPerf = -Infinity;
+  }
+
+  private resolveSeekProtectedTimeMs(rawMs: number): {
+    timeMs: number;
+    guarded: boolean;
+    justSettled: boolean;
+  } {
+    if (this.pendingSeekTargetMs === null) {
+      return { timeMs: rawMs, guarded: false, justSettled: false };
+    }
+    const targetMs = this.pendingSeekTargetMs;
+    if (this.perfNow() < this.pendingSeekUntilPerf) {
+      if (Math.abs(rawMs - targetMs) > YouTubeAdapter.SEEK_SETTLE_TOLERANCE_MS) {
+        return { timeMs: targetMs, guarded: true, justSettled: false };
+      }
+    }
+    this.clearPendingSeek();
+    return { timeMs: rawMs, guarded: false, justSettled: true };
   }
 
   constructor(container: HTMLElement) {
@@ -290,13 +317,15 @@ export class YouTubeAdapter implements PlayerAdapter {
   resetClockAnchor(): void {
     const rawMs = this.readRawPlayerTimeMs();
     const rate = this.readRawPlaybackRate();
-    this.lastKnownTimeMs = rawMs;
+    const { timeMs } = this.resolveSeekProtectedTimeMs(rawMs);
+    this.lastKnownTimeMs = timeMs;
     this.currentRate = rate;
-    this.clock.reset(rawMs, rate, this.currentState === 'playing');
+    this.clock.reset(timeMs, rate, this.currentState === 'playing');
   }
 
   async load(videoId: string, startMs = 0): Promise<void> {
     const safeStartMs = Math.max(0, Math.round(startMs));
+    this.clearPendingSeek();
     this.lastKnownTimeMs = safeStartMs;
     this.currentState = 'unstarted';
     this.clock.reset(safeStartMs, this.currentRate, false);
@@ -409,9 +438,10 @@ export class YouTubeAdapter implements PlayerAdapter {
             this.currentState = nextState;
             const rawMs = this.readRawPlayerTimeMs();
             const rate = this.readRawPlaybackRate();
-            this.lastKnownTimeMs = rawMs;
+            const { timeMs } = this.resolveSeekProtectedTimeMs(rawMs);
+            this.lastKnownTimeMs = timeMs;
             this.currentRate = rate;
-            this.clock.reset(rawMs, rate, nextState === 'playing');
+            this.clock.reset(timeMs, rate, nextState === 'playing');
             this.emit(nextState);
           },
           onPlaybackRateChange: (ev: { data: number }) => {
@@ -419,8 +449,9 @@ export class YouTubeAdapter implements PlayerAdapter {
               Number.isFinite(ev?.data) && ev.data > 0 ? ev.data : this.readRawPlaybackRate();
             this.currentRate = nextRate;
             const rawMs = this.readRawPlayerTimeMs();
-            this.lastKnownTimeMs = rawMs;
-            this.clock.reset(rawMs, nextRate, this.currentState === 'playing');
+            const { timeMs } = this.resolveSeekProtectedTimeMs(rawMs);
+            this.lastKnownTimeMs = timeMs;
+            this.clock.reset(timeMs, nextRate, this.currentState === 'playing');
             this.emitRate(nextRate);
           },
           onError: (ev: { data: number }) => {
@@ -471,6 +502,8 @@ export class YouTubeAdapter implements PlayerAdapter {
 
   seek(ms: number): void {
     const safeMs = Math.max(0, Math.round(ms));
+    this.pendingSeekTargetMs = safeMs;
+    this.pendingSeekUntilPerf = this.perfNow() + YouTubeAdapter.SEEK_SETTLE_WINDOW_MS;
     this.lastKnownTimeMs = safeMs;
     this.clock.reset(safeMs, this.currentRate, this.currentState === 'playing');
     if (!this.ready || !this.player) return;
@@ -486,7 +519,15 @@ export class YouTubeAdapter implements PlayerAdapter {
     const rawMs = this.readRawPlayerTimeMs();
     const rate = this.readRawPlaybackRate();
     this.currentRate = rate;
-    const sampledMs = this.clock.sample(rawMs, rate);
+    const { timeMs, guarded, justSettled } = this.resolveSeekProtectedTimeMs(rawMs);
+    if (guarded) {
+      this.lastKnownTimeMs = timeMs;
+      return timeMs;
+    }
+    if (justSettled) {
+      this.clock.reset(timeMs, rate, this.currentState === 'playing');
+    }
+    const sampledMs = this.clock.sample(timeMs, rate);
     this.lastKnownTimeMs = sampledMs;
     return sampledMs;
   }
@@ -524,8 +565,9 @@ export class YouTubeAdapter implements PlayerAdapter {
     if (!Number.isFinite(rate) || rate <= 0) return;
     this.currentRate = rate;
     const rawMs = this.readRawPlayerTimeMs();
-    this.lastKnownTimeMs = rawMs;
-    this.clock.reset(rawMs, rate, this.currentState === 'playing');
+    const { timeMs } = this.resolveSeekProtectedTimeMs(rawMs);
+    this.lastKnownTimeMs = timeMs;
+    this.clock.reset(timeMs, rate, this.currentState === 'playing');
     if (!this.ready || !this.player) return;
     try {
       this.player.setPlaybackRate(rate);
@@ -632,6 +674,7 @@ export class YouTubeAdapter implements PlayerAdapter {
 
   destroy(): void {
     this.disposed = true;
+    this.clearPendingSeek();
     clearTimeout(this.watchdog);
     this.listeners.clear();
     this.rateListeners.clear();

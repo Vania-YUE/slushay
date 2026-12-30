@@ -1066,8 +1066,9 @@ def align_words_to_sentences(
             sent.words = []
             continue
         total_words += len(tokens)
-        win_start = sent.start_ms - 2200
-        win_end = sent.end_ms + 2200
+        win_margin = 3200 if (sent.end_ms - sent.start_ms) >= 4000 else 2400
+        win_start = sent.start_ms - win_margin
+        win_end = sent.end_ms + win_margin
         candidates = [w for w in ref_words if w.timing_source != "estimated" and w.start_ms >= last_end and w.end_ms >= win_start and w.start_ms <= win_end]
         if not candidates:
             sent.words = _interpolate_tokens_in_bounds(tokens, sent.start_ms, sent.end_ms, "estimated")
@@ -1442,22 +1443,55 @@ def rebalance_sentence_dicts(sentences: list[dict]) -> None:
         cur_s["start_ms"] = new_cur_start
 
 
+_CYRILLIC_RE = re.compile(r"[а-яё]", re.I)
+_SILENT_QU_GU_RE = re.compile(r"([qg])u(?=[eiéí])")
+_FINAL_VOWEL_Y_RE = re.compile(r"([aeiouáéíóú])y$")
+_LATIN_SYLLABLE_RE = re.compile(r"[iu]?[aeoáéó][iu]?|[iu]{1,2}|[íú]|y")
+_WEIGHT_EDGE_PUNCT_RE = re.compile(r"^[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…]+|[\s.,;:!?¡¿\"'«»„“”‘’()\[\]{}<>—–\-…]+$")
+_UNSTRESSED_CLITICS = frozenset({
+    # Spanish short unstressed function words / clitics (frequently reduced or merged via sinalefa)
+    "a", "y", "o", "e", "u", "de", "en", "el", "la", "lo", "le", "se", "me", "te", "su",
+    "un", "no", "si", "es", "al", "que", "del", "por", "con", "los", "las", "nos", "sus",
+    "mi", "tu", "ya", "ni",
+    # English short unstressed function words
+    "an", "the", "to", "of", "in", "on", "at", "is", "it", "or", "as", "by", "be", "we",
+    "he", "my", "so", "if", "do", "up",
+    # Russian short unstressed prepositions / conjunctions / particles
+    "и", "в", "к", "с", "у", "о", "а", "не", "на", "по", "за", "но", "да", "же", "ли",
+    "бы", "от", "до", "из", "со", "ко", "во", "ни",
+})
+
+
+def _count_phonetic_syllables(word: str) -> int:
+    """Estimate spoken syllable count: exact vowel count for Cyrillic, diphthong/silent-u aware for Spanish/Latin."""
+    if _CYRILLIC_RE.search(word):
+        return max(1, len(_VOWEL_RE.findall(word)))
+    low = word.lower()
+    low = _SILENT_QU_GU_RE.sub(r"\1", low)
+    low = _FINAL_VOWEL_Y_RE.sub(r"\1i", low)
+    nuclei = _LATIN_SYLLABLE_RE.findall(low)
+    return max(1, len(nuclei)) if nuclei else max(1, len(_VOWEL_RE.findall(low)))
+
+
 def _token_speech_weight(surface: str) -> float:
-    """Acoustic duration weight using vowel/syllable count, consonant clusters, digits, and stage tags."""
+    """Acoustic duration weight using phonetic syllable count, consonant clusters, digits, and stage tags."""
     s = (surface or "").strip()
     if not s:
         return 1.0
-    # Non-speech stage tags (e.g. [music], [applause], [laughter], [музыка]) span real interludes (~1.5–2.5s),
+    # Non-speech stage tags (e.g. [music], [applause], [laughter], [risas], [музыка]) span real interludes (~1.5–2.5s),
     # not a 300ms short word. Giving them realistic weight prevents surrounding speech from rushing across breaks.
     if STAGE_NOISE_RE.match(s) or (len(s) >= 3 and ((s[0] == "[" and s[-1] == "]") or (s[0] == "【" and s[-1] == "】"))):
         return 11.0
-    digits = len(_DIGIT_RE.findall(s))
-    letters = len(_ALPHA_RE.findall(s))
+    core = _WEIGHT_EDGE_PUNCT_RE.sub("", s) or s
+    digits = len(_DIGIT_RE.findall(core))
+    letters = len(_ALPHA_RE.findall(core))
     if digits > 0 and letters == 0:
         return 1.2 + 1.5 * digits
-    vowels = len(_VOWEL_RE.findall(s))
+    syllables = _count_phonetic_syllables(core)
+    vowels = len(_VOWEL_RE.findall(core))
     consonants = max(0, letters - vowels)
-    syllables = max(1, vowels)
+    if digits == 0 and core.lower() in _UNSTRESSED_CLITICS:
+        return 0.55 + 0.55 * syllables + 0.14 * consonants
     return 1.0 + 1.25 * syllables + 0.22 * consonants + 0.9 * digits
 
 
@@ -1489,6 +1523,7 @@ def _interpolate_tokens_in_bounds(
     end_ms: int,
     timing_source: str = "estimated",
     pause_after: list[float] | None = None,
+    weight_overrides: list[float | None] | None = None,
 ) -> list[TimedWord]:
     """Syllable- and pause-weighted interpolation strictly clamped inside [start_ms, end_ms]."""
     if not tokens:
@@ -1497,7 +1532,14 @@ def _interpolate_tokens_in_bounds(
     hi = max(lo + 1, int(end_ms))
     span = hi - lo
 
-    weights = [_token_speech_weight(str(t.get("surface", ""))) for t in tokens]
+    weights = [
+        (
+            float(weight_overrides[i])
+            if weight_overrides and i < len(weight_overrides) and weight_overrides[i] is not None
+            else _token_speech_weight(str(t.get("surface", "")))
+        )
+        for i, t in enumerate(tokens)
+    ]
     pauses = [
         (max(0.0, float(pause_after[i])) if pause_after and i < len(pause_after) and i < len(tokens) - 1 else 0.0)
         for i in range(len(tokens))
@@ -1538,38 +1580,85 @@ def _partition_tokens_by_sub_cues(
     non_punct: list[dict],
     sub_cues: list[dict],
 ) -> list[tuple[int, int, int, int]]:
-    """Monotonically align non-punctuation tokens onto their originating raw sub-cues."""
+    """Monotonically align non-punctuation tokens onto their originating raw sub-cues.
+
+    Uses global sequence matching over concatenated sub-cue words so a sentence starting
+    mid-cue is not fooled by repeated short function words (e.g. a/y/de/que) earlier in the cue.
+    """
     tok_norms = [norm_match_token(str(t.get("surface", ""))) for t in non_punct]
-    cue_spans: list[tuple[int, int, int, int]] = []
-    tok_cursor = 0
-    n_toks = len(non_punct)
+    if not tok_norms or not sub_cues:
+        return []
 
-    for sc in sub_cues:
+    flat_words: list[str] = []
+    flat_cue_idx: list[int] = []
+    for ci, sc in enumerate(sub_cues):
         c_text = str(sc.get("raw_text") or sc.get("text") or "")
-        c_words = [norm_match_token(m) for m in _WORD_EXTRACT_RE.findall(c_text) if norm_match_token(m)]
-        if not c_words or tok_cursor >= n_toks:
-            continue
-        first_hit = None
-        last_hit = None
-        scan = tok_cursor
-        for cw in c_words:
-            # Bounded lookahead inside the sentence to avoid jumping across repeated words in later cues
-            limit = min(n_toks, scan + 4)
-            matched_at = -1
-            for k in range(scan, limit):
-                if tok_norms[k] == cw:
-                    matched_at = k
-                    break
-            if matched_at >= 0:
-                if first_hit is None:
-                    first_hit = matched_at
-                last_hit = matched_at
-                scan = matched_at + 1
-        if first_hit is not None and last_hit is not None:
-            cue_spans.append((first_hit, last_hit + 1, int(sc["start_ms"]), int(sc["end_ms"])))
-            tok_cursor = last_hit + 1
+        for m in _WORD_EXTRACT_RE.findall(c_text):
+            nw = norm_match_token(m)
+            if nw:
+                flat_words.append(nw)
+                flat_cue_idx.append(ci)
+    if not flat_words:
+        return []
 
+    sm = difflib.SequenceMatcher(None, tok_norms, flat_words, autojunk=False)
+    cue_bounds: dict[int, list[int]] = {}
+    for block in sm.get_matching_blocks():
+        if block.size <= 0:
+            continue
+        for off in range(block.size):
+            t_idx = block.a + off
+            c_idx = flat_cue_idx[block.b + off]
+            b = cue_bounds.get(c_idx)
+            if b is None:
+                cue_bounds[c_idx] = [t_idx, t_idx]
+            else:
+                if t_idx < b[0]:
+                    b[0] = t_idx
+                if t_idx > b[1]:
+                    b[1] = t_idx
+
+    cue_spans: list[tuple[int, int, int, int]] = []
+    prev_end = 0
+    for ci in sorted(cue_bounds):
+        first_hit, last_hit = cue_bounds[ci]
+        if last_hit < prev_end:
+            continue
+        lo_hit = max(prev_end, first_hit)
+        sc = sub_cues[ci]
+        cue_spans.append((lo_hit, last_hit + 1, int(sc["start_ms"]), int(sc["end_ms"])))
+        prev_end = last_hit + 1
     return cue_spans
+
+
+def _bracketed_stage_weight_overrides(tokens: list[dict], non_punct_indices: list[int]) -> list[float | None]:
+    """Detect tokens inside bracketed stage-noise tags (e.g. [risas], [música], [applause])
+    whose surrounding brackets were split into punctuation tokens by the tokenizer."""
+    overrides: list[float | None] = [None] * len(non_punct_indices)
+    idx_to_k = {tok_idx: k for k, tok_idx in enumerate(non_punct_indices)}
+    open_close = {"[": "]", "【": "】"}
+    i = 0
+    n = len(tokens)
+    while i < n:
+        surf = str(tokens[i].get("surface") or "").strip()
+        close_ch = open_close.get(surf)
+        if close_ch and tokens[i].get("is_punctuation"):
+            # Look ahead up to 5 tokens for the matching closing bracket
+            close_pos = -1
+            for j in range(i + 1, min(n, i + 6)):
+                if tokens[j].get("is_punctuation") and str(tokens[j].get("surface") or "").strip() == close_ch:
+                    close_pos = j
+                    break
+            if close_pos > i + 1:
+                inner_ks = [idx_to_k[p] for p in range(i + 1, close_pos) if p in idx_to_k]
+                if inner_ks:
+                    per_tok = 11.0 / len(inner_ks)
+                    for k in inner_ks:
+                        overrides[k] = per_tok
+                i = close_pos + 1
+                continue
+        i += 1
+    return overrides
 
 
 def fill_estimated_token_timings(
@@ -1605,6 +1694,8 @@ def fill_estimated_token_timings(
         else:
             pauses.append(0.0)
 
+    weight_overrides = _bracketed_stage_weight_overrides(tokens, non_punct_indices)
+
     def _apply_slice(lo_k: int, hi_k: int, win_start: int, win_end: int) -> None:
         if lo_k >= hi_k:
             return
@@ -1614,6 +1705,7 @@ def fill_estimated_token_timings(
             win_end,
             "estimated",
             pause_after=pauses[lo_k:hi_k],
+            weight_overrides=weight_overrides[lo_k:hi_k],
         )
         for offset, ew in enumerate(est_words):
             t = non_punct[lo_k + offset]
