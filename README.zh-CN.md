@@ -64,10 +64,10 @@
 
 | 版本 | 体积 | 说明 | 直接下载 |
 | :--- | :---: | :--- | :---: |
-| **`Full` 完整版** *(俄语首选)* | **388.9 MiB** | 内置独立 Python 3.12 + 82 万离线俄语重音/释义库 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 Whisper base 多语种模型（支持设置页按需升级 `small` / `large-v3-turbo`），公开音轨可离线转写（依赖兼容时可增量更新，本次补丁约 **5.6 MiB**） | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.21/Slushay-Setup-1.0.21-Full.exe) |
-| **`Lite` 轻量版** | **77.1 MiB** | 体积更小，不含离线俄语重音库与本地 Whisper | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.21/Slushay-Setup-1.0.21-Lite.exe) |
+| **`Full` 完整版** *(俄语首选)* | **388.9 MiB** | 内置独立 Python 3.12 + 82 万离线俄语重音/释义库 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 Whisper base 多语种模型（支持设置页按需升级 `small` / `large-v3-turbo`），公开音轨可离线转写（依赖兼容时可增量更新，本次补丁约 **5.6 MiB**） | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.22/Slushay-Setup-1.0.22-Full.exe) |
+| **`Lite` 轻量版** | **77.1 MiB** | 体积更小，不含离线俄语重音库与本地 Whisper | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.22/Slushay-Setup-1.0.22-Lite.exe) |
 
-> **Windows SmartScreen 提示**：首次运行未签名 `.exe` 如弹出「Windows 已保护你的电脑」，点 **「更多信息」→「仍要运行」** 即可（可对照 [SHA256SUMS.txt](https://github.com/Vania-YUE/slushay/releases/download/v1.0.21/SHA256SUMS.txt) 校验完整性）。
+> **Windows SmartScreen 提示**：首次运行未签名 `.exe` 如弹出「Windows 已保护你的电脑」，点 **「更多信息」→「仍要运行」** 即可（可对照 [SHA256SUMS.txt](https://github.com/Vania-YUE/slushay/releases/download/v1.0.22/SHA256SUMS.txt) 校验完整性）。
 
 ### 方式二：macOS 一键安装（M1–M4 与 Intel 通用，免装 Python / Node / Homebrew）
 
