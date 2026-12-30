@@ -163,12 +163,14 @@
 
 | 安装包版本 · Edition | 体积 · Size | 适合人群 · Recommended For | 直接下载 · Direct Download |
 | :--- | :---: | :--- | :---: |
-| **`Full` 完整版** *(推荐)* | **388.9 MiB** | **俄语学习者首选**：内置独立 Python 3.12 + 82 万条离线俄语重音/释义词典 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 Whisper base 多语种转写模型（支持设置页按需升级 `small` / `large-v3-turbo`，依赖兼容时可增量更新，本次补丁约 **5.6 MiB**） | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.22/Slushay-Setup-1.0.22-Full.exe) |
-| **`Lite` 轻量版** | **77.1 MiB** | 体积更小：适合主学西班牙语/英语，或习惯配云端 API、不需要内置离线俄语词典与本地 Whisper 的用户 | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.22/Slushay-Setup-1.0.22-Lite.exe) |
-| **`SHA256SUMS.txt`** | < 1 KB | 完整性校验码（可选核验，含增量补丁包校验） | [🔍 查看校验码](https://github.com/Vania-YUE/slushay/releases/download/v1.0.22/SHA256SUMS.txt) |
+| **`Full` 完整版** *(推荐)* | **388.9 MiB** | **俄语学习者首选**：内置独立 Python 3.12 + 82 万条离线俄语重音/释义词典 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 Whisper base 多语种转写模型（支持设置页按需升级 `small` / `large-v3-turbo`，依赖兼容时可增量更新，本次补丁约 **5.6 MiB**） | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.23/Slushay-Setup-1.0.23-Full.exe) |
+| **`Lite` 轻量版** | **77.1 MiB** | 体积更小：适合主学西班牙语/英语，或习惯配云端 API、不需要内置离线俄语词典与本地 Whisper 的用户 | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.23/Slushay-Setup-1.0.23-Lite.exe) |
+| **`SHA256SUMS.txt`** | < 1 KB | 完整性校验码（可选核验，含增量补丁包校验） | [🔍 查看校验码](https://github.com/Vania-YUE/slushay/releases/download/v1.0.23/SHA256SUMS.txt) |
+
+> **🛡️ 安装前提示（Windows 蓝屏 / 杀毒误报）**：个人开源安装包暂未购买商业签名，首次双击 `.exe` 如弹出「Windows 已保护你的电脑」或杀毒提醒，点 **「更多信息 / More info」→「仍要运行 / Run anyway」**（或放行）即可正常安装，下载前可对照上方 `SHA256SUMS.txt` 核验完整性。如遇问题可加 QQ `1736660235` 反馈。
 
 <details>
-<summary><strong>🛡️ 首次安装遇到 Windows SmartScreen 蓝屏提示怎么办？ / Windows SmartScreen Guide</strong></summary>
+<summary><strong>查看 SmartScreen 详细说明 / Windows SmartScreen Details</strong></summary>
 
 由于个人开源版本暂未购买商业代码签名证书，首次运行 `.exe` 时 Windows 可能提示「Windows 已保护你的电脑 / Windows protected your PC」。
 
