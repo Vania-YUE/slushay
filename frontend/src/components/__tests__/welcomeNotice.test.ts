@@ -75,8 +75,11 @@ describe('WelcomeNoticeModal helpers', () => {
     ).toBe(false);
   });
 
-  it('keeps four concise user-facing guidance points', () => {
-    expect(WELCOME_NOTICE_ITEMS.length).toBe(4);
+  it('keeps three concise user-facing guidance points including YouTube recommendation and QQ contact', () => {
+    expect(WELCOME_NOTICE_ITEMS.length).toBe(3);
+    const joined = WELCOME_NOTICE_ITEMS.map((i) => `${i.label}:${i.text}`).join('\n');
+    expect(joined).toContain('YouTube');
+    expect(joined).toContain('1736660235');
     for (const item of WELCOME_NOTICE_ITEMS) {
       expect(item.label.length).toBeGreaterThan(0);
       expect(item.text.length).toBeGreaterThan(10);

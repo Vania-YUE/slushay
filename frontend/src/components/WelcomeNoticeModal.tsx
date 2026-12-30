@@ -13,14 +13,9 @@ export interface NoticeItem {
 
 export const WELCOME_NOTICE_ITEMS: NoticeItem[] = [
   {
-    id: 'installer',
-    label: '安装与安全提示',
-    text: '个人开源安装包暂未购买商业签名，首次运行若弹出 Windows 蓝屏保护或杀毒提醒，点「更多信息 → 仍要运行」或放行即可。',
-  },
-  {
     id: 'network',
     label: '视频源与网络',
-    text: '学习 B 站与本地音视频无需代理；导入 YouTube 视频时，共享节点容易触发平台限流，建议使用稳定的独立节点或手动导入字幕。',
+    text: '目前最适配、最推荐的还是 YouTube（共享节点容易触发平台限流，建议使用稳定的独立节点，也可手动导入字幕）；学习 B 站与本地音视频无需代理。',
   },
   {
     id: 'languages',
@@ -29,8 +24,8 @@ export const WELCOME_NOTICE_ITEMS: NoticeItem[] = [
   },
   {
     id: 'updates',
-    label: '增量更新与反馈',
-    text: '桌面安装版后续小版本支持约 5–6 MB 增量热更新，无需每次重下完整包；遇到异常可点「查看诊断」截图反馈。',
+    label: '增量更新与问题反馈',
+    text: '桌面安装版后续小版本支持约 5–6 MB 增量热更新，无需每次重下完整包；如遇到任何报错或使用问题，可加 QQ 1736660235 反馈（附「查看诊断」截图定位更快）。',
   },
 ];
 
