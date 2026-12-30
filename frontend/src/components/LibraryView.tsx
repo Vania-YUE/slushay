@@ -1,4 +1,4 @@
-import { preferences, resolveApiUrl, type Account } from '../api/session';
+import { ApiError, preferences, resolveApiUrl, type Account } from '../api/session';
 import './library.css';
 import { Brand, Matryoshka, Moscow } from './Brand';
 import { CatalogPublishModal } from './CatalogPublishModal';
@@ -278,8 +278,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             setResolvedMeta(meta);
           }
         })
-        .catch(() => {
-          if (!ctrl.signal.aborted) setResolvedMeta(null);
+        .catch((err) => {
+          if (ctrl.signal.aborted) return;
+          setResolvedMeta(null);
+          if (parsedInput.platform === 'bilibili' && err instanceof ApiError && err.status === 400) {
+            setError(err.message);
+          }
         })
         .finally(() => {
           if (!ctrl.signal.aborted) setResolvingMeta(false);
@@ -299,6 +303,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     switchHomeTab('shelf');
     const normalized = parseMediaInput(incomingShare.text);
     setUrl(incomingShare.text);
+    if (/^av\d{9}$/i.test(incomingShare.text.trim())) return;
     if (!normalized.ok || !normalized.canonicalInput) {
       setError(normalized.reason || '收到的分享内容未包含可识别的视频链接');
       return;
@@ -999,6 +1004,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </label>
               </div>
             </form>
+            {/^av\d{9}$/i.test(url.trim()) && (
+              <button type="button" className="underline" disabled={busy} onClick={() => {
+                setError('');
+                setUrl('https://youtu.be/' + url.trim());
+              }}>改用 YouTube 打开此编号</button>
+            )}
             {parsedInput?.ok && (parsedInput.platform === 'youtube' || parsedInput.platform === 'bilibili') && (resolvingMeta || resolvedMeta?.title) && (
               <div className="meta-preview" aria-live="polite">
                 {resolvedMeta?.thumbnail_url && <img referrerPolicy="no-referrer" src={resolvedMeta.thumbnail_url} alt="" />}

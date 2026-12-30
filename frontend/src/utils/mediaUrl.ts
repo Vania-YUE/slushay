@@ -20,6 +20,19 @@ export function parseMediaInput(raw: string): ParsedMediaInput {
     return { ok: false, reason: '请粘贴 YouTube、B站、播客或直链音视频地址' };
   }
 
+  // A bare av + nine digits is also a syntactically valid YouTube ID.
+  const avId = text.match(/^av(\d+)(?:\?p=(\d+))?$/i);
+  if (avId) {
+    const id = 'av' + avId[1];
+    const part = avId[2];
+    return {
+      ok: true,
+      platform: 'bilibili',
+      label: `B站 · ${id}${part ? ' · P' + part : ''}`,
+      canonicalInput: `https://www.bilibili.com/video/${id}${part ? '?p=' + part : ''}`,
+    };
+  }
+
   // 1. Check YouTube (including bare 11-char IDs and share text)
   const yt = parseYouTubeUrl(text);
   if (yt.ok) {

@@ -260,6 +260,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [isOffline, setIsOffline] = useState(() => typeof navigator !== 'undefined' && !navigator.onLine);
   const [rates, setRates] = useState(RATES);
   const [attempt, setAttempt] = useState(0);
+  const [showSavedTranscript, setShowSavedTranscript] = useState(false);
   const [asrPreview, setAsrPreview] = useState<Awaited<ReturnType<typeof api.getPipelineStatus>>['asr_preview']>();
   const [rawLines, setRawLines] = useState(false);
   const rawLinesRef = useRef(false);
@@ -746,6 +747,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   useEffect(() => {
     setAsrPreview(undefined);
+    setShowSavedTranscript(false);
     rawLinesRef.current = false;
     setRawLines(false);
     rowHeightsRef.current.clear();
@@ -1818,9 +1820,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     });
   }, [dismissHover]);
 
+  const working = isWorkingState(video?.caption_state, video?.pipeline_stage);
+  const previewAvailable = working && !!asrPreview?.length;
+  const showingPreview = previewAvailable && (!sentences.length || !showSavedTranscript);
+  useEffect(() => {
+    if (!working) {
+      setAsrPreview(undefined);
+      setShowSavedTranscript(false);
+    }
+  }, [working]);
+
   // Scroll just the transcript, even on short screens (and jump cleanly into virtualized windows).
   useEffect(() => {
-    if (loading || !autoFollow || userScrolledAway || activeSentenceId === null || searchText || notesOnly || noteId || editingSentenceId) return;
+    if (showingPreview || loading || !autoFollow || userScrolledAway || activeSentenceId === null || searchText || notesOnly || noteId || editingSentenceId) return;
     const list = subtitleListRef.current;
     if (!list) return;
     const el = sentenceElMap.current.get(activeSentenceId);
@@ -1846,6 +1858,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     setTranscriptScrollTop(targetTop);
   }, [
     loading,
+    showingPreview,
     activeSentenceId,
     autoFollow,
     userScrolledAway,
@@ -1883,7 +1896,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   // Pipeline polling with progressive sentence reload as translations stream in
   const status = video?.caption_state || '';
   const stage = video?.pipeline_stage || '';
-  const working = isWorkingState(status, stage);
   const enhancing = isEnhancingState(status, stage);
   const isTranslating = enhancing && TRANSLATING_STAGE_SET.has(stage);
   const transitionWatching = !working && !enhancing && graceMode !== null;
@@ -1953,9 +1965,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     let timer = 0;
 
     const patchVideo = (data: Awaited<ReturnType<typeof api.getPipelineStatus>>) => {
-      if (data.asr_preview || !isWorkingState(data.state, data.pipeline_stage)) {
-        setAsrPreview(data.asr_preview);
-      }
+      setAsrPreview(data.asr_preview);
       if (data.language_code) {
         onSyncLanguage(data.language_code);
       }
@@ -2034,12 +2044,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           nextDelay = 1200;
         } else if (serverEnhancing) {
           clearGrace();
+          const replacedTranscript = prevPhaseRef.current === 'working' && video?.source_platform === 'bilibili';
           prevPhaseRef.current = 'enhancing';
           autoRepairedVideoRef.current = videoId;
           patchVideo(data);
 
           const stats = translationStatsRef.current;
-          if (stats.total !== data.sentence_count || (!data.translations && data.translated_count !== stats.both)) {
+          if (replacedTranscript || stats.total !== data.sentence_count || (!data.translations && data.translated_count !== stats.both)) {
             await loadData(true);
             if (!live) return;
           } else if (serverTranslating && data.translations?.length) {
@@ -2712,10 +2723,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   }, [video?.id, video?.source_platform, status, sentences.length, pollingActive, starting, biliConfiguredState]);
 
-  const liveCues = !sentences.length && pollingActive ? asrPreview : undefined;
+  const liveCues = showingPreview ? asrPreview : undefined;
   const liveIndex = activePreview(liveCues, currentTimeMs - subtitleOffsetMs);
   const transcript = useMemo(() => video && (<>
-            {!filteredSentences.length && sentences.length > 0 ? (
+            {!showingPreview && !filteredSentences.length && sentences.length > 0 ? (
               <div className="py-12 text-center text-sm">
                 {notesOnly ? '没有匹配的笔记' : '没有匹配的字幕'}
                 <button className="ml-3 underline" onClick={() => {setSearchText('');setNotesOnly(false);}}>清除筛选</button>
@@ -2995,7 +3006,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 )}
               </>
             )}
-  </>), [video, liveCues, liveIndex, autoFollow, userScrolledAway, subtitleOffsetMs, seekToMs, pollingActive, enhancing, status, detectedMismatchLang, biliConfigured, starting, openImportModal, filteredSentences, virtualWindow.startIndex, virtualWindow.endIndex, virtualWindow.topPadPx, virtualWindow.bottomPadPx, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
+  </>), [video, showingPreview, liveCues, liveIndex, autoFollow, userScrolledAway, subtitleOffsetMs, seekToMs, pollingActive, enhancing, status, detectedMismatchLang, biliConfigured, starting, openImportModal, filteredSentences, virtualWindow.startIndex, virtualWindow.endIndex, virtualWindow.topPadPx, virtualWindow.bottomPadPx, sentences, notesOnly, searchText, videoLang, activeSentenceId, activeTokenIdx,
     focusedWord, wordLoopWindow, singleLoop, playbackRate, editingSentenceId, editDraft, noteId, noteDraft, noteBusy,
     displayMode, revealedSentences, collapsedTransIds, stressMode, showAmbiguousHint, copyWithStress, showMasteryColors, ruFontSize,
     setRowRef, handlePlaySentenceRow, handleCopySentence, handleClickWord, handleOpenWordContextMenu, handlePlayWordOnly, handleToggleWordLoop, handlePlayWordContext, handleToggleSentenceLoopRow, handleChangePlaybackRate, handleQuickSaveWord, handleOpenWordInspectorRow, handleDismissFocusedWord,
@@ -4037,6 +4048,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 </span>
                 {working ? (
                   <div ref={modelSwitchMenuRef} className="relative shrink-0 flex items-center gap-3">
+                    {previewAvailable && sentences.length > 0 && (
+                      <button type="button" className="underline text-xs font-medium"
+                        onClick={() => setShowSavedTranscript(saved => !saved)}>
+                        {showSavedTranscript ? '看新稿' : '看旧稿'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={switchingModel || cancelling}

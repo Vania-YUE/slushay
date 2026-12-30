@@ -9,6 +9,12 @@ describe('parseMediaInput', () => {
     expect(res.canonicalInput).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
   });
 
+  it('distinguishes bare AV numbers from explicit YouTube links', () => {
+    expect(parseMediaInput('av123456789').platform).toBe('bilibili');
+    expect(parseMediaInput('AV123?p=2').canonicalInput).toBe('https://www.bilibili.com/video/av123?p=2');
+    expect(parseMediaInput('https://youtu.be/av123456789').platform).toBe('youtube');
+  });
+
   it('parses Bilibili BV links with page parameter and share text', () => {
     const share = '【俄语精听】 https://www.bilibili.com/video/BV1xx411c7mD?p=2&vd_source=abc';
     const res = parseMediaInput(share);

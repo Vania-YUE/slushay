@@ -97,7 +97,7 @@ def _fetch_yt_meta_safe(yt_id: str) -> dict:
 def _fetch_bilibili_meta_safe(source_ref) -> dict:
     """Lightweight Bilibili view metadata lookup; skips real outbound network during pytest unless monkeypatched."""
     try:
-        from app.services.media_sources.bilibili_provider import BilibiliProvider
+        from app.services.media_sources.bilibili_provider import BilibiliPartError, BilibiliProvider
     except ImportError:
         return {}
     fn = BilibiliProvider.fetch_metadata
@@ -110,7 +110,10 @@ def _fetch_bilibili_meta_safe(source_ref) -> dict:
             "channel": str(getattr(meta, "channel", "") or "").strip(),
             "duration_ms": int(getattr(meta, "duration_ms", 0) or 0),
             "thumbnail_url": str(getattr(meta, "thumbnail_url", "") or "").strip(),
+            **{key: str(meta.meta.get(key) or "") for key in ("aid", "bvid")},
         }
+    except BilibiliPartError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception:
         return {}
 
@@ -218,8 +221,16 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
             thumb = str(yt_meta["thumbnail_url"]).strip() or thumb
         if duration_hint <= 0 and int(yt_meta.get("duration_ms") or 0) > 0:
             duration_hint = int(yt_meta["duration_ms"])
-    elif platform == "bilibili" and detect_media_source is not None and (not payload.title.strip() or not channel_hint):
+    elif platform == "bilibili" and detect_media_source is not None:
+        # Verify the part and both identifiers even when the client supplies a title.
         bili_meta = _fetch_bilibili_meta_safe(source_ref)
+        bvid, aid = bili_meta.get("bvid", ""), bili_meta.get("aid", "")
+        part = source_meta.get("p", 1)
+        suffix = f":p{part}" if part > 1 else ""
+        if re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+            source_id = yt_id = bvid + suffix
+            canonical_url = f"https://www.bilibili.com/video/{bvid}" + (f"?p={part}" if suffix else "")
+        av_alias = "av" + aid + suffix if aid.isdigit() else source_ref.source_id
         if not title_hint and bili_meta.get("title"):
             title_hint = str(bili_meta["title"]).strip()
         if not channel_hint and bili_meta.get("channel"):
@@ -242,7 +253,15 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
 
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        if is_auto:
+        if platform == "bilibili":
+            old = conn.execute(
+                """SELECT * FROM videos WHERE source_platform='bilibili'
+                AND source_id IN (?, ?) AND (? OR language_code=?)
+                AND COALESCE(channel,'') != 'Слушай Built-in Fixture'
+                ORDER BY (source_id = ?) DESC, id LIMIT 1""",
+                (source_id, av_alias, is_auto, req_lang, source_ref.source_id),
+            ).fetchone()
+        elif is_auto:
             old = conn.execute(
                 """SELECT * FROM videos
                 WHERE ((source_platform = ? AND source_id = ?) OR youtube_id = ?)
@@ -350,7 +369,7 @@ def caption_status(video_id: int, study: bool = False):
             raise HTTPException(404, "课程不存在")
         d = dict(row)
         job = d.pop("caption_job")
-        if job and is_owner and not d["sentence_count"] and d["state"] == "fetching":
+        if job and is_owner and d["state"] == "fetching":
             preview = yt_service.asr_preview(job)
             if preview:
                 d["asr_preview"] = preview

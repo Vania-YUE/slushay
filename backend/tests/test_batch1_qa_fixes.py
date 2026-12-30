@@ -544,3 +544,38 @@ def test_fill_estimated_token_timings_overlapping_anchors_no_backward_jump():
     # Real anchors remain unchanged
     assert non_punct[0]["start_ms"] == 1000 and non_punct[0]["end_ms"] == 1600
     assert non_punct[3]["start_ms"] == 1400 and non_punct[3]["end_ms"] == 1900
+
+@pytest.mark.parametrize("first", ["av123456789", "BV1xx411c7mD"])
+def test_bili_verified_aliases_parts_and_languages(first, monkeypatch):
+    from app.db import init_db, get_conn
+
+    init_db()
+    monkeypatch.setattr(videos, "enqueue", lambda *args, **kwargs: None)
+    original = bili.BilibiliProvider.fetch_metadata
+    monkeypatch.setattr(bili.BilibiliProvider, "fetch_metadata", lambda self, ref: original(self, ref))
+    data = {"aid": 123456789, "bvid": "BV1xx411c7mD", "title": "Course",
+            "pages": [{"page": 1, "duration": 20}, {"page": 2, "duration": 40}]}
+    monkeypatch.setattr(bili.BilibiliProvider, "_json", lambda *args: {"data": data})
+    client = TestClient(app)
+
+    def add(url, lang="es"):
+        return client.post("/api/videos", json={"url": url, "language_code": lang,
+                                                 "title": "Course", "channel": "channel"})
+
+    a = add(first).json()
+    assert a["source_id"] == "BV1xx411c7mD"
+    assert add("av123456789").json()["id"] == add("BV1xx411c7mD").json()["id"] == a["id"]
+    assert add(first, "ru").json()["id"] != a["id"]
+    part = add("av123456789?p=2").json()
+    assert part["id"] != a["id"] and part["url"].endswith("BV1xx411c7mD?p=2")
+    assert add("BV1xx411c7mD?p=2").json()["id"] == part["id"]
+    with get_conn() as conn:
+        conn.execute("UPDATE main.videos SET source_id='av123456789', youtube_id='av123456789' WHERE id=?", (a["id"],))
+    assert add("BV1xx411c7mD").json()["id"] == a["id"]
+    invalid = first + "?p=3"
+    for response in [client.get("/api/videos/resolve-meta", params={"url": invalid}), add(invalid)]:
+        assert response.status_code == 400 and "1–2" in response.json()["detail"]
+    with get_conn() as conn:
+        assert conn.execute("SELECT count(*) FROM videos").fetchone()[0] == 3
+    monkeypatch.setattr(bili.BilibiliProvider, "_json", Mock(side_effect=requests.Timeout()))
+    assert add(first + "?p=4").status_code == 200

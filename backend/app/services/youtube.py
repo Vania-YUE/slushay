@@ -3593,7 +3593,7 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
         spoken_ms = sum(max(0, c.end_ms - c.start_ms) for c in cues)
         if duration >= 60_000 and len(cues) <= 1 and (spoken_ms / duration) < 0.02:
             raise asr.TranscriptionUnavailableError(
-                "未能从该视频中识别出足够的人声字幕（背景音乐过强或人声过弱），建议改用更高精度模型或手动导入字幕"
+                "当前模型未识别出足够的语音，建议尝试更高精度模型或手动导入字幕"
             )
         if isinstance(used_conf, (int, float)) and used_conf < 0.62 and (used_conf > 0.0 or bool(words)):
             pct_conf = int(round(used_conf * 100))

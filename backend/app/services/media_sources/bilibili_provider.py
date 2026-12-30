@@ -258,6 +258,10 @@ def poll_bilibili_qr_login(qrcode_key: str) -> dict:
         raise RuntimeError(f"查询 B 站扫码状态失败：{exc}") from exc
 
 
+class BilibiliPartError(ValueError):
+    """The platform returned a valid page list without the requested part."""
+
+
 class BilibiliRequestBlockedError(RuntimeError):
     """Raised when Bilibili returns HTTP 412/403/429, HTML block page, or risk-control code."""
 
@@ -576,8 +580,10 @@ class BilibiliProvider(GenericProvider):
         data = payload.get("data")
         pages = data.get("pages") if isinstance(data, dict) else None
         idx = int(page or 1) - 1
-        if not isinstance(data, dict) or not isinstance(pages, list) or not (0 <= idx < len(pages)):
-            raise ValueError("B 站视频元数据不完整或分 P 不存在")
+        if not isinstance(pages, list) or not pages:
+            raise ValueError("B 站视频元数据不完整")
+        if not 0 <= idx < len(pages):
+            raise BilibiliPartError(f"该视频没有 P{idx + 1}，请选择分集 1–{len(pages)}")
         self._last_view = (ref.source_id, proxy, time.monotonic(), data, pages[idx])
         return data, pages[idx]
 
@@ -590,6 +596,7 @@ class BilibiliProvider(GenericProvider):
             str(owner.get("name") or ""),
             round(float(duration) * 1000),
             str(data.get("pic") or ""),
+            meta={"bvid": data.get("bvid"), "aid": data.get("aid")},
         )
 
     def fetch_captions(self, ref, lang, *, proxy=""):

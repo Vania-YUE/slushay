@@ -1448,7 +1448,7 @@ def transcribe_audio_with_whisper(
         if retry_pcm is not None and len(retry_pcm) >= 1600:
             last_reported = max(last_reported, 14)
             if progress_cb:
-                progress_cb(last_reported, f"检测到强背景音乐或轻声人声，自动关闭静音过滤重试 ({size})…")
+                progress_cb(last_reported, f"识别出的语音较少，自动关闭静音过滤重试 ({size})…")
             options["vad_filter"] = False
             if lang == "auto":
                 detected = ""

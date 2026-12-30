@@ -938,7 +938,7 @@ def test_heavy_bgm_low_yield_vad_fallback_and_min_coverage_gate(tmp_path, monkey
         model_size="small",
     )
     assert seen_vad == [True, False]
-    assert any("关闭静音过滤重试" in m for m in msgs)
+    assert any("识别出的语音较少，自动关闭静音过滤重试" in m for m in msgs)
     assert len(cues) == 2 and len(words) == 10
 
     # 2. Minimum coverage gate in _retrieve_media rejects 0.6%-coverage (1.6s on 260s video)
@@ -971,7 +971,7 @@ def test_heavy_bgm_low_yield_vad_fallback_and_min_coverage_gate(tmp_path, monkey
         "source_meta_json": "{}",
     }
     tracer = yt._JobTracer("jbgm", "BV1bgm00001", "en")
-    with pytest.raises(asr.TranscriptionUnavailableError, match="未能从该视频中识别出足够的人声字幕"):
+    with pytest.raises(asr.TranscriptionUnavailableError, match="当前模型未识别出足够的语音，建议尝试更高精度模型或手动导入字幕"):
         yt._retrieve_media(video, "en", "jbgm", tracer, lambda *a: None)
 
     # 3. Failed retranscribe preserves existing 'ready' state & sentences in DB
@@ -1016,6 +1016,14 @@ def test_heavy_bgm_low_yield_vad_fallback_and_min_coverage_gate(tmp_path, monkey
 
     with get_conn() as conn:
         yt.enqueue(conn, _Tasks(), vrow, action="retranscribe", force=True, asr_model="small")
+    from app.routers.videos import caption_status
+
+    with get_conn() as conn:
+        job = conn.execute("SELECT caption_job FROM videos WHERE id=?", (vid,)).fetchone()[0]
+    yt._preview_cue(job, ParsedCue(0, 100, 800, "New preview."))
+    status = caption_status(vid, study=True)
+    assert status["sentence_count"] == 1
+    assert status["asr_preview"][0]["text"] == "New preview."
     fn, args, kwargs = queued[0]
     fn(*args, **kwargs)
     with get_conn() as conn:
