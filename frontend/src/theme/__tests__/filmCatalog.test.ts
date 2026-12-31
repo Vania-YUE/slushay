@@ -32,12 +32,15 @@ describe('filmCatalog personalized 35mm single-slot reel', () => {
     vi.stubGlobal('localStorage', createMemoryStorage());
   });
 
-  it('includes the three newly added art-cinema clips alongside the 12 classic clips', () => {
+  it('includes the world art-cinema clips alongside the 12 classic clips', () => {
     const ids = FILM_CATALOG.map((c) => c.id);
     expect(ids).toContain('breathless');
     expect(ids).toContain('yiyi');
     expect(ids).toContain('eighthalf');
-    expect(FILM_CATALOG).toHaveLength(15);
+    expect(ids).toContain('burning_dance');
+    expect(ids).toContain('burning_snow');
+    expect(ids).toContain('burning_tears');
+    expect(FILM_CATALOG).toHaveLength(18);
   });
 
   it('replaces a single slot or two slots without modifying any other slot', () => {
