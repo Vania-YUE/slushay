@@ -125,12 +125,42 @@ jobs:
             (
               $_.Name -like "*.exe" -or
               $_.Name -like "Slushay-AppPatch-*.zip" -or
-              $_.Name -eq "patch-manifest.json" -or
-              $_.Name -eq "SHA256SUMS.txt"
+              $_.Name -eq "patch-manifest.json"
             ) -and ($existingNames -notcontains $_.Name)
           }
           if ($files) {
             gh release upload $tag ($files.FullName)
           } else {
             Write-Host "Release $tag already contains all installer assets (preserving pre-uploaded local full build)."
+          }
+
+          # Always merge Windows SHA256SUMS.txt with any existing Release SHA256SUMS.txt (e.g. macOS bundle)
+          $winSums = Join-Path "packaging/windows/dist" "SHA256SUMS.txt"
+          if (Test-Path $winSums) {
+            $mergeDir = Join-Path $env:RUNNER_TEMP "merged-sums"
+            New-Item -ItemType Directory -Force -Path $mergeDir | Out-Null
+            $existingSums = Join-Path $mergeDir "existing-SHA256SUMS.txt"
+            $mergedSums = Join-Path $mergeDir "SHA256SUMS.txt"
+            if ($existingNames -contains "SHA256SUMS.txt") {
+              gh release download $tag -p "SHA256SUMS.txt" -O $existingSums 2>$null
+            }
+            $entries = [ordered]@{}
+            foreach ($srcFile in @($existingSums, $winSums)) {
+              if (-not (Test-Path $srcFile)) { continue }
+              foreach ($line in (Get-Content $srcFile -ErrorAction SilentlyContinue)) {
+                $trimmed = $line.Trim()
+                if ($trimmed -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+                  $hash = $Matches[1].ToLowerInvariant()
+                  $name = $Matches[2].Trim()
+                  if ($name -and (-not $entries.Contains($name) -or $srcFile -eq $existingSums -or ($files -and ($files.Name -contains $name)))) {
+                    $entries[$name] = $hash
+                  }
+                }
+              }
+            }
+            $outLines = ($entries.Keys | Sort-Object | ForEach-Object { "$($entries[$_])  $_" })
+            [System.IO.File]::WriteAllText($mergedSums, (($outLines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+            Write-Host "=== Merged SHA256SUMS.txt ==="
+            Get-Content $mergedSums
+            gh release upload $tag $mergedSums --clobber
           }
