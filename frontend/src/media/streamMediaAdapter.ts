@@ -446,6 +446,10 @@ export class StreamMediaAdapter implements PlayerAdapter {
     return this.media.muted;
   }
 
+  isMediaReady() {
+    return !this.destroyed && this.media.readyState >= 1 && !this.media.error;
+  }
+
   onStateChange(fn: Listener) {
     this.listeners.add(fn);
     return () => {

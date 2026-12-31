@@ -85,6 +85,7 @@ export class LocalMediaAdapter implements PlayerAdapter {
   mute() { this.media.muted = true; }
   unMute() { this.media.muted = false; }
   isMuted() { return this.media.muted; }
+  isMediaReady() { return this.media.readyState >= 1 && !this.media.error; }
   onStateChange(fn:Listener) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   onRateChange(fn:RateListener) { this.rateListeners.add(fn); return () => { this.rateListeners.delete(fn); }; }
   onSeek(fn:SeekListener) { this.seekListeners.add(fn); return () => { this.seekListeners.delete(fn); }; }

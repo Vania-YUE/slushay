@@ -1677,6 +1677,45 @@ def fill_estimated_token_timings(
     if not non_punct_indices:
         return tokens
     non_punct = [tokens[idx] for idx in non_punct_indices]
+
+    lo_bound = max(0, int(sent_start_ms))
+    hi_bound = max(lo_bound + 1, int(sent_end_ms))
+
+    # 0) Sanitize pre-existing timings so out-of-sentence or reversed anchors never leak
+    #    out-of-bounds or cause cross-sentence jumps while preserving valid in-bounds anchors.
+    for idx_np, t in enumerate(non_punct):
+        raw_s = t.get("start_ms")
+        raw_e = t.get("end_ms")
+        if raw_s is None or raw_e is None:
+            continue
+        s_i = int(raw_s)
+        e_i = int(raw_e)
+        if e_i < s_i or e_i <= lo_bound or s_i >= hi_bound:
+            t["start_ms"] = None
+            t["end_ms"] = None
+            continue
+        clamped_s = max(lo_bound, min(hi_bound, s_i))
+        clamped_e = max(clamped_s, min(hi_bound, e_i))
+        if clamped_s != s_i or clamped_e != e_i:
+            if s_i < lo_bound and any(non_punct[p].get("start_ms") is None for p in range(idx_np)):
+                t["start_ms"] = None
+                t["end_ms"] = None
+            else:
+                t["start_ms"] = clamped_s
+                t["end_ms"] = clamped_e
+
+    prev_anchor_start = lo_bound
+    for t in non_punct:
+        if t.get("start_ms") is None or t.get("end_ms") is None:
+            continue
+        s_i = int(t["start_ms"])
+        e_i = int(t["end_ms"])
+        if s_i < prev_anchor_start or e_i < prev_anchor_start:
+            t["start_ms"] = None
+            t["end_ms"] = None
+            continue
+        prev_anchor_start = s_i
+
     if all(t.get("start_ms") is not None and t.get("end_ms") is not None for t in non_punct):
         return tokens
 

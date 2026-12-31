@@ -28,6 +28,7 @@ export interface PlayerAdapter {
   mute(): void;
   unMute(): void;
   isMuted(): boolean;
+  isMediaReady?(): boolean;
   onStateChange(cb: (state: PlayerState, error?: PlayerErrorInfo) => void): () => void;
   onRateChange?(cb: (rate: number) => void): () => void;
   onSeek?(cb: (ms: number) => void): () => void;
@@ -649,6 +650,14 @@ export class YouTubeAdapter implements PlayerAdapter {
     } catch {
       return this.desiredMuted;
     }
+  }
+
+  isMediaReady(): boolean {
+    if (!this.ready || this.disposed) return false;
+    if (this.currentState === 'playing' || this.currentState === 'paused' || this.currentState === 'ended') {
+      return true;
+    }
+    return this.currentState === 'cued' && this.getDuration() > 0;
   }
 
   onStateChange(cb: (state: PlayerState, error?: PlayerErrorInfo) => void): () => void {

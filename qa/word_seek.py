@@ -61,7 +61,7 @@ def check():
             page.get_by_label("界面主题").select_option(edition)
             page.keyboard.press("Escape")
             assert page.locator(".rail").count() == 0
-            assert page.locator("button.theme-toggle").count() == int(edition != "film")
+            assert page.locator("button.theme-toggle").count() == int(edition == "classic")
             assert page.locator(".edition-band").count() == int(edition != "classic")
             if edition != "classic":
                 page.locator(".edition-logo").hover()

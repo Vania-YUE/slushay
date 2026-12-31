@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { findActiveTokenIndex } from '../../media/subtitleSyncEngine';
 import {
+  canPersistPlaybackPosition,
   computeComfortableScrollDelta,
   computeEffectiveWordLeadMs,
   decideTranscriptRecenter,
@@ -250,5 +251,60 @@ describe('Workbench play recenter & word seek precision', () => {
     expect(estWord.startMs).toBe(10870);
     expect(estWord.highlightAnchorMs).toBe(10950);
     expect(findActiveTokenIndex(tokens, estWord.highlightAnchorMs, bounds)).toBe(2);
+
+    // P1 S01: Corrupt token earlier than sentence start (48560ms inside 54380..57400ms sentence)
+    // must clamp strictly to sentence start and never back-jump into the previous sentence
+    const corruptEarly = resolveWordSeekParams({
+      rawStartMs: 48560,
+      sentenceStartMs: 54380,
+      sentenceEndMs: 57400,
+      subtitleOffsetMs: 0,
+      wordLeadMs: 140,
+      timingSource: 'asr',
+    });
+    expect(corruptEarly.sentenceFloorMs).toBe(54380);
+    expect(corruptEarly.startMs).toBe(54380);
+    expect(corruptEarly.highlightAnchorMs).toBe(54380);
+
+    // Corrupt token past sentence end must clamp inside sentence bounds too
+    const corruptLate = resolveWordSeekParams({
+      rawStartMs: 62000,
+      sentenceStartMs: 54380,
+      sentenceEndMs: 57400,
+      subtitleOffsetMs: 0,
+      wordLeadMs: 140,
+      timingSource: 'asr',
+    });
+    expect(corruptLate.startMs).toBe(57260);
+    expect(corruptLate.highlightAnchorMs).toBe(57400);
+  });
+
+  it('blocks playback progress persistence when media is unloaded or errored (P1 Y05)', () => {
+    expect(
+      canPersistPlaybackPosition({ playerState: 'error', hasPlayerError: true, mediaReady: false }),
+    ).toBe(false);
+    expect(
+      canPersistPlaybackPosition({ playerState: 'unstarted', hasPlayerError: false, mediaReady: false }),
+    ).toBe(false);
+    expect(
+      canPersistPlaybackPosition({ playerState: 'cued', hasPlayerError: false, mediaReady: false }),
+    ).toBe(false);
+    expect(
+      canPersistPlaybackPosition({ playerState: 'playing', hasPlayerError: true, mediaReady: true }),
+    ).toBe(false);
+
+    // Ready & playable states persist normally
+    expect(
+      canPersistPlaybackPosition({ playerState: 'playing', hasPlayerError: false, mediaReady: true }),
+    ).toBe(true);
+    expect(
+      canPersistPlaybackPosition({ playerState: 'paused', hasPlayerError: false, mediaReady: true }),
+    ).toBe(true);
+    expect(
+      canPersistPlaybackPosition({ playerState: 'cued', hasPlayerError: false, mediaReady: true }),
+    ).toBe(true);
+    expect(
+      canPersistPlaybackPosition({ playerState: 'ended', hasPlayerError: false, mediaReady: true }),
+    ).toBe(true);
   });
 });

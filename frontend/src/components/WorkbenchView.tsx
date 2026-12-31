@@ -228,6 +228,7 @@ export function computeEffectiveWordLeadMs(
 export function resolveWordSeekParams(input: {
   rawStartMs: number;
   sentenceStartMs: number;
+  sentenceEndMs?: number;
   subtitleOffsetMs: number;
   wordLeadMs: number;
   timingSource?: string;
@@ -237,15 +238,33 @@ export function resolveWordSeekParams(input: {
   startMs: number;
   highlightAnchorMs: number;
 } {
-  const { rawStartMs, sentenceStartMs, subtitleOffsetMs, wordLeadMs, timingSource } = input;
+  const { rawStartMs, sentenceStartMs, sentenceEndMs, subtitleOffsetMs, wordLeadMs, timingSource } = input;
   const effectiveLeadMs = computeEffectiveWordLeadMs(timingSource, wordLeadMs);
-  const sentenceFloorMs =
-    rawStartMs >= sentenceStartMs
-      ? Math.max(0, Math.round(sentenceStartMs + subtitleOffsetMs))
-      : undefined;
-  const startMs = computeWordSeekMs(rawStartMs, subtitleOffsetMs, effectiveLeadMs, sentenceFloorMs);
-  const highlightAnchorMs = Math.max(startMs, Math.round(rawStartMs + subtitleOffsetMs));
+  const clampedRawStartMs = Math.max(
+    sentenceStartMs,
+    sentenceEndMs !== undefined && sentenceEndMs >= sentenceStartMs
+      ? Math.min(sentenceEndMs, rawStartMs)
+      : rawStartMs,
+  );
+  const sentenceFloorMs = Math.max(0, Math.round(sentenceStartMs + subtitleOffsetMs));
+  const startMs = computeWordSeekMs(clampedRawStartMs, subtitleOffsetMs, effectiveLeadMs, sentenceFloorMs);
+  const highlightAnchorMs = Math.max(startMs, Math.round(clampedRawStartMs + subtitleOffsetMs));
   return { effectiveLeadMs, sentenceFloorMs, startMs, highlightAnchorMs };
+}
+
+export function canPersistPlaybackPosition(input: {
+  playerState: PlayerState;
+  hasPlayerError: boolean;
+  mediaReady: boolean;
+}): boolean {
+  if (input.hasPlayerError || !input.mediaReady) return false;
+  return (
+    input.playerState === 'playing' ||
+    input.playerState === 'paused' ||
+    input.playerState === 'buffering' ||
+    input.playerState === 'ended' ||
+    input.playerState === 'cued'
+  );
 }
 
 export function didEnterPlayingState(
@@ -462,6 +481,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   sentencesByIdRef.current = sentencesById;
   const playerStateRef = useRef<PlayerState>(playerState);
   playerStateRef.current = playerState;
+  const playerErrorRef = useRef<PlayerErrorInfo | null>(playerError);
+  playerErrorRef.current = playerError;
+  const persistedPositionMsRef = useRef(0);
   const activeSentenceIdRef = useRef<number | null>(activeSentenceId);
   activeSentenceIdRef.current = activeSentenceId;
   const activeTokenIdxRef = useRef<number>(activeTokenIdx);
@@ -821,6 +843,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         const initRate = data.video.playback_rate || 1;
         const initDur = inferredDur;
         const initPos = initialSeekMs ?? data.video.last_position_ms ?? 0;
+        persistedPositionMsRef.current = Math.max(0, Math.round(data.video.last_position_ms ?? 0));
         subtitleOffsetMsRef.current = initOffset;
         playbackRateRef.current = initRate;
         durationMsRef.current = initDur;
@@ -1347,14 +1370,31 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   }, [videoId]);
 
+  const isMediaPlayable = useCallback(() => {
+    return canPersistPlaybackPosition({
+      playerState: playerStateRef.current,
+      hasPlayerError: Boolean(playerErrorRef.current),
+      mediaReady: adapterRef.current?.isMediaReady?.() ?? false,
+    });
+  }, []);
+
   useEffect(() => {
     if (!video?.id || loadedId.current !== videoId) return;
+    if (
+      canPersistPlaybackPosition({
+        playerState,
+        hasPlayerError: Boolean(playerError),
+        mediaReady: adapterRef.current?.isMediaReady?.() ?? false,
+      })
+    ) {
+      persistedPositionMsRef.current = Math.max(0, Math.round(currentTimeMs));
+    }
     pendingSave.current = JSON.stringify({
-      last_position_ms: Math.round(currentTimeMs), subtitle_offset_ms: subtitleOffsetMs,
+      last_position_ms: persistedPositionMsRef.current, subtitle_offset_ms: subtitleOffsetMs,
       playback_rate: playbackRate, lead_ms: leadMs, lag_ms: lagMs,
       ...(durationMs > 0 ? { duration_ms: Math.round(durationMs) } : {}),
     });
-  }, [video?.id, videoId, currentTimeMs, durationMs, subtitleOffsetMs, playbackRate, leadMs, lagMs]);
+  }, [video?.id, videoId, currentTimeMs, durationMs, subtitleOffsetMs, playbackRate, leadMs, lagMs, playerState, playerError]);
 
   useEffect(() => {
     const timer = window.setInterval(flush, 4000);
@@ -1442,13 +1482,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     (s: SentenceItem, playImmediately = true) => {
       const adapter = adapterRef.current;
       const { startMs } = engineRef.current.getCueWindow(s);
+      const playable = isMediaPlayable();
       engineRef.current.onUserSeek();
       engineRef.current.lockCue(s.id);
-      liveTimeMsRef.current = startMs;
-      lastUiTimeUpdateRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      setCurrentTimeMs(startMs);
+      if (playable) {
+        liveTimeMsRef.current = startMs;
+        persistedPositionMsRef.current = Math.max(0, Math.round(startMs));
+        lastUiTimeUpdateRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        setCurrentTimeMs(startMs);
+      }
       commitActiveHighlight(s.id, startMs, subtitleOffsetMsRef.current);
-      if (adapter) {
+      if (adapter && !playerErrorRef.current && (playable || playerStateRef.current === 'unstarted' || playerStateRef.current === 'cued')) {
         adapter.seek(startMs);
         if (playImmediately) {
           engineRef.current.markPlaying();
@@ -1456,17 +1500,25 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         }
       }
     },
-    [commitActiveHighlight],
+    [commitActiveHighlight, isMediaPlayable],
   );
 
   const seekToMs = useCallback(
     (time: number) => {
       const ms = Math.max(0, Math.min(durationMsRef.current || Infinity, Math.round(time)));
+      const playable = isMediaPlayable();
       engineRef.current.onUserSeek();
+      if (!playable) {
+        if (adapterRef.current && !playerErrorRef.current && (playerStateRef.current === 'unstarted' || playerStateRef.current === 'cued')) {
+          adapterRef.current.seek(ms);
+        }
+        return;
+      }
+      persistedPositionMsRef.current = ms;
       adapterRef.current?.seek(ms);
       syncFrame({ forceUiTime: true, overrideTimeMs: ms });
     },
-    [syncFrame],
+    [syncFrame, isMediaPlayable],
   );
 
   const activeIndex = useMemo(
@@ -1741,17 +1793,24 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       const adapter = adapterRef.current;
       const rawStart = tok.start_ms ?? sentence.start_ms;
       const rawEnd = tok.end_ms ?? Math.min(sentence.end_ms, rawStart + 420);
+      const clampedRawStart = Math.max(sentence.start_ms, Math.min(sentence.end_ms, rawStart));
+      const clampedRawEnd = Math.max(clampedRawStart, Math.min(sentence.end_ms, rawEnd));
       const { startMs, highlightAnchorMs } = resolveWordSeekParams({
         rawStartMs: rawStart,
         sentenceStartMs: sentence.start_ms,
+        sentenceEndMs: sentence.end_ms,
         subtitleOffsetMs,
         wordLeadMs,
         timingSource: tok.timing_source,
       });
-      const contextBaseStartMs = computeWordSeekMs(rawStart, subtitleOffsetMs, wordLeadMs);
-      const ctxStartMs = Math.max(0, Math.min(sentence.start_ms + subtitleOffsetMs, contextBaseStartMs), rawStart + subtitleOffsetMs - 1800);
-      const ctxEndMs = Math.min(durationMs || Infinity, Math.max(sentence.end_ms + subtitleOffsetMs, rawEnd + subtitleOffsetMs + 1800));
+      const contextBaseStartMs = computeWordSeekMs(clampedRawStart, subtitleOffsetMs, wordLeadMs);
+      const ctxStartMs = Math.max(0, Math.min(sentence.start_ms + subtitleOffsetMs, contextBaseStartMs), clampedRawStart + subtitleOffsetMs - 1800);
+      const ctxEndMs = Math.min(durationMs || Infinity, Math.max(sentence.end_ms + subtitleOffsetMs, clampedRawEnd + subtitleOffsetMs + 1800));
 
+      const playable = isMediaPlayable();
+      const canWakeAdapter = Boolean(
+        adapter && !playerErrorRef.current && (playable || playerStateRef.current === 'unstarted' || playerStateRef.current === 'cued'),
+      );
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       setContextMenu(null);
       setFocusedWord({ sentenceId: sentence.id, token: tok, sentence });
@@ -1760,11 +1819,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       if (windowMode === 'continuous') {
         engineRef.current.lockCue(sentence.id);
         setWordLoopWindow(null);
-        liveTimeMsRef.current = startMs;
-        lastUiTimeUpdateRef.current = nowPerf;
-        setCurrentTimeMs(startMs);
+        if (playable) {
+          liveTimeMsRef.current = startMs;
+          persistedPositionMsRef.current = Math.max(0, Math.round(startMs));
+          lastUiTimeUpdateRef.current = nowPerf;
+          setCurrentTimeMs(startMs);
+        }
         commitActiveHighlight(sentence.id, highlightAnchorMs, subtitleOffsetMs);
-        if (adapter) {
+        if (canWakeAdapter && adapter) {
           adapter.seek(startMs);
           engineRef.current.markPlaying();
           adapter.play();
@@ -1774,14 +1836,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
       if (windowMode === 'once') {
         engineRef.current.lockCue(sentence.id);
-        const endMs = Math.max(startMs + 380, rawEnd + subtitleOffsetMs + 90);
+        const endMs = Math.max(startMs + 380, clampedRawEnd + subtitleOffsetMs + 90);
         setWordLoopWindow({ mode: 'once', startMs, endMs, sentenceId: sentence.id, tokenId: tok.id });
-        liveTimeMsRef.current = startMs;
-        lastUiTimeUpdateRef.current = nowPerf;
-        setCurrentTimeMs(startMs);
+        if (playable) {
+          liveTimeMsRef.current = startMs;
+          persistedPositionMsRef.current = Math.max(0, Math.round(startMs));
+          lastUiTimeUpdateRef.current = nowPerf;
+          setCurrentTimeMs(startMs);
+        }
         commitActiveHighlight(sentence.id, highlightAnchorMs, subtitleOffsetMs);
         wordSeekCooldownRef.current = Date.now();
-        if (adapter) {
+        if (canWakeAdapter && adapter) {
           adapter.seek(startMs);
           engineRef.current.markPlaying();
           adapter.play();
@@ -1795,14 +1860,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           return;
         }
         engineRef.current.lockCue(sentence.id);
-        const endMs = Math.max(startMs + 480, rawEnd + subtitleOffsetMs + 110);
+        const endMs = Math.max(startMs + 480, clampedRawEnd + subtitleOffsetMs + 110);
         setWordLoopWindow({ mode: 'loop', startMs, endMs, sentenceId: sentence.id, tokenId: tok.id });
-        liveTimeMsRef.current = startMs;
-        lastUiTimeUpdateRef.current = nowPerf;
-        setCurrentTimeMs(startMs);
+        if (playable) {
+          liveTimeMsRef.current = startMs;
+          persistedPositionMsRef.current = Math.max(0, Math.round(startMs));
+          lastUiTimeUpdateRef.current = nowPerf;
+          setCurrentTimeMs(startMs);
+        }
         commitActiveHighlight(sentence.id, highlightAnchorMs, subtitleOffsetMs);
         wordSeekCooldownRef.current = Date.now();
-        if (adapter) {
+        if (canWakeAdapter && adapter) {
           adapter.seek(startMs);
           engineRef.current.markPlaying();
           adapter.play();
@@ -1812,18 +1880,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
       // context mode
       setWordLoopWindow({ mode: 'context', startMs: ctxStartMs, endMs: ctxEndMs, sentenceId: sentence.id, tokenId: tok.id });
-      liveTimeMsRef.current = ctxStartMs;
-      lastUiTimeUpdateRef.current = nowPerf;
-      setCurrentTimeMs(ctxStartMs);
+      if (playable) {
+        liveTimeMsRef.current = ctxStartMs;
+        persistedPositionMsRef.current = Math.max(0, Math.round(ctxStartMs));
+        lastUiTimeUpdateRef.current = nowPerf;
+        setCurrentTimeMs(ctxStartMs);
+      }
       commitActiveHighlight(sentence.id, ctxStartMs, subtitleOffsetMs);
       wordSeekCooldownRef.current = Date.now();
-      if (adapter) {
+      if (canWakeAdapter && adapter) {
         adapter.seek(ctxStartMs);
         engineRef.current.markPlaying();
         adapter.play();
       }
     },
-    [subtitleOffsetMs, wordLeadMs, durationMs, wordLoopWindow, commitActiveHighlight],
+    [subtitleOffsetMs, wordLeadMs, durationMs, wordLoopWindow, commitActiveHighlight, isMediaPlayable],
   );
 
   const handleClickWord = useCallback(
