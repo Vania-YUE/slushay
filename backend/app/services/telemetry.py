@@ -50,6 +50,8 @@ ALLOWED_COUNTS = frozenset(
         "word_click",
         "blind_mode_toggle",
         "corpus_save",
+        "word_save",
+        "sentence_save",
         "subtitle_export",
     }
 )
@@ -70,9 +72,10 @@ ALLOWED_ERRORS = frozenset(
     }
 )
 
-_MIN_AUTO_FLUSH_INTERVAL_SEC = 6 * 3600
+_REPORT_INTERVAL_SEC = 120
 _HTTP_TIMEOUT_SEC = 4.0
 _LOCK = threading.Lock()
+_SEND_LOCK = threading.Lock()
 
 
 def _utc8_today() -> str:
@@ -317,8 +320,10 @@ def record_event(
 
         step = max(1, min(500, int(delta or 1)))
         if event and event in ALLOWED_COUNTS:
-            cur = int(state["counts"].get(event, 0))
-            state["counts"][event] = min(10000, cur + step)
+            keys = (event, "corpus_save") if event in ("word_save", "sentence_save") else (event,)
+            for key in keys:
+                cur = int(state["counts"].get(key, 0))
+                state["counts"][key] = min(10000, cur + step)
             changed = True
 
         if error_code and error_code in ALLOWED_ERRORS:
@@ -329,6 +334,14 @@ def record_event(
         if changed:
             _save_state_unlocked(state)
         return changed
+
+
+def record_corpus_save(item_type: str, language: str) -> None:
+    event = {"word": "word_save", "sentence": "sentence_save"}.get(item_type, "corpus_save")
+    try:
+        record_event(event, language=language)
+    except Exception:
+        logger.debug("Could not record corpus counter", exc_info=True)
 
 
 def record_video_import(platform: str | None) -> None:
@@ -391,24 +404,14 @@ def _send_http_post(url: str, payload: dict[str, Any]) -> tuple[bool, str | None
         return False, "network_error"
 
 
-def _should_auto_flush(state: dict[str, Any]) -> bool:
-    if not state.get("counts") and not state.get("errors"):
-        return False
-    today = _utc8_today()
-    if state.get("last_sent_date") != today:
-        return True
-    last_sent_at = state.get("last_sent_at")
-    if not last_sent_at:
-        return True
-    try:
-        ts = datetime.strptime(str(last_sent_at), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - ts).total_seconds() >= _MIN_AUTO_FLUSH_INTERVAL_SEC
-    except Exception:
-        return True
-
-
 def flush_telemetry(*, force: bool = False) -> dict[str, Any]:
     """Send buffered anonymous counts if consent == accepted and endpoint is configured."""
+    # Serialize the snapshot/send/ack cycle without blocking local event recording.
+    with _SEND_LOCK:
+        return _flush_once(force)
+
+
+def _flush_once(force: bool) -> dict[str, Any]:
     endpoint = get_telemetry_endpoint()
     with _LOCK:
         state = _load_state_unlocked()
@@ -416,7 +419,7 @@ def flush_telemetry(*, force: bool = False) -> dict[str, Any]:
             return {"sent": False, "reason": "consent_not_accepted", "status": _public_status_unlocked(state)}
         if not endpoint:
             return {"sent": False, "reason": "endpoint_not_configured", "status": _public_status_unlocked(state)}
-        if not force and not _should_auto_flush(state):
+        if not force and not state["counts"] and not state["errors"]:
             return {"sent": False, "reason": "throttled_or_empty", "status": _public_status_unlocked(state)}
         payload = _build_payload(state, preview_sample=force)
         snapshot_counts = dict(state["counts"])
@@ -449,6 +452,33 @@ def flush_telemetry(*, force: bool = False) -> dict[str, Any]:
         state["last_error"] = err_reason
         _save_state_unlocked(state)
         return {"sent": False, "reason": err_reason or "network_error", "status": _public_status_unlocked(state)}
+
+
+def start_reporting(*, initial_delay: float = 15.0) -> tuple[threading.Event, threading.Thread]:
+    """One local server session. Stop wakes the worker for a final non-empty batch."""
+    stop = threading.Event()
+
+    def run() -> None:
+        delay = initial_delay
+        while True:
+            closing = stop.wait(delay)
+            try:
+                flush_telemetry()
+            except Exception:
+                logger.debug("Usage report deferred", exc_info=True)
+            if closing:
+                return
+            delay = _REPORT_INTERVAL_SEC
+
+    worker = threading.Thread(target=run, name="slushay-usage", daemon=True)
+    worker.start()
+    return stop, worker
+
+
+def stop_reporting(session: tuple[threading.Event, threading.Thread]) -> None:
+    stop, worker = session
+    stop.set()
+    worker.join(timeout=_HTTP_TIMEOUT_SEC + 0.2)
 
 
 def schedule_background_flush(delay_sec: float = 15.0) -> None:

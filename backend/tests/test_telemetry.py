@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -143,3 +144,52 @@ def test_telemetry_http_endpoints(isolated_telemetry: Path, monkeypatch: pytest.
         r3 = client.post("/api/system/telemetry/flush")
         assert r3.status_code == 200
         assert r3.json()["sent"] is True
+
+
+def test_bookmarks_count_new_saves_only(isolated_telemetry: Path):
+    with TestClient(app) as client:
+        telemetry.set_telemetry_consent("accepted", trigger_flush=False)
+        vid = client.post("/api/videos/seed-sample?language_code=en").json()["id"]
+        sid = client.get(f"/api/videos/{vid}").json()["sentences"][0]["id"]
+        url = f"/api/sentences/{sid}"
+        for change in ({"bookmarked": True}, {"bookmarked": True}, {"note": "private"},
+                       {"bookmarked": False}, {"bookmarked": True}):
+            assert client.patch(url, json=change).status_code == 200
+        assert client.post("/api/corpus/items", json={
+            "item_type": "word", "text_ru": "check", "language_code": "en",
+        }).status_code == 200
+        data = telemetry.get_telemetry_status()["preview_payload"]
+        assert data["counts"]["sentence_save"] == 2
+        assert data["counts"]["word_save"] == 1
+        assert data["counts"]["corpus_save"] == 3
+        assert "private" not in str(data)
+
+
+def test_running_and_exit_upload_retry(isolated_telemetry: Path, monkeypatch: pytest.MonkeyPatch):
+    sent = []
+    delivered = threading.Event()
+
+    def post(url, payload):
+        sent.append(payload["counts"])
+        if len(sent) == 1:
+            return False, "network_error"
+        delivered.set()
+        return True, None
+
+    monkeypatch.setattr(telemetry, "_send_http_post", post)
+    monkeypatch.setattr(telemetry, "_REPORT_INTERVAL_SEC", 0.03)
+    telemetry.set_telemetry_consent("accepted", trigger_flush=False)
+    telemetry.record_video_import("bilibili")
+    session = telemetry.start_reporting(initial_delay=0.01)
+    try:
+        assert delivered.wait(3)
+    finally:
+        telemetry.stop_reporting(session)
+    assert sent == [{"app_launch": 1, "import_bilibili": 1}] * 2
+    telemetry.record_event("word_click", delta=3)
+    telemetry.stop_reporting(telemetry.start_reporting())
+    assert sent[2:] == [{"word_click": 3}]
+    assert telemetry.get_telemetry_status()["pending_events"] == 0
+    telemetry.set_telemetry_consent("declined")
+    telemetry.stop_reporting(telemetry.start_reporting())
+    assert len(sent) == 3

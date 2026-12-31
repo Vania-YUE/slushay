@@ -56,16 +56,18 @@ async def lifespan(_app: FastAPI):
     logger.info("Slushay database: %s (mode=%s)", db_path, storage_mode)
     init_db()
     auth.bootstrap()
+    reporting = None
     if local_mode():
         try:
             ensure_daily_snapshot(db_path)
         except Exception:
             logger.warning("Daily auto-snapshot skipped", exc_info=True)
         try:
-            from app.services.telemetry import record_event, schedule_background_flush
+            from app.services.telemetry import record_event, start_reporting, stop_reporting
 
-            if record_event("app_launch"):
-                schedule_background_flush(delay_sec=15.0)
+            record_event("app_launch")
+            if not os.getenv("PYTEST_CURRENT_TEST"):
+                reporting = start_reporting()
         except Exception:
             logger.debug("Telemetry startup hook skipped", exc_info=True)
     from app.db import get_conn
@@ -102,6 +104,8 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        if reporting is not None:
+            stop_reporting(reporting)
         word_timing_healer.stop()
         from app.services.youtube_panel import close_guest
         close_guest()

@@ -28,6 +28,8 @@ export const ALLOWED_COUNTS = new Set([
   "word_click",
   "blind_mode_toggle",
   "corpus_save",
+  "word_save",
+  "sentence_save",
   "subtitle_export",
 ]);
 

@@ -180,9 +180,9 @@ def create_corpus_item(payload: CorpusItemCreate):
             last_position_ms=payload.timestamp_ms,
         )
         created = conn.execute("SELECT * FROM corpus_items WHERE id = ?", (cur.lastrowid,)).fetchone()
-    from app.services.telemetry import record_event
+    from app.services.telemetry import record_corpus_save
 
-    record_event("corpus_save", language=adapter.language_code)
+    record_corpus_save(payload.item_type, adapter.language_code)
     return _with_text_alias(created)
 
 

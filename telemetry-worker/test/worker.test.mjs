@@ -31,6 +31,9 @@ test("strips all unknown and PII fields and clamps counts", () => {
       counts: {
         app_launch: 2,
         word_click: 999999,
+        corpus_save: 3,
+        word_save: 1,
+        sentence_save: 2,
         secret_metric: 5,
       },
       errors: {
@@ -57,6 +60,9 @@ test("strips all unknown and PII fields and clamps counts", () => {
     counts: {
       app_launch: 2,
       word_click: 10000,
+      corpus_save: 3,
+      word_save: 1,
+      sentence_save: 2,
     },
     errors: {
       yt_dlp_429: 3,

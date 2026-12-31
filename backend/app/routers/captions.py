@@ -972,7 +972,9 @@ def import_captions(video_id: int, payload: CaptionImportRequest, tasks: Backgro
 
 
 @router.patch("/sentences/{sentence_id}")
-def update_sentence(sentence_id: int, payload: SentenceUpdate):
+def update_sentence(sentence_id: int, payload: SentenceUpdate, tasks: BackgroundTasks):
+    from app.services.telemetry import record_corpus_save
+
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(status_code=400, detail="无更新字段")
@@ -1063,6 +1065,8 @@ def update_sentence(sentence_id: int, payload: SentenceUpdate):
                 for k in row.keys()
                 if k not in ("video_owner_id", "video_visibility", "video_language_code")
             }
+            if updates.get("bookmarked") and not (existing and existing["bookmarked"]):
+                tasks.add_task(record_corpus_save, "sentence", lang)
             result["bookmarked"] = new_bookmarked
             result["note"] = new_note
             return result
@@ -1098,6 +1102,8 @@ def update_sentence(sentence_id: int, payload: SentenceUpdate):
                     VALUES (?,'sentence',?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (lang,text,norm,text,updated["video_id"],vid["title"],sentence_id,updated["start_ms"],
                      updated["text_zh"],updated["text_en"],updated["note"],now,now))
+        if updates.get("bookmarked") and not row["bookmarked"]:
+            tasks.add_task(record_corpus_save, "sentence", lang)
     return dict(updated)
 
 
