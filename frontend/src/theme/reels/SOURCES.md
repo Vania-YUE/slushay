@@ -7,3 +7,6 @@
 | [吉加·维尔托夫《持摄影机的人》1929](https://commons.wikimedia.org/wiki/File:Man_With_A_Movie_Camera_%28Dziga_Vertov%2C_1929%29.ogv) | eye 3985、bridge 774.8、street 1218.6、camera 82、city 731.6、car 498 |
 | [亚历山大·杜甫仁科《土地》1930](https://archive.org/details/1930-earth) | sky 115.6、field 80（视频轨时间） |
 | [谢尔盖·爱森斯坦《战舰波将金号》1925](https://commons.wikimedia.org/wiki/File:Броненосец_«Потёмкин»,_noaudio.ogv) | sailors 296.64、face 824、lion 3351.56、steps 3161 |
+| 让-吕克·戈达尔《精疲力尽》（*À bout de souffle*, 1960） | breathless 240.2（车内高频跳切片段，11.3 秒） |
+| 杨德昌《一一》（*Yi Yi*, 2000） | yiyi 9541.2（婷婷枕在婆婆膝上长镜头，13.4 秒） |
+| 费德里科·费里尼《八部半》（*8½*, 1963） | eighthalf 141.3（Criterion 开场云端凌空梦境，14.5 秒） |

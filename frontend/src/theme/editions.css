@@ -71,6 +71,12 @@ html[data-edition="film"] .shelf .import-bar .primary:enabled:hover { background
 .edition-track { display:flex; height:calc(var(--reel) - 2 * var(--perforation,13px)); width:max-content }
 .edition-track button { transform-origin:top left; flex:none; scale:none!important }
 .edition-track[data-playing=true] button[aria-pressed=false] { translate:0 calc(var(--growth) / 2); opacity:.63 }
+/* Bridge the vertical growth space and 6px seams so moving horizontally from an active preview
+   at any height lands directly on the adjacent slice without hitting empty band void and collapsing. */
+.edition-track[data-playing=true] button[aria-pressed=false]::after {
+  content:''; position:absolute; left:-3px; right:-3px;
+  top:calc(-0.55 * var(--growth) - 6px); bottom:calc(-0.55 * var(--growth) - 6px);
+}
 .edition-track[data-playing=true] + code { visibility:hidden }
 @media (prefers-reduced-motion:no-preference) {
   .edition-track button { transition:transform .35s cubic-bezier(.22,1,.36,1),translate .35s cubic-bezier(.22,1,.36,1),opacity .24s ease }
@@ -124,7 +130,7 @@ html[data-edition="film"] .edition-band .edition-track button {
 .study .edition-track small { display:none }
 html[data-edition="film"] .study .edition-band .edition-track button { min-width:9vw }
 [data-edition="film"] .edition-band { pointer-events:auto }
-.edition-track button video { position:absolute; inset:0; width:100%; height:100%; object-fit:fill; pointer-events:none }
+.edition-track button video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none }
 .edition-track button:is(:hover,:focus-visible) { outline:2px solid #fff; outline-offset:-4px }
 .edition-track small { text-align:left; white-space:normal; overflow-wrap:anywhere }
 .edition-band code { pointer-events:none }
@@ -606,4 +612,374 @@ html[data-edition="print"] .edition-band .sound-poster {
   18% { opacity:1; translate:0 -25%; scale:1 }
   57% { opacity:1; translate:38% -78%; scale:1.22 }
   73%,99% { opacity:0; translate:58% -122%; scale:1.32 }
+}
+
+/* ==========================================================================
+   电影艺术主题 · 复古实景 35mm 放映机按钮、单格换片台与装卷投映动效
+   ========================================================================== */
+html[data-edition="film"] .shelf .actions .projector-trigger {
+  display:inline-flex; align-items:center; gap:5px; height:40px; padding:2px 9px 2px 4px;
+  border-radius:6px!important; border:0!important; background:transparent!important;
+  color:#efe5cc; cursor:pointer; position:relative; overflow:visible;
+  transition:transform .22s cubic-bezier(.22,1,.36,1), filter .22s ease, color .22s ease;
+}
+html[data-edition="film"] .shelf .actions .projector-trigger::after {
+  content:''; position:absolute; inset:2px -2px; border-radius:8px; z-index:-1; opacity:0;
+  background:radial-gradient(ellipse at 36% 52%, rgba(246,232,194,.16) 0%, transparent 74%);
+  transition:opacity .25s ease;
+}
+html[data-edition="film"] .shelf .actions .projector-trigger:is(:hover,:focus-visible) {
+  background:transparent!important; color:#fff8e3; transform:translateY(-1px);
+  filter:drop-shadow(0 2px 10px rgba(246,232,194,.24));
+}
+html[data-edition="film"] .shelf .actions .projector-trigger:is(:hover,:focus-visible)::after {
+  opacity:1;
+}
+html[data-edition="film"] .shelf .actions .projector-trigger:focus-visible {
+  outline:1.5px solid rgba(240,226,190,.75); outline-offset:2px;
+}
+.projector-trigger-label {
+  font:600 13px/1 var(--font-editorial), var(--font-ui); letter-spacing:.12em;
+  color:inherit; white-space:nowrap; padding-top:2px;
+  text-shadow:0 1px 4px rgba(0,0,0,.75);
+}
+.projector-sculpture { display:block; flex:none; overflow:visible }
+.projector-sculpture .projector-reel { transform-box:fill-box; transform-origin:center }
+.projector-sculpture .proj-btn-beam { opacity:.22; transition:opacity .24s ease }
+.projector-trigger:is(:hover,:focus-visible) .projector-sculpture .proj-btn-beam { opacity:.88 }
+
+@media (prefers-reduced-motion:no-preference) {
+  html[data-edition="film"] .shelf .actions .projector-trigger:is(:hover,:focus-visible) .projector-reel {
+    animation:proj-reel-spin 1.25s linear infinite;
+  }
+  html[data-edition="film"] .shelf .actions .projector-trigger:is(:hover,:focus-visible) .proj-btn-gate,
+  html[data-edition="film"] .shelf .actions .projector-trigger:is(:hover,:focus-visible) .proj-btn-lens {
+    animation:proj-shutter-flicker .16s steps(2,end) infinite;
+  }
+  html[data-edition="film"] .shelf .actions .projector-trigger:is(:hover,:focus-visible) > svg {
+    animation:none!important;
+  }
+  [data-edition="film"] .edition-band.is-reel-loaded .edition-track {
+    animation:strip-aperture-flash .72s cubic-bezier(.22,1,.36,1);
+  }
+}
+@keyframes strip-aperture-flash {
+  0% { filter:brightness(2.2) contrast(1.3); opacity:.35 }
+  35% { filter:brightness(1.35) contrast(1.1); opacity:.92 }
+  100% { filter:none; opacity:1 }
+}
+
+.projector-backdrop {
+  position:fixed; inset:0; z-index:1200;
+  background:rgba(4,4,4,.84); backdrop-filter:blur(7px);
+  display:grid; place-items:center; padding:clamp(12px,2.6vw,28px);
+  animation:proj-fade-in .22s ease-out;
+}
+.projector-dialog {
+  width:min(940px,100%); max-height:min(88vh,780px);
+  background:linear-gradient(180deg,#181715 0%,#11100f 100%);
+  color:#f3eee2; border:1px solid rgba(239,229,204,.24);
+  border-radius:10px; box-shadow:0 30px 90px rgba(0,0,0,.78), 0 0 0 1px rgba(255,255,255,.04) inset;
+  display:flex; flex-direction:column; overflow:hidden; position:relative;
+}
+.projector-dialog::before,
+.projector-dialog::after {
+  content:''; position:absolute; left:0; right:0; height:6px; pointer-events:none; z-index:5;
+  background:repeating-linear-gradient(90deg,transparent 0 10px,rgba(239,229,204,.22) 10px 20px,transparent 20px 32px);
+}
+.projector-dialog::before { top:4px }
+.projector-dialog::after { bottom:4px }
+
+.projector-head {
+  display:flex; align-items:center; justify-content:space-between; gap:16px;
+  padding:20px 22px 14px; border-bottom:1px solid rgba(255,255,255,.09);
+}
+.projector-head-title { display:flex; align-items:center; gap:12px }
+.projector-head-title svg { color:#f0e2be; flex:none }
+.projector-head-title h2 { margin:0; font:700 17px/1.25 var(--font-ui); letter-spacing:.04em; color:#faf5e8 }
+.projector-head-title p { margin:3px 0 0; font:400 12.5px/1.35 var(--font-ui); color:#aaa395 }
+.projector-close {
+  width:34px; height:34px; border-radius:99px; border:1px solid rgba(255,255,255,.14);
+  background:rgba(255,255,255,.04); color:#e5dfd2; display:grid; place-items:center; cursor:pointer;
+}
+.projector-close:is(:hover,:focus-visible) { background:rgba(255,255,255,.14); color:#fff }
+
+/* Single-slot 35mm filmstrip editor inside the projector modal */
+.projector-slot-bar {
+  padding:12px 22px 14px; background:#0b0a09; border-bottom:1px solid rgba(255,255,255,.09);
+  display:flex; flex-direction:column; gap:9px;
+}
+.projector-slot-bar-head {
+  display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:22px;
+}
+.projector-slot-focus-label {
+  font:500 12.5px/1.3 var(--font-ui); color:#cfc7b8;
+}
+.projector-slot-focus-label strong { color:#f6e7be; font-weight:700 }
+.projector-slot-focus-label em { font-style:normal; color:#9e9688 }
+.projector-slot-undo {
+  padding:4px 10px; border-radius:99px; border:1px solid rgba(240,226,190,.35);
+  background:rgba(240,226,190,.08); color:#f3e5bf; font:500 11.5px/1 var(--font-ui); cursor:pointer;
+}
+.projector-slot-undo:is(:hover,:focus-visible) { background:rgba(240,226,190,.2); color:#fff }
+
+.projector-slot-strip {
+  display:flex; align-items:stretch; gap:6px; overflow-x:auto; padding:10px 6px;
+  background:#050504; border-radius:5px; position:relative; scrollbar-width:thin;
+  border:1px solid rgba(255,255,255,.08);
+  background-image:
+    repeating-linear-gradient(90deg,transparent 0 7px,rgba(232,223,200,.24) 7px 14px,transparent 14px 22px),
+    repeating-linear-gradient(90deg,transparent 0 7px,rgba(232,223,200,.24) 7px 14px,transparent 14px 22px);
+  background-size:100% 4px, 100% 4px;
+  background-position:0 3px, 0 calc(100% - 3px);
+  background-repeat:no-repeat;
+}
+.projector-slot-cell {
+  flex:0 0 88px; width:88px; padding:0; border-radius:4px; overflow:hidden; position:relative;
+  border:1.5px solid rgba(255,255,255,.14); background:#111; cursor:pointer;
+  display:flex; flex-direction:column; transition:border-color .16s ease, transform .16s ease, box-shadow .16s ease;
+}
+.projector-slot-cell img {
+  width:100%; height:52px; object-fit:cover; display:block; pointer-events:none;
+}
+.projector-slot-num {
+  position:absolute; left:4px; top:3px; padding:1px 4px; border-radius:2px;
+  background:rgba(0,0,0,.78); color:#e4dcc8; font:700 9.5px/1.2 var(--font-mono);
+}
+.projector-slot-dot {
+  position:absolute; right:5px; top:5px; width:7px; height:7px; border-radius:50%;
+  background:#f5c96b; box-shadow:0 0 0 2px rgba(0,0,0,.75);
+}
+.projector-slot-name {
+  padding:3px 4px; font:500 10px/1.2 var(--font-ui); color:#d8d1c2;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center; background:#151412;
+}
+.projector-slot-cell:is(:hover,:focus-visible) {
+  border-color:rgba(240,226,190,.65); transform:translateY(-1px);
+}
+.projector-slot-cell.is-focused {
+  border-color:#f6e7be; box-shadow:0 0 0 2px rgba(246,231,190,.35), 0 6px 16px rgba(0,0,0,.55);
+  transform:translateY(-2px);
+}
+.projector-slot-cell.is-focused .projector-slot-num {
+  background:#f6e7be; color:#141311;
+}
+.projector-slot-cell.is-focused .projector-slot-name {
+  background:#28241d; color:#fff5d8; font-weight:700;
+}
+.projector-slot-cell.is-pulsing {
+  animation:slot-splice-flash .55s cubic-bezier(.22,1,.36,1);
+}
+@keyframes slot-splice-flash {
+  0% { filter:brightness(2.1); transform:scale(1.06) translateY(-2px) }
+  100% { filter:none; transform:translateY(-2px) }
+}
+.proj-clip-check.is-used {
+  background:rgba(240,226,190,.18); border-color:rgba(240,226,190,.48); color:#f3e5bf;
+}
+
+.projector-body {
+  flex:1; overflow-y:auto; padding:16px 22px 20px; display:flex; flex-direction:column; gap:20px;
+}
+.projector-section-head {
+  display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:10px;
+}
+.projector-section-head h3 { margin:0; font:600 13.5px/1.3 var(--font-ui); color:#f2e7cc; letter-spacing:.03em }
+.projector-section-head span { font:400 11.5px/1 var(--font-ui); color:#968f82 }
+
+.projector-grid {
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(204px,1fr)); gap:12px;
+}
+.proj-clip-card {
+  display:flex; flex-direction:column; text-align:left; padding:0; cursor:pointer;
+  background:#1d1c19; border:1.5px solid rgba(255,255,255,.1); border-radius:6px;
+  overflow:hidden; color:inherit; transition:border-color .18s ease, transform .18s ease, box-shadow .18s ease;
+}
+.proj-clip-card:is(:hover,:focus-visible) {
+  border-color:rgba(240,226,190,.55); transform:translateY(-2px); box-shadow:0 10px 24px rgba(0,0,0,.45);
+}
+.proj-clip-card.is-selected {
+  border-color:#f0e2be; background:#24211b; box-shadow:0 0 0 1px rgba(240,226,190,.32), 0 8px 20px rgba(0,0,0,.4);
+}
+.proj-clip-thumb {
+  position:relative; display:block; width:100%; aspect-ratio:16/10; background:#070707; overflow:hidden;
+}
+.proj-clip-thumb img,
+.proj-clip-thumb video {
+  width:100%; height:100%; object-fit:cover; display:block; pointer-events:none;
+}
+.proj-clip-thumb video { position:absolute; inset:0 }
+.proj-badge-new {
+  position:absolute; left:7px; top:7px; padding:2px 6px; border-radius:3px;
+  background:rgba(16,15,13,.84); border:1px solid rgba(240,226,190,.6);
+  color:#f5e6c0; font:600 10px/1.2 var(--font-ui); letter-spacing:.03em;
+}
+.proj-clip-check {
+  position:absolute; right:7px; top:7px; min-width:24px; height:22px; padding:0 6px;
+  border-radius:99px; display:inline-flex; align-items:center; justify-content:center; gap:3px;
+  background:rgba(10,10,9,.72); border:1px solid rgba(255,255,255,.32); color:#e2ddd0;
+  font:700 11px/1 var(--font-mono);
+}
+.proj-clip-check i, .proj-clip-check em { font-style:normal }
+.proj-clip-card.is-selected .proj-clip-check {
+  background:#f0e2be; border-color:#f0e2be; color:#151411;
+}
+.proj-clip-meta {
+  padding:8px 10px 9px; display:flex; flex-direction:column; gap:2px;
+}
+.proj-clip-meta strong { font:600 13px/1.25 var(--font-ui); color:#f7f2e7 }
+.proj-clip-shot { font:500 11.5px/1.25 var(--font-ui); color:#d7ccb2 }
+.proj-clip-sub { font:400 10.5px/1.2 var(--font-ui); color:#968f82 }
+
+.projector-footer {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;
+  padding:14px 22px 18px; background:#100f0e; border-top:1px solid rgba(255,255,255,.1);
+}
+.projector-queue { display:flex; align-items:center; gap:10px; min-width:0; flex:1 }
+.projector-queue-count { font:500 12.5px/1 var(--font-ui); color:#c5beaf; white-space:nowrap }
+.projector-queue-count strong { color:#f5e6c0 }
+.projector-queue-strip {
+  display:flex; align-items:center; gap:3px; padding:4px 6px; border-radius:4px;
+  background:#070706; border:1px solid rgba(255,255,255,.12);
+}
+.projector-queue-strip img {
+  width:34px; height:22px; object-fit:cover; border-radius:2px; display:block;
+  border:1px solid rgba(255,255,255,.18);
+}
+.projector-queue-strip em { font:600 11px/1 var(--font-mono); color:#b9b1a2; padding:0 4px }
+.projector-notice { font:500 12px/1.2 var(--font-ui); color:#f2b880 }
+
+.projector-footer-actions { display:flex; align-items:center; gap:8px }
+.projector-btn-ghost {
+  display:inline-flex; align-items:center; gap:6px; height:36px; padding:0 14px;
+  border-radius:99px; border:1px solid rgba(255,255,255,.16); background:transparent;
+  color:#d8d1c2; font:500 12.5px/1 var(--font-ui); cursor:pointer;
+}
+.projector-btn-ghost:is(:hover,:focus-visible) { border-color:rgba(255,255,255,.4); color:#fff }
+.projector-btn-primary {
+  display:inline-flex; align-items:center; gap:7px; height:36px; padding:0 18px;
+  border-radius:99px; border:0; background:#f0e2be; color:#141311;
+  font:700 13px/1 var(--font-ui); letter-spacing:.03em; cursor:pointer;
+  box-shadow:0 4px 18px rgba(240,226,190,.28); transition:transform .16s ease, background .16s ease;
+}
+.projector-btn-primary:is(:hover,:focus-visible) { background:#fff3d6; transform:translateY(-1px) }
+
+/* Mechanical 35mm Reel-Loading & Projection Beam Stages */
+.projector-stage-screen {
+  min-height:360px; padding:42px 28px; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:26px; position:relative; overflow:hidden;
+  background:radial-gradient(circle at 50% 42%, #24211b 0%, #0d0c0b 72%);
+}
+.projector-boot-assembly {
+  position:relative; display:flex; align-items:center; justify-content:center;
+  width:min(540px,100%); height:168px;
+}
+.projector-boot-cartridge {
+  position:absolute; left:calc(50% - 148px); top:12px; width:46px; height:30px;
+  border-radius:4px; background:#2b2720; border:1.5px solid #f0e2be;
+  display:grid; place-items:center; color:#f7e8c2; font:700 10px/1 var(--font-mono);
+  box-shadow:0 6px 18px rgba(0,0,0,.6);
+  animation:proj-cartridge-drop .78s cubic-bezier(.22,1,.36,1) forwards;
+}
+.projector-rig { width:176px; height:124px; position:relative; z-index:2; flex:none }
+.projector-rig .rig-reel { transform-box:fill-box; transform-origin:center }
+.projector-rig.is-spinning .rig-reel-back { animation:proj-reel-spin 1.1s linear infinite }
+.projector-rig.is-spinning .rig-reel-front { animation:proj-reel-spin .85s linear infinite }
+.projector-rig.is-spinning .rig-gate-glow,
+.projector-rig.is-spinning .rig-lens-glow { animation:proj-shutter-flicker .16s steps(2,end) infinite }
+
+.projector-light-cone {
+  position:absolute; left:calc(50% + 66px); top:50%; translate:0 -50%;
+  width:210px; height:124px; pointer-events:none;
+  background:linear-gradient(90deg, rgba(252,240,204,.55) 0%, rgba(252,240,204,.16) 55%, transparent 100%);
+  clip-path:polygon(0 38%, 100% 0, 100% 100%, 0 62%);
+  transform-origin:left center;
+  animation:proj-beam-ignite .75s ease-out forwards;
+}
+
+.projector-thread-theater {
+  position:relative; display:flex; align-items:center; justify-content:center;
+  width:min(760px,100%); gap:0; min-height:200px;
+}
+.projector-feed-ribbon {
+  width:190px; height:64px; overflow:hidden; position:relative; margin-right:-24px; z-index:1;
+  background:#090908; border-block:6px solid #161513;
+  box-shadow:inset 0 0 0 1px rgba(240,226,190,.28);
+  mask-image:linear-gradient(90deg, transparent 0%, #000 18%, #000 84%, transparent 100%);
+}
+.projector-feed-ribbon::before,
+.projector-feed-ribbon::after {
+  content:''; position:absolute; left:0; right:0; height:4px; z-index:2;
+  background:repeating-linear-gradient(90deg,#090908 0 6px,#dfd5be 6px 13px,#090908 13px 18px);
+}
+.projector-feed-ribbon::before { top:-5px }
+.projector-feed-ribbon::after { bottom:-5px }
+.projector-feed-track {
+  display:flex; align-items:center; gap:4px; height:100%; padding:4px 6px; width:max-content;
+  animation:proj-ribbon-feed 1.35s cubic-bezier(.32,.04,.28,1) forwards;
+}
+.projector-feed-cell {
+  width:64px; height:44px; flex:none; border-radius:2px; overflow:hidden;
+  border:1px solid rgba(255,255,255,.28); background:#000;
+}
+.projector-feed-cell img { width:100%; height:100%; object-fit:cover; display:block }
+
+.projector-output-beam {
+  width:112px; height:172px; margin-left:-12px; margin-right:-14px; z-index:1; pointer-events:none;
+  background:linear-gradient(90deg, rgba(253,242,208,.62) 0%, rgba(253,242,208,.2) 68%, rgba(253,242,208,.04) 100%);
+  clip-path:polygon(0 41%, 100% 4%, 100% 96%, 0 59%);
+  transform-origin:left center;
+  animation:proj-beam-ignite .55s .25s both ease-out, proj-shutter-flicker .18s .65s infinite;
+}
+
+.projector-silver-screen {
+  position:relative; width:264px; aspect-ratio:16/10; border-radius:4px; overflow:hidden; z-index:2;
+  background:#090909; border:2px solid rgba(246,234,200,.72);
+  box-shadow:0 0 42px rgba(250,236,196,.24), 0 18px 40px rgba(0,0,0,.65);
+  animation:proj-screen-reveal .9s .32s both cubic-bezier(.22,1,.36,1);
+}
+.projector-silver-screen video { width:100%; height:100%; object-fit:cover; display:block }
+.projector-screen-gate {
+  position:absolute; left:8px; top:7px; padding:2px 6px; border-radius:2px;
+  background:rgba(0,0,0,.72); color:#f5e6c0; font:600 9.5px/1.2 var(--font-mono); letter-spacing:.08em;
+}
+.projector-screen-title {
+  position:absolute; left:0; right:0; bottom:0; padding:16px 10px 7px;
+  background:linear-gradient(transparent,rgba(0,0,0,.85));
+  color:#fff; font:600 12px/1.2 var(--font-ui);
+}
+
+.projector-stage-caption {
+  display:flex; flex-direction:column; align-items:center; gap:5px; text-align:center;
+}
+.projector-stage-caption strong { font:700 16px/1.3 var(--font-ui); letter-spacing:.06em; color:#f7ecd2 }
+.projector-stage-caption span { font:400 12.5px/1.3 var(--font-ui); color:#aba394 }
+
+@keyframes proj-fade-in { from { opacity:0 } to { opacity:1 } }
+@keyframes proj-reel-spin { to { transform:rotate(360deg) } }
+@keyframes proj-shutter-flicker { 0% { opacity:.82 } 100% { opacity:1 } }
+@keyframes proj-cartridge-drop {
+  0% { transform:translate(-34px,-26px) rotate(-14deg); opacity:0 }
+  25% { opacity:1 }
+  75% { transform:translate(58px,50px) rotate(0deg); opacity:1 }
+  100% { transform:translate(72px,56px) scale(.72); opacity:0 }
+}
+@keyframes proj-beam-ignite {
+  0% { transform:translateY(0) scaleX(.05); opacity:0 }
+  45% { opacity:.95 }
+  100% { transform:translateY(0) scaleX(1); opacity:1 }
+}
+@keyframes proj-ribbon-feed {
+  0% { transform:translateX(-110px) }
+  100% { transform:translateX(155px) }
+}
+@keyframes proj-screen-reveal {
+  0% { opacity:0; filter:brightness(2.4) blur(5px); transform:scale(.92) }
+  55% { opacity:1; filter:brightness(1.25) blur(0); transform:scale(1.01) }
+  100% { opacity:1; filter:none; transform:none }
+}
+@media (max-width:720px) {
+  .projector-thread-theater { flex-direction:column; gap:14px }
+  .projector-feed-ribbon { margin-right:0 }
+  .projector-output-beam { display:none }
 }

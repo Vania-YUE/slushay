@@ -156,7 +156,7 @@ describe('35mm film strip hover-to-play controller', () => {
     expect(rightEdge.targetLeft).toBeLessThanOrEqual(1360);
     expect(rightEdge.targetLeft + rightEdge.width).toBeGreaterThanOrEqual(1360);
 
-    // Shifted neighbor near left edge: expanded frame must still contain the cursor at x=520
+    // Shifted neighbor near left edge: expanded frame must keep generous cursor margin (>= 48px)
     const shiftedNeighbor = computeProjectionBounds({
       x: 150,
       offsetWidth: 150,
@@ -166,8 +166,42 @@ describe('35mm film strip hover-to-play controller', () => {
       pointerX: 520,
       bandLeft: 0,
     });
-    expect(shiftedNeighbor.targetLeft).toBeLessThanOrEqual(520);
-    expect(shiftedNeighbor.targetLeft + shiftedNeighbor.width).toBeGreaterThanOrEqual(520);
+    expect(shiftedNeighbor.targetLeft).toBeLessThanOrEqual(520 - 48);
+    expect(shiftedNeighbor.targetLeft + shiftedNeighbor.width).toBeGreaterThanOrEqual(520 + 48);
     expect(shiftedNeighbor.targetLeft + shiftedNeighbor.width).toBeLessThanOrEqual(1400);
+  });
+
+  it('prevents ping-pong re-entry after collapse while allowing intentional pointer movement to switch', () => {
+    let clock = 5000;
+    const onActivate = vi.fn();
+    const onStop = vi.fn();
+    const ctrl = createFilmHoverController({ now: () => clock, onActivate, onStop });
+
+    ctrl.onFramePointerEnter(0, 'mouse', 300, 140);
+    vi.advanceTimersByTime(FILM_HOVER_OPEN_MS);
+    expect(ctrl.getState().activeId).toBe(0);
+
+    // Leave active frame and let leave grace collapse it while pointer stays at (634, 140).
+    ctrl.onBandPointerMove('mouse', 634, 140);
+    ctrl.onFramePointerLeave(0, 'mouse');
+    clock += FILM_HOVER_LEAVE_MS;
+    vi.advanceTimersByTime(FILM_HOVER_LEAVE_MS);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(ctrl.getState().activeId).toBeNull();
+
+    // Collapsing frames slide underneath the stationary cursor at (634, 140) -> must be ignored!
+    clock += 60;
+    ctrl.onFramePointerEnter(2, 'mouse', 634, 140);
+    ctrl.onFramePointerEnter(3, 'mouse', 635, 140);
+    vi.advanceTimersByTime(FILM_HOVER_OPEN_MS + 50);
+    expect(onActivate).toHaveBeenCalledTimes(1);
+    expect(ctrl.getState().activeId).toBeNull();
+
+    // Intentional cursor movement (>= 8px) inside frame 3 arms and opens smoothly.
+    clock += 40;
+    ctrl.onFramePointerMove(3, 'mouse', 660, 140);
+    vi.advanceTimersByTime(FILM_HOVER_OPEN_MS);
+    expect(onActivate).toHaveBeenCalledTimes(2);
+    expect(ctrl.getState().activeId).toBe(3);
   });
 });

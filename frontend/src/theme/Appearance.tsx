@@ -1,9 +1,18 @@
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Palette } from 'lucide-react';
 import { preferences } from '../api/session';
+import {
+  buildTrackShots,
+  DEFAULT_FILM_REEL_IDS,
+  getReelPosterUrl,
+  getReelVideoUrl,
+  loadSavedFilmReel,
+  saveFilmReel,
+  type FilmClipId,
+} from './filmCatalog';
 import './editions.css';
 
-const editions = { classic: '经典', print: '苏联构成主义', film: '苏联黑白 35mm 电影' };
+const editions = { classic: '经典', print: '苏联构成主义', film: '电影艺术' };
 const filters = { auto: '跟随主题', original: '原色', vintage: '复古低饱和', mono: '黑白', warm: '暖胶片', duo: '双色' };
 type Edition = keyof typeof editions;
 type Filter = keyof typeof filters;
@@ -14,13 +23,27 @@ function saved<T extends string>(key: string, options: Record<T, string>, fallba
 }
 
 export const Appearance = createContext({
-  edition: 'classic' as Edition, filter: 'auto' as Filter,
-  choose: (_: Edition) => {}, changeFilter: (_: Filter) => {},
+  edition: 'classic' as Edition,
+  filter: 'auto' as Filter,
+  choose: (_: Edition) => {},
+  changeFilter: (_: Filter) => {},
+  filmReel: [...DEFAULT_FILM_REEL_IDS] as FilmClipId[],
+  setFilmReel: (_: FilmClipId[]) => {},
+  reelRevision: 0,
 });
 
 export function AppearanceProvider({ children, setDark }: { children: ReactNode; setDark: (dark: boolean) => void }) {
   const [edition, setEdition] = useState(() => saved<Edition>('studio_edition', editions, 'classic'));
   const [filter, changeFilter] = useState(() => saved<Filter>('studio_cover', filters, 'auto'));
+  const [filmReel, setFilmReelState] = useState<FilmClipId[]>(() => loadSavedFilmReel());
+  const [reelRevision, setReelRevision] = useState(0);
+
+  const setFilmReel = useCallback((next: FilmClipId[]) => {
+    const clean = saveFilmReel(next);
+    setFilmReelState(clean);
+    setReelRevision((rev) => rev + 1);
+  }, []);
+
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.edition = edition;
@@ -33,7 +56,11 @@ export function AppearanceProvider({ children, setDark }: { children: ReactNode;
       delete root.dataset.cover;
     };
   }, [edition, filter, setDark]);
-  return <Appearance.Provider value={{ edition, filter, choose: setEdition, changeFilter }}>{children}</Appearance.Provider>;
+  return (
+    <Appearance.Provider value={{ edition, filter, choose: setEdition, changeFilter, filmReel, setFilmReel, reelRevision }}>
+      {children}
+    </Appearance.Provider>
+  );
 }
 
 export function AppearanceButton({ className }: { className: string }) {
@@ -53,14 +80,6 @@ export function AppearanceButton({ className }: { className: string }) {
     </div>
   </>;
 }
-
-const films = [
-  'Человек с киноаппаратом · 1929', 'Земля · 1930', 'Броненосец Потёмкин · 1925',
-];
-const shots = [
-  ['eye', 0], ['sky', 1], ['sailors', 2], ['bridge', 0], ['face', 2], ['street', 0],
-  ['field', 1], ['camera', 0], ['lion', 2], ['city', 0], ['steps', 2], ['car', 0],
-] as const;
 
 export const FILM_HOVER_OPEN_MS = 150;
 export const FILM_HOVER_LEAVE_MS = 120;
@@ -84,7 +103,7 @@ export function computeProjectionBounds(input: {
   let targetLeft = Math.max(0, Math.min(x - extra / 2, maxLeft));
   if (pointerX !== undefined && Number.isFinite(pointerX)) {
     const px = pointerX - bandLeft;
-    const pad = Math.min(16, width * .1);
+    const pad = Math.min(56, width * .2);
     if (px > targetLeft + width - pad) {
       targetLeft = Math.max(0, Math.min(maxLeft, px - width + pad));
     } else if (px < targetLeft + pad) {
@@ -164,13 +183,35 @@ export function createFilmHoverController(options: {
     pendingId = null;
   };
 
-  const stop = () => {
+  const stop = (keepShiftGuard = false) => {
     clearTimers();
-    triggerPoint = null;
+    if (keepShiftGuard && activeSource === 'mouse' && Number.isFinite(lastPointer.x) && Number.isFinite(lastPointer.y)) {
+      triggerPoint = { x: lastPointer.x, y: lastPointer.y, until: now() + shiftGuardMs };
+    } else {
+      triggerPoint = null;
+    }
     activeId = null;
     activeSource = null;
     options.onStop();
   };
+
+  const armMouseOpen = (id: number) => {
+    if (pendingId === id && openTimer !== null) return;
+    if (openTimer !== null) {
+      clearTimeout(openTimer);
+      openTimer = null;
+    }
+    pendingId = id;
+    openTimer = setTimeout(() => {
+      openTimer = null;
+      if (pendingId !== id) return;
+      pendingId = null;
+      activateNow(id, 'mouse', lastPointer.x, lastPointer.y);
+    }, openDelayMs);
+  };
+
+  const isGuardedStationary = (x: number, y: number) =>
+    Boolean(triggerPoint && now() < triggerPoint.until && Math.hypot(x - triggerPoint.x, y - triggerPoint.y) < 8);
 
   const activateNow = (id: number, source: FilmPlaySource, x = lastPointer.x, y = lastPointer.y) => {
     clearTimers();
@@ -202,21 +243,22 @@ export function createFilmHoverController(options: {
         leaveTimer = null;
       }
       if (activeId === id) return;
-      // Ignore synthetic enter events fired while frames shift under a stationary cursor.
-      if (triggerPoint && now() < triggerPoint.until && Math.hypot(x - triggerPoint.x, y - triggerPoint.y) < 4) {
+      // Ignore synthetic enter events fired while frames expand, switch, or collapse under a stationary cursor.
+      if (isGuardedStationary(x, y)) {
         return;
       }
-      if (openTimer !== null) {
-        clearTimeout(openTimer);
-        openTimer = null;
+      armMouseOpen(id);
+    },
+    onFramePointerMove(id: number, pointerType: string, x: number, y: number) {
+      if (pointerType !== 'mouse') return;
+      lastPointer = { x, y, type: 'mouse' };
+      if (activeId === id) return;
+      if (isGuardedStationary(x, y)) return;
+      if (leaveTimer !== null) {
+        clearTimeout(leaveTimer);
+        leaveTimer = null;
       }
-      pendingId = id;
-      openTimer = setTimeout(() => {
-        openTimer = null;
-        if (pendingId !== id) return;
-        pendingId = null;
-        activateNow(id, 'mouse', lastPointer.x, lastPointer.y);
-      }, openDelayMs);
+      armMouseOpen(id);
     },
     onFramePointerLeave(id: number, pointerType: string) {
       if (pointerType !== 'mouse') return;
@@ -230,7 +272,7 @@ export function createFilmHoverController(options: {
         leaveTimer = setTimeout(() => {
           leaveTimer = null;
           if (activeId === id && pendingId === null) {
-            stop();
+            stop(true);
           }
         }, leaveDelayMs);
       }
@@ -268,13 +310,16 @@ export function createFilmHoverController(options: {
     onVideoError(id: number) {
       if (activeId === id) stop();
     },
-    reset: stop,
+    reset: () => stop(false),
     dispose: clearTimers,
   };
 }
 
 export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string }) {
+  const { filmReel, reelRevision } = useContext(Appearance);
+  const trackShots = useMemo(() => buildTrackShots(filmReel, 12), [filmReel]);
   const [playing, setPlaying] = useState<ReturnType<typeof projection> | null>(null);
+  const [flashLoad, setFlashLoad] = useState(false);
   const buttonsRef = useRef<Map<number, HTMLButtonElement>>(new Map());
   const controllerRef = useRef<ReturnType<typeof createFilmHoverController> | null>(null);
 
@@ -292,16 +337,26 @@ export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string
 
   useEffect(() => () => controller.dispose(), [controller]);
 
+  useEffect(() => {
+    controller.reset();
+    if (reelRevision === 0) return;
+    setFlashLoad(true);
+    const t = window.setTimeout(() => setFlashLoad(false), 760);
+    return () => window.clearTimeout(t);
+  }, [controller, reelRevision]);
+
   useLayoutEffect(() => {
     const reset = () => controller.reset();
     window.addEventListener('resize', reset);
     return () => window.removeEventListener('resize', reset);
   }, [controller]);
 
-  return <div className="edition-band" style={{ '--growth': (playing?.growth ?? 0) + 'px' } as CSSProperties}
+  const distinctShown = Math.min(3, filmReel.length);
+
+  return <div className={`edition-band ${flashLoad ? 'is-reel-loaded' : ''}`.trim()} style={{ '--growth': (playing?.growth ?? 0) + 'px' } as CSSProperties}
     onPointerMove={event => controller.onBandPointerMove(event.pointerType, event.clientX, event.clientY)}
     onPointerLeave={event => controller.onBandPointerLeave(event.pointerType)}>
-  <div className="edition-track" data-playing={!!playing}
+  <div key={reelRevision} className="edition-track" data-playing={!!playing}
     onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) {
         controller.onTrackBlur();
@@ -312,19 +367,20 @@ export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string
     }}
     onKeyDown={event => { if (event.key === 'Escape') controller.onEscape(); }}>
     {[0, 1].map(copy => <div key={copy}>
-      {shots.map(([name, film], index) => {
-        const id = copy * shots.length + index;
+      {trackShots.map((clip, index) => {
+        const id = copy * trackShots.length + index;
         const active = id === playing?.index;
-        return <button type="button" key={name} tabIndex={copy ? -1 : 0}
+        return <button type="button" key={`${clip.id}-${index}`} tabIndex={copy ? -1 : 0}
           ref={el => {
             if (el) buttonsRef.current.set(id, el);
             else buttonsRef.current.delete(id);
           }}
-          aria-label={`${active ? '停止' : '播放'} ${films[film]} · 镜头 ${index + 1}`}
+          data-clip-id={clip.id}
+          aria-label={`${active ? '停止' : '播放'} ${clip.filmTitle}（${clip.shotTitle}）· 镜头 ${index + 1}`}
           aria-pressed={active}
           style={{
             transform: playing ? `translateX(${(id > playing.index ? playing.extra : 0) - playing.shift}px) scale(${active ? playing.scale : 1}, ${active ? playing.heightScale : 1})` : undefined,
-            backgroundImage: `url("${new URL(`./reels/${name}.webp`, import.meta.url).href}")` }}
+            backgroundImage: `url("${getReelPosterUrl(clip.id)}")` }}
           onFocus={event => {
             if (event.currentTarget.matches(':focus-visible')) {
               event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -332,12 +388,13 @@ export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string
           }}
           onPointerDown={event => controller.onPointerDown(event.pointerType, event.clientX, event.clientY)}
           onPointerEnter={event => controller.onFramePointerEnter(id, event.pointerType, event.clientX, event.clientY)}
+          onPointerMove={event => controller.onFramePointerMove(id, event.pointerType, event.clientX, event.clientY)}
           onPointerLeave={event => controller.onFramePointerLeave(id, event.pointerType)}
           onClick={event => controller.onFrameClick(id, event.detail, event.clientX, event.clientY)}>
           {active && <video muted playsInline autoPlay loop aria-hidden="true"
-            src={new URL(`./reels/${name}.mp4`, import.meta.url).href}
+            src={getReelVideoUrl(clip.id)}
             onError={() => controller.onVideoError(id)} />}
-          {index < 3 && !active && <small>{films[film]}</small>}
+          {index < distinctShown && !active && <small>{clip.filmTitle} · {clip.year}</small>}
         </button>;
       })}
     </div>)}

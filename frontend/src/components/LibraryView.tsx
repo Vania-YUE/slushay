@@ -8,6 +8,7 @@ import { ThemeToggleButton } from './ThemeToggleButton';
 import { UpdateHeaderPill } from './UpdateBanner';
 import { RailLiteraryCompanion } from './railCompanion/RailLiteraryCompanion';
 import { Appearance, EditionBand } from '../theme/Appearance';
+import { FilmProjectorButton } from '../theme/FilmProjectorModal';
 import { HorizonPixelFrieze } from './horizonFrieze/HorizonPixelFrieze';
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -757,6 +758,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               )}
             </div>
+            <FilmProjectorButton />
             <ThemeToggleButton
               dark={dark}
               onToggle={onToggleDark}
