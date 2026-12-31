@@ -7,7 +7,8 @@ import { StudioTabs, Toast } from './Studio';
 import { ThemeToggleButton } from './ThemeToggleButton';
 import { UpdateHeaderPill } from './UpdateBanner';
 import { RailLiteraryCompanion } from './railCompanion/RailLiteraryCompanion';
-import { Appearance, EditionBand } from '../theme/Appearance';
+import { PosterRotation } from '../theme/PosterRotation';
+import { Appearance, EditionBand, PaperLetters } from '../theme/Appearance';
 import { FilmProjectorButton } from '../theme/FilmProjectorModal';
 import { HorizonPixelFrieze } from './horizonFrieze/HorizonPixelFrieze';
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -775,6 +776,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       </header>
 
+      {edition === 'print' && <PosterRotation letters={<PaperLetters />} />}
       <main className="shelf-inner">
         <nav className="home-tabs" aria-label="首页视图切换">
           <button
@@ -799,7 +801,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             我的书架
             {items.length > 0 && <span className="tab-count">{items.length}</span>}
           </button>
-          {edition === 'classic' ? <HorizonPixelFrieze /> : <EditionBand />}
+          {edition === 'classic' ? <HorizonPixelFrieze /> : edition === 'film' && <EditionBand />}
         </nav>
 
         {error && (

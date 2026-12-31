@@ -10,3 +10,9 @@
 - Й — [Плакат «ЦПКиО зимой».jpg](https://commons.wikimedia.org/wiki/File:%D0%9F%D0%BB%D0%B0%D0%BA%D0%B0%D1%82_%C2%AB%D0%A6%D0%9F%D0%9A%D0%B8%D0%9E_%D0%B7%D0%B8%D0%BC%D0%BE%D0%B9%C2%BB.jpg) · ЗИМОЙ
 
 左侧人像来自用户提供的《Книги》海报，右侧人像取自上列《Рейс мистера Ллойда》。
+
+## 首页轮换海报
+
+- red、red-left、red-right、red-tip、worker 采用 [利西茨基《红楔》](https://commons.wikimedia.org/wiki/File:Klinom_Krasnim_by_El_Lisitskiy_(1920).jpg) 和上列 У 对应的克鲁齐斯海报。
+- ice、ice-left、ice-right、skater 取自上列 Й 的冬季公园海报。
+- air、air-left、air-right、plane 取自上列 Л 的航空海报。飞机剪影也用于第一幅红楔构图。

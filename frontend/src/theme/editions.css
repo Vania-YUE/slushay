@@ -91,13 +91,8 @@ html[data-edition="film"] .shelf .import-bar .primary:enabled:hover { background
 
 /* Letterpress */
 [data-edition="print"] .shelf { isolation:isolate }
-[data-edition="print"] .shelf::before {
-  content:'СЛУШАЙ'; position:fixed; inset:0 -10%; z-index:-1; pointer-events:none;
-  font:900 24vw/1 'Arial Black',sans-serif; letter-spacing:-.095em; color:#24100d29;
-  display:grid; place-items:center;
-  background:linear-gradient(128deg,#ce241b 16%,transparent 16% 17%,#191614 17% 19%,transparent 19% 68%,#ce241b 68% 83%,#171513 83% 90%,#ce241b 90%);
-}
-[data-edition="print"] .shelf main.shelf-inner { background:#f4efe6ef; padding:0 clamp(8px,1.5vw,24px) 24px; border:2px solid #161310; margin-top:14px }
+[data-edition="print"] .shelf main.shelf-inner { background:#f4efe6; padding:0 clamp(8px,1.5vw,24px) 24px; border:2px solid #161310; margin-top:0 }
+[data-edition="print"] .shelf .home-tabs { margin-top:8px; gap:12px }
 [data-edition="print"] .edition-band { background:#171513; color:#fff2db }
 [data-edition="print"] .shelf .home-tabs > button { border:2px solid; color:#181615; font-family:var(--font-ui) }
 [data-edition="print"] .shelf .home-tabs > button[aria-pressed=true] { background:#171513!important; color:white; box-shadow:4px 4px #c62828; border-color:#171513 }
@@ -115,12 +110,18 @@ html[data-edition="film"] .shelf .import-bar .primary:enabled:hover { background
 [data-edition="print"] .study-keys { background:var(--bg-page) }
 
 /* 35 mm contact print. Original 1925–1930 stills, see archive/SOURCES.md. */
-[data-edition="film"] { --holes:repeating-linear-gradient(90deg,#0a0a0a 0 7px,#c8c6bf 7px 17px,#0a0a0a 17px 25px) }
-[data-edition="film"] .edition-band { background:#060606; padding-block:13px }
-[data-edition="film"] .edition-band::before, [data-edition="film"] .edition-band::after {
-  content:''; position:absolute; inset:3px 0 auto; height:6px; background:var(--holes);
+[data-edition="film"] .edition-band { background:#100e0c; padding-block:13px }
+.edition-track > div { position:relative }
+.edition-track > div::before,.edition-track > div::after {
+  content:''; position:absolute; left:0; width:100%; height:var(--perforation,13px);
+  pointer-events:none; background:url('./perforation.svg') repeat-x center left;
+  background-size:calc(100% / var(--holes)) 100%;
 }
-[data-edition="film"] .edition-band::after { top:auto; bottom:3px }
+.edition-track > div::before { bottom:100% }
+.edition-track > div::after { top:calc(100% + var(--growth)) }
+@media(prefers-reduced-motion:no-preference) {
+  .edition-track > div::after { transition:top .35s cubic-bezier(.22,1,.36,1) }
+}
 html[data-edition="film"] .edition-band .edition-track button {
   display:flex; align-items:end; justify-content:start; height:100%; aspect-ratio:1.46;
   padding:0; border-radius:0; min-width:0; cursor:pointer; background-position:center; background-size:cover;
@@ -153,7 +154,6 @@ html[data-edition="film"] .study .edition-band .edition-track button { min-width
 .edition-band code { position:absolute; right:0; bottom:13px; background:#080808; color:#eee; padding:3px 9px; font:12px/1.4 var(--font-mono) }
 [data-edition="film"] .study .edition-band { padding-block:6px }
 [data-edition="film"] .study .edition-band code { bottom:6px; padding:2px 7px; font-size:11px }
-[data-edition="film"] .study .edition-band::before, [data-edition="film"] .study .edition-band::after { height:3px }
 [data-edition="film"] .shelf .home-tabs > button {
   flex:1; min-height:48px; font-size:18px; letter-spacing:.1em; isolation:isolate; overflow:hidden;
   color:white; background:#080808!important; border:0; border-radius:40px; text-shadow:0 1px 4px black;
@@ -195,13 +195,11 @@ html[data-edition="film"] .study .edition-band .edition-track button { min-width
 @media (prefers-reduced-motion:no-preference) {
   .edition-track > div { animation:feed 55s linear infinite }
   [data-edition="film"] .edition-track > div { animation-direction:reverse; animation-duration:80s }
-  [data-edition="print"] .shelf::before { animation:press-run 30s ease-in-out infinite alternate }
   .brand[data-writing=true] .edition-logo path { animation:brush 3.4s infinite; stroke-dasharray:1 1.1 }
   [data-edition="film"] .brand[data-writing=true] .edition-logo span { animation:intertitle 3.4s infinite }
   [data-edition="film"] body::after { animation:exposure .72s steps(1,end) infinite }
 }
 @keyframes feed { to { transform:translateX(-100%) } }
-@keyframes press-run { to { transform:translateX(6%) } }
 @keyframes intertitle {
   0%,100% { transform:scale(.82); opacity:.35 }
   10% { transform:scale(1.08); background:#f8f4ea; color:black; opacity:1 }

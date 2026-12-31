@@ -384,6 +384,7 @@ export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string
     onPointerMove={event => controller.onBandPointerMove(event.pointerType, event.clientX, event.clientY)}
     onPointerLeave={event => controller.onBandPointerLeave(event.pointerType)}>
   <div key={reelRevision} className="edition-track" data-playing={!!playing}
+    style={{ '--holes': trackShots.length * 4 } as CSSProperties}
     onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) {
         controller.onTrackBlur();
