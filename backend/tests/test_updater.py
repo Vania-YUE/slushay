@@ -28,8 +28,10 @@ def isolated_update_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     updater._CACHE["patch_manifest_url"] = ""
     updater._CACHE["patch_manifest"] = None
     updater._CACHE["patch_manifest_fetched_at"] = 0.0
+    updater._PENDING.clear()
     updater._set_job_state("idle", 0, target_version="", message="", error="")
     yield db_file
+    updater._PENDING.clear()
     updater._set_job_state("idle", 0, target_version="", message="", error="")
 
 
@@ -1055,3 +1057,51 @@ def test_windows_updater_waits_when_release_only_has_macos_assets(
     assert st["update_available"] is False
     assert st["can_auto_update"] is True
     assert st["message"] == ""
+
+
+def test_git_source_update_transitions_to_ready_and_triggers_real_restart(
+    isolated_update_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    assert updater._detect_git_source_bind(["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8769"]) == ("127.0.0.1", 8769)
+    assert updater._detect_git_source_bind(["python", "-c", "uvicorn.run('app.main:app',host='127.0.0.1',port=8770)"]) == ("127.0.0.1", 8770)
+    assert updater._detect_git_source_bind(["uvicorn", "--host=evil.com", "--port=99999"]) == ("127.0.0.1", 8765)
+
+    monkeypatch.setenv("SLUSHAY_INSTALL_MODE", "git_source")
+    monkeypatch.setenv("SLUSHAY_APP_VERSION", "1.0.25")
+
+    class _FakeCompleted:
+        def __init__(self, stdout: str = ""):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    def _fake_run_cmd(args, cwd, timeout=180):
+        if args[:2] == ["git", "status"]:
+            return _FakeCompleted("")
+        if args[:2] == ["git", "rev-parse"]:
+            return _FakeCompleted("aaaa111")
+        return _FakeCompleted("")
+
+    monkeypatch.setattr(updater, "_run_cmd", _fake_run_cmd)
+    import threading
+    restarted = threading.Event()
+    captured: list[dict] = []
+
+    def _fake_launch(**kw):
+        captured.append(kw)
+        restarted.set()
+
+    monkeypatch.setattr(updater, "_launch_git_source_restart_helper", _fake_launch)
+
+    updater._run_git_source_update({"latest_version": "1.0.27", "install_mode": "git_source"})
+    snap = updater._get_job_snapshot()
+    assert snap["state"] == "ready"
+    assert snap["target_version"] == "1.0.27"
+
+    client = TestClient(app)
+    resp = client.post("/api/system/update/apply?restart=true")
+    assert resp.status_code == 200
+    assert resp.json()["state"] == "restarting"
+    assert restarted.wait(3.0)
+    assert len(captured) == 1
+    assert captured[0]["port"] == 8765

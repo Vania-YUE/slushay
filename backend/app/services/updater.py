@@ -1309,6 +1309,108 @@ def _run_cmd(args: list[str], cwd: Path, timeout: int = 300) -> subprocess.Compl
     return subprocess.run(args, **kwargs)
 
 
+def _detect_git_source_bind(argv: list[str] | None = None) -> tuple[str, int]:
+    args = list(sys.argv if argv is None else argv)
+    host = "127.0.0.1"
+    port = 8765
+    for idx, token in enumerate(args):
+        if token == "--host" and idx + 1 < len(args):
+            host = args[idx + 1].strip() or host
+        elif token.startswith("--host="):
+            host = token.split("=", 1)[1].strip() or host
+        elif token in ("--port", "-p") and idx + 1 < len(args):
+            raw = args[idx + 1].strip()
+            if raw.isdigit() and 1024 <= int(raw) <= 65535:
+                port = int(raw)
+        elif token.startswith("--port="):
+            raw = token.split("=", 1)[1].strip()
+            if raw.isdigit() and 1024 <= int(raw) <= 65535:
+                port = int(raw)
+        else:
+            m = re.search(r"\bport\s*=\s*(\d{2,5})\b", token)
+            if m and 1024 <= int(m.group(1)) <= 65535:
+                port = int(m.group(1))
+    if host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+        host = "127.0.0.1"
+    return host, port
+
+
+_GIT_SOURCE_RESTART_SCRIPT = """
+import os, signal, socket, subprocess, sys, time
+old_pid = int(sys.argv[1])
+backend_dir = sys.argv[2]
+python_exe = sys.argv[3]
+host = sys.argv[4]
+port = int(sys.argv[5])
+time.sleep(0.4)
+if sys.platform == "win32":
+    subprocess.run(["taskkill", "/PID", str(old_pid), "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+else:
+    try:
+        os.kill(old_pid, signal.SIGTERM)
+    except OSError:
+        pass
+deadline = time.monotonic() + 8.0
+while time.monotonic() < deadline:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind((host if host != "::1" else "127.0.0.1", port))
+            break
+        except OSError:
+            time.sleep(0.2)
+cmd = [python_exe, "-m", "uvicorn", "app.main:app", "--host", host, "--port", str(port)]
+kwargs = {"cwd": backend_dir, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL}
+if sys.platform == "win32":
+    kwargs["creationflags"] = (
+        getattr(subprocess, "DETACHED_PROCESS", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    )
+else:
+    kwargs["start_new_session"] = True
+subprocess.Popen(cmd, **kwargs)
+""".strip()
+
+
+def _launch_git_source_restart_helper(*, pid: int, backend_dir: Path, python_exe: str, host: str, port: int) -> None:
+    cmd = [python_exe, "-c", _GIT_SOURCE_RESTART_SCRIPT, str(pid), str(backend_dir), python_exe, host, str(port)]
+    kwargs: dict[str, Any] = {
+        "cwd": str(backend_dir),
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "stdin": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen(cmd, **kwargs)
+
+
+def _run_ready_git_source_restart() -> None:
+    try:
+        time.sleep(0.35)
+        try:
+            from app.db import checkpoint_db
+            checkpoint_db()
+        except Exception:
+            pass
+        host, port = _detect_git_source_bind()
+        _launch_git_source_restart_helper(
+            pid=os.getpid(),
+            backend_dir=ROOT_DIR / "backend",
+            python_exe=sys.executable,
+            host=host,
+            port=port,
+        )
+    except Exception as exc:
+        _set_job_state("error", 0, message="", error=f"自动重启本地服务失败：{exc}")
+
+
 def _run_git_source_update(status: dict[str, Any]) -> None:
     target_ver = status["latest_version"]
     try:
@@ -1352,7 +1454,10 @@ def _run_git_source_update(status: dict[str, Any]) -> None:
             if build.returncode != 0:
                 raise RuntimeError(f"前端构建失败：{(build.stderr or build.stdout).strip()[:160]}")
 
-        _set_job_state("done", 100, message=f"源码已更新至 v{target_ver}，请重启本地服务并刷新页面。")
+        with _STATE_LOCK:
+            _PENDING.pop("_local_patch_path", None)
+            _PENDING["_git_source_ready"] = True
+        _set_job_state("ready", 92, target_version=target_ver, message=f"源码已更新至 v{target_ver}，点击「立即重启」重启本地服务并自动刷新。")
     except Exception as exc:
         _set_job_state("error", 0, message="", error=str(exc) or "源码自动更新失败")
 
@@ -1364,6 +1469,7 @@ def start_update(*, force_refresh: bool = False, restart: bool = False) -> dict[
             with _STATE_LOCK:
                 pending_snapshot = dict(_PENDING)
             is_local_patch = bool(pending_snapshot.get("_local_patch_path"))
+            is_git_source = bool(pending_snapshot.get("_git_source_ready"))
             _set_job_state("restarting", 92, message="正在准备重启…")
             response = public_update_status(force=False)
             if is_local_patch:
@@ -1372,6 +1478,12 @@ def start_update(*, force_refresh: bool = False, restart: bool = False) -> dict[
                     args=(pending_snapshot,),
                     daemon=True,
                     name="slushay-local-patch-updater",
+                ).start()
+            elif is_git_source:
+                threading.Thread(
+                    target=_run_ready_git_source_restart,
+                    daemon=True,
+                    name="slushay-git-source-restart",
                 ).start()
             else:
                 _RESTART.set()
