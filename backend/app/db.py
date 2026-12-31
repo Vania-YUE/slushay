@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
+import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,12 +16,563 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = ROOT_DIR / "data" / "slushay.db"
 
 
-def get_db_path() -> Path:
+def get_user_data_root() -> Path:
+    override = os.environ.get("SLUSHAY_USER_DATA_DIR", "").strip()
+    if override:
+        return Path(override)
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            return Path(local_app_data) / "Slushay"
+        return Path.home() / ".slushay"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Slushay"
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    base = Path(xdg) if xdg else (Path.home() / ".local" / "share")
+    return base / "slushay"
+
+
+def resolve_db_path() -> tuple[Path, str]:
     raw = os.environ.get("SLUSHAY_DB_PATH", "").strip()
-    if not raw:
-        return DEFAULT_DB_PATH
-    p = Path(raw)
-    return p if p.is_absolute() else (ROOT_DIR / p)
+    if raw:
+        p = Path(raw)
+        return (p if p.is_absolute() else (ROOT_DIR / p)), "env"
+    if os.environ.get("SLUSHAY_USER_DATA_DIR", "").strip():
+        return get_user_data_root() / "data" / "slushay.db", "user_data"
+    if (
+        Path("/.dockerenv").exists()
+        or os.environ.get("SLUSHAY_IN_DOCKER") == "1"
+        or os.environ.get("PYTEST_CURRENT_TEST")
+    ):
+        return DEFAULT_DB_PATH, "repo_local"
+    return get_user_data_root() / "data" / "slushay.db", "user_data"
+
+
+def get_db_path() -> Path:
+    return resolve_db_path()[0]
+
+
+def get_db_instance_id(db_path: Path | None = None) -> str:
+    path = db_path or get_db_path()
+    real = os.path.normcase(os.path.realpath(str(path)))
+    return hashlib.sha256(real.encode("utf-8")).hexdigest()[:16]
+
+
+def checkpoint_db(db_path: Path | None = None) -> bool:
+    path = db_path or get_db_path()
+    if not path.exists():
+        return False
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(path), timeout=10.0)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        return True
+    except sqlite3.Error:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def snapshot_db(db_path: Path | None = None, label: str = "manual") -> Path | None:
+    path = db_path or get_db_path()
+    if not path.exists():
+        return None
+    folder = path.parent / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    safe_label = "".join(c if c.isalnum() or c in "-_." else "_" for c in (label or "manual")).strip("_") or "manual"
+    dest = folder / f"{path.stem}-{safe_label}-{datetime.now():%Y%m%d-%H%M%S-%f}.db"
+    src = sqlite3.connect(str(path), timeout=30.0)
+    dst = sqlite3.connect(str(dest), timeout=30.0)
+    try:
+        src.backup(dst)
+        if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError("Backup verification failed")
+    except Exception:
+        dst.close()
+        src.close()
+        dest.unlink(missing_ok=True)
+        raise
+    else:
+        dst.close()
+        src.close()
+    return dest
+
+
+def _norm_realpath(path: Path) -> str:
+    return os.path.normcase(os.path.realpath(str(path)))
+
+
+def _video_identity_key(row: sqlite3.Row | dict[str, Any], cols: set[str]) -> tuple[str, str, str]:
+    lang = str(row["language_code"] or "ru").strip().lower() if "language_code" in cols else "ru"
+    platform = (str(row["source_platform"] or "youtube").strip().lower() if "source_platform" in cols else "youtube") or "youtube"
+    source_id = (str(row["source_id"] or "").strip() if "source_id" in cols else "") or str(row["youtube_id"] or "").strip()
+    return (platform, source_id, lang)
+
+
+def _summarize_local_db(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "videos" not in tables:
+            return None
+        v_cols = {r["name"] for r in conn.execute("PRAGMA table_info(videos)")}
+        rows = conn.execute("SELECT * FROM videos").fetchall()
+        keys: set[tuple[str, str, str]] = set()
+        non_fixture_keys: set[tuple[str, str, str]] = set()
+        for r in rows:
+            k = _video_identity_key(r, v_cols)
+            keys.add(k)
+            if (r["channel"] or "") != "Слушай Built-in Fixture":
+                non_fixture_keys.add(k)
+        corpus_count = (
+            int(conn.execute("SELECT COUNT(*) FROM corpus_items").fetchone()[0])
+            if "corpus_items" in tables
+            else 0
+        )
+        st = path.stat()
+        return {
+            "path": str(path.resolve()),
+            "video_count": len(rows),
+            "non_fixture_video_count": len(non_fixture_keys),
+            "corpus_count": corpus_count,
+            "size_bytes": st.st_size,
+            "updated_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+            "_video_keys": keys,
+            "_non_fixture_keys": non_fixture_keys,
+        }
+    except sqlite3.Error:
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _copy_sqlite_atomic(src_path: Path, dst_path: Path) -> None:
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst_path.parent / f".{dst_path.name}.adopt.{os.getpid()}.tmp"
+    src = sqlite3.connect(str(src_path), timeout=30.0)
+    dst = sqlite3.connect(str(tmp_path), timeout=30.0)
+    try:
+        src.backup(dst)
+        if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError("SQLite backup verification failed")
+        dst.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    except Exception:
+        dst.close()
+        src.close()
+        tmp_path.unlink(missing_ok=True)
+        raise
+    else:
+        dst.close()
+        src.close()
+    for suffix in ("-wal", "-shm"):
+        stale = dst_path.parent / (dst_path.name + suffix)
+        stale.unlink(missing_ok=True)
+    os.replace(str(tmp_path), str(dst_path))
+
+
+def _auto_adopt_legacy_repo_db(target_path: Path) -> bool:
+    """When switching to the canonical user data DB, auto-adopt an existing repo-local DB
+    if the user DB does not exist yet or contains no user-created content."""
+    if _norm_realpath(target_path) == _norm_realpath(DEFAULT_DB_PATH):
+        return False
+    legacy = _summarize_local_db(DEFAULT_DB_PATH)
+    if not legacy or (legacy["non_fixture_video_count"] == 0 and legacy["corpus_count"] == 0):
+        return False
+    if target_path.exists():
+        current = _summarize_local_db(target_path)
+        if current and (current["non_fixture_video_count"] > 0 or current["corpus_count"] > 0):
+            return False
+        snapshot_db(target_path, label="pre-adopt")
+    _copy_sqlite_atomic(DEFAULT_DB_PATH, target_path)
+    return True
+
+
+def ensure_daily_snapshot(db_path: Path | None = None, keep_days: int = 5) -> Path | None:
+    path = db_path or get_db_path()
+    summary = _summarize_local_db(path)
+    if not summary or (summary["video_count"] == 0 and summary["corpus_count"] == 0):
+        return None
+    folder = path.parent / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"auto-{datetime.now():%Y%m%d}.db"
+    if dest.exists():
+        return None
+    _copy_sqlite_atomic(path, dest)
+    autos = sorted(folder.glob("auto-*.db"), key=lambda p: p.name, reverse=True)
+    for stale in autos[max(1, keep_days):]:
+        stale.unlink(missing_ok=True)
+    return dest
+
+
+def detect_alternate_local_dbs(active_db: Path | None = None) -> list[dict[str, Any]]:
+    active = active_db or get_db_path()
+    active_norm = _norm_realpath(active)
+    active_summary = _summarize_local_db(active)
+    active_keys = active_summary["_video_keys"] if active_summary else set()
+
+    candidates = [
+        DEFAULT_DB_PATH,
+        DEFAULT_DB_PATH.parent / "desktop-copy.db",
+        get_user_data_root() / "data" / "slushay.db",
+    ]
+    seen = {active_norm}
+    results: list[dict[str, Any]] = []
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        norm = _norm_realpath(cand)
+        if norm in seen:
+            continue
+        seen.add(norm)
+        info = _summarize_local_db(cand)
+        if not info or (info["video_count"] == 0 and info["corpus_count"] == 0):
+            continue
+        missing = len(info["_non_fixture_keys"] - active_keys)
+        results.append(
+            {
+                "path": info["path"],
+                "video_count": info["video_count"],
+                "non_fixture_video_count": info["non_fixture_video_count"],
+                "missing_video_count": missing,
+                "corpus_count": info["corpus_count"],
+                "size_bytes": info["size_bytes"],
+                "updated_at": info["updated_at"],
+            }
+        )
+    results.sort(key=lambda r: (r["missing_video_count"], r["video_count"]), reverse=True)
+    return results
+
+
+def merge_local_db(source_path: Path, target_path: Path | None = None) -> dict[str, Any]:
+    """Non-destructively merge videos, subtitles, lemmas, corpus, notes, and overrides
+    from another local Slushay SQLite database into target_path."""
+    target = target_path or get_db_path()
+    if not source_path.is_file():
+        raise ValueError("源数据库文件不存在")
+    if _norm_realpath(source_path) == _norm_realpath(target):
+        raise ValueError("源数据库与当前数据库相同")
+
+    backup = snapshot_db(target, label="pre-merge") if target.exists() else None
+
+    src = sqlite3.connect(f"file:{source_path.resolve()}?mode=ro", uri=True, timeout=30.0)
+    src.row_factory = sqlite3.Row
+    try:
+        src_tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "videos" not in src_tables:
+            raise ValueError("源文件不是有效的 Slushay 数据库")
+
+        imported_videos = 0
+        skipped_videos = 0
+        imported_corpus = 0
+
+        with get_conn(target) as dst:
+            dst.execute("BEGIN IMMEDIATE")
+            existing_videos = dst.execute("SELECT * FROM videos").fetchall()
+            dst_v_cols = {c["name"] for c in dst.execute("PRAGMA main.table_info(videos)")}
+            existing_keys = {_video_identity_key(r, dst_v_cols) for r in existing_videos}
+            existing_fixture_titles = {
+                (r["title"], r["language_code"])
+                for r in existing_videos
+                if (r["channel"] or "") == "Слушай Built-in Fixture"
+            }
+
+            def _cols(conn_obj: sqlite3.Connection, table: str, main_prefix: bool = False) -> set[str]:
+                prefix = "main." if main_prefix else ""
+                return {c["name"] for c in conn_obj.execute(f"PRAGMA {prefix}table_info({table})")}
+
+            # 1. Videos
+            src_v_cols = _cols(src, "videos")
+            common_v_cols = sorted((src_v_cols & dst_v_cols) - {"id", "user_id"})
+            vid_map: dict[int, int] = {}
+            for row in src.execute("SELECT * FROM videos ORDER BY id").fetchall():
+                key = _video_identity_key(row, src_v_cols)
+                is_fixture = (row["channel"] or "") == "Слушай Built-in Fixture"
+                lang = (row["language_code"] if "language_code" in src_v_cols else "ru") or "ru"
+                if key in existing_keys or (is_fixture and (row["title"], lang) in existing_fixture_titles):
+                    skipped_videos += 1
+                    continue
+                vals = []
+                for col in common_v_cols:
+                    val = row[col]
+                    if col == "caption_job":
+                        val = ""
+                    elif col == "source_platform" and not val:
+                        val = "youtube"
+                    elif col == "source_id" and not val:
+                        val = row["youtube_id"]
+                    vals.append(val)
+                placeholders = ",".join("?" for _ in common_v_cols)
+                cur = dst.execute(
+                    f"INSERT INTO main.videos ({','.join(common_v_cols)}) VALUES ({placeholders})",
+                    vals,
+                )
+                vid_map[int(row["id"])] = int(cur.lastrowid)
+                existing_keys.add(key)
+                imported_videos += 1
+
+            # 2. Lemmas (dedupe by (language_code, lemma, pos))
+            lemma_map: dict[int, int] = {}
+            if "lemmas" in src_tables:
+                src_l_cols = _cols(src, "lemmas")
+                dst_l_cols = _cols(dst, "lemmas", main_prefix=True)
+                common_l_cols = sorted((src_l_cols & dst_l_cols) - {"id", "user_id"})
+                existing_lemmas = {
+                    (r["language_code"], r["lemma"], r["pos"] or ""): int(r["id"])
+                    for r in dst.execute("SELECT id, language_code, lemma, pos FROM lemmas").fetchall()
+                }
+                for row in src.execute("SELECT * FROM lemmas ORDER BY id").fetchall():
+                    lang = (row["language_code"] if "language_code" in src_l_cols else "ru") or "ru"
+                    lk = (lang, row["lemma"], row["pos"] or "")
+                    if lk in existing_lemmas:
+                        lemma_map[int(row["id"])] = existing_lemmas[lk]
+                        continue
+                    placeholders = ",".join("?" for _ in common_l_cols)
+                    cur = dst.execute(
+                        f"INSERT INTO main.lemmas ({','.join(common_l_cols)}) VALUES ({placeholders})",
+                        [row[c] for c in common_l_cols],
+                    )
+                    new_id = int(cur.lastrowid)
+                    lemma_map[int(row["id"])] = new_id
+                    existing_lemmas[lk] = new_id
+
+                    if "senses" in src_tables:
+                        src_s_cols = _cols(src, "senses")
+                        dst_s_cols = _cols(dst, "senses", main_prefix=True)
+                        common_s_cols = sorted((src_s_cols & dst_s_cols) - {"id", "user_id"})
+                        s_placeholders = ",".join("?" for _ in common_s_cols)
+                        for srow in src.execute("SELECT * FROM senses WHERE lemma_id = ?", (row["id"],)).fetchall():
+                            svals = [new_id if c == "lemma_id" else srow[c] for c in common_s_cols]
+                            dst.execute(
+                                f"INSERT INTO main.senses ({','.join(common_s_cols)}) VALUES ({s_placeholders})",
+                                svals,
+                            )
+
+            # 3. Word forms
+            wf_map: dict[int, int] = {}
+            if "word_forms" in src_tables:
+                src_wf_cols = _cols(src, "word_forms")
+                dst_wf_cols = _cols(dst, "word_forms", main_prefix=True)
+                common_wf_cols = sorted((src_wf_cols & dst_wf_cols) - {"id", "user_id"})
+                wf_placeholders = ",".join("?" for _ in common_wf_cols)
+                existing_wfs = {
+                    (r["normalized"], r["lemma_id"], r["pos"] or "", r["case_tag"] or "",
+                     r["number_tag"] or "", r["tense_tag"] or "", r["person_tag"] or ""): int(r["id"])
+                    for r in dst.execute(
+                        "SELECT id, normalized, lemma_id, pos, case_tag, number_tag, tense_tag, person_tag FROM word_forms"
+                    ).fetchall()
+                }
+                for row in src.execute("SELECT * FROM word_forms ORDER BY id").fetchall():
+                    mapped_lemma = lemma_map.get(int(row["lemma_id"])) if row["lemma_id"] is not None else None
+                    wfk = (
+                        row["normalized"],
+                        mapped_lemma,
+                        row["pos"] or "",
+                        row["case_tag"] or "",
+                        row["number_tag"] or "",
+                        row["tense_tag"] or "",
+                        row["person_tag"] or "",
+                    )
+                    if wfk in existing_wfs:
+                        wf_map[int(row["id"])] = existing_wfs[wfk]
+                        continue
+                    wvals = [mapped_lemma if c == "lemma_id" else row[c] for c in common_wf_cols]
+                    cur = dst.execute(
+                        f"INSERT INTO main.word_forms ({','.join(common_wf_cols)}) VALUES ({wf_placeholders})",
+                        wvals,
+                    )
+                    new_id = int(cur.lastrowid)
+                    wf_map[int(row["id"])] = new_id
+                    existing_wfs[wfk] = new_id
+
+            # 4. Raw cues, sentences, tokens, phrases, lesson state & marks for imported videos
+            cue_map: dict[int, int] = {}
+            sent_map: dict[int, int] = {}
+            if vid_map:
+                old_vids = tuple(vid_map.keys())
+                in_clause = ",".join("?" for _ in old_vids)
+
+                if "raw_cues" in src_tables:
+                    src_rc_cols = _cols(src, "raw_cues")
+                    dst_rc_cols = _cols(dst, "raw_cues", main_prefix=True)
+                    common_rc_cols = sorted((src_rc_cols & dst_rc_cols) - {"id", "user_id"})
+                    rc_placeholders = ",".join("?" for _ in common_rc_cols)
+                    for row in src.execute(f"SELECT * FROM raw_cues WHERE video_id IN ({in_clause}) ORDER BY id", old_vids).fetchall():
+                        vals = [vid_map[int(row["video_id"])] if c == "video_id" else row[c] for c in common_rc_cols]
+                        cur = dst.execute(
+                            f"INSERT INTO main.raw_cues ({','.join(common_rc_cols)}) VALUES ({rc_placeholders})",
+                            vals,
+                        )
+                        cue_map[int(row["id"])] = int(cur.lastrowid)
+
+                if "sentences" in src_tables:
+                    src_sn_cols = _cols(src, "sentences")
+                    dst_sn_cols = _cols(dst, "sentences", main_prefix=True)
+                    common_sn_cols = sorted((src_sn_cols & dst_sn_cols) - {"id", "user_id"})
+                    sn_placeholders = ",".join("?" for _ in common_sn_cols)
+                    for row in src.execute(f"SELECT * FROM sentences WHERE video_id IN ({in_clause}) ORDER BY id", old_vids).fetchall():
+                        vals = []
+                        for c in common_sn_cols:
+                            if c == "video_id":
+                                vals.append(vid_map[int(row["video_id"])])
+                            elif c == "raw_cue_ids_json":
+                                try:
+                                    cids = json.loads(row[c] or "[]")
+                                    vals.append(json.dumps([cue_map[i] for i in cids if i in cue_map]))
+                                except Exception:
+                                    vals.append("[]")
+                            else:
+                                vals.append(row[c])
+                        cur = dst.execute(
+                            f"INSERT INTO main.sentences ({','.join(common_sn_cols)}) VALUES ({sn_placeholders})",
+                            vals,
+                        )
+                        sent_map[int(row["id"])] = int(cur.lastrowid)
+
+                if "token_occurrences" in src_tables and sent_map:
+                    src_tk_cols = _cols(src, "token_occurrences")
+                    dst_tk_cols = _cols(dst, "token_occurrences", main_prefix=True)
+                    common_tk_cols = sorted((src_tk_cols & dst_tk_cols) - {"id", "user_id"})
+                    tk_placeholders = ",".join("?" for _ in common_tk_cols)
+                    for row in src.execute(f"SELECT * FROM token_occurrences WHERE video_id IN ({in_clause}) ORDER BY id", old_vids).fetchall():
+                        new_sid = sent_map.get(int(row["sentence_id"]))
+                        if new_sid is None:
+                            continue
+                        vals = []
+                        for c in common_tk_cols:
+                            if c == "video_id":
+                                vals.append(vid_map[int(row["video_id"])])
+                            elif c == "sentence_id":
+                                vals.append(new_sid)
+                            elif c == "lemma_id":
+                                vals.append(lemma_map.get(int(row[c])) if row[c] is not None else None)
+                            elif c == "word_form_id":
+                                vals.append(wf_map.get(int(row[c])) if row[c] is not None else None)
+                            else:
+                                vals.append(row[c])
+                        dst.execute(
+                            f"INSERT INTO main.token_occurrences ({','.join(common_tk_cols)}) VALUES ({tk_placeholders})",
+                            vals,
+                        )
+
+                if "phrases" in src_tables:
+                    src_ph_cols = _cols(src, "phrases")
+                    dst_ph_cols = _cols(dst, "phrases", main_prefix=True)
+                    common_ph_cols = sorted((src_ph_cols & dst_ph_cols) - {"id", "user_id"})
+                    ph_placeholders = ",".join("?" for _ in common_ph_cols)
+                    for row in src.execute(f"SELECT * FROM phrases WHERE video_id IN ({in_clause}) ORDER BY id", old_vids).fetchall():
+                        vals = []
+                        for c in common_ph_cols:
+                            if c == "video_id":
+                                vals.append(vid_map[int(row["video_id"])])
+                            elif c == "context_sentence_id":
+                                vals.append(sent_map.get(int(row[c])) if row[c] is not None else None)
+                            else:
+                                vals.append(row[c])
+                        dst.execute(
+                            f"INSERT INTO main.phrases ({','.join(common_ph_cols)}) VALUES ({ph_placeholders})",
+                            vals,
+                        )
+
+                if "user_lesson_state" in src_tables:
+                    src_uls_cols = _cols(src, "user_lesson_state")
+                    dst_uls_cols = _cols(dst, "user_lesson_state", main_prefix=True)
+                    common_uls_cols = sorted((src_uls_cols & dst_uls_cols) - {"user_id"})
+                    uls_placeholders = ",".join("?" for _ in common_uls_cols)
+                    for row in src.execute(f"SELECT * FROM user_lesson_state WHERE video_id IN ({in_clause})", old_vids).fetchall():
+                        vals = [vid_map[int(row["video_id"])] if c == "video_id" else row[c] for c in common_uls_cols]
+                        dst.execute(
+                            f"INSERT OR IGNORE INTO main.user_lesson_state ({','.join(common_uls_cols)}) VALUES ({uls_placeholders})",
+                            vals,
+                        )
+
+                if "user_sentence_marks" in src_tables and sent_map:
+                    src_usm_cols = _cols(src, "user_sentence_marks")
+                    dst_usm_cols = _cols(dst, "user_sentence_marks", main_prefix=True)
+                    common_usm_cols = sorted((src_usm_cols & dst_usm_cols) - {"user_id"})
+                    usm_placeholders = ",".join("?" for _ in common_usm_cols)
+                    for row in src.execute(f"SELECT * FROM user_sentence_marks WHERE video_id IN ({in_clause})", old_vids).fetchall():
+                        new_sid = sent_map.get(int(row["sentence_id"]))
+                        if new_sid is None:
+                            continue
+                        vals = [
+                            vid_map[int(row["video_id"])] if c == "video_id"
+                            else new_sid if c == "sentence_id"
+                            else row[c]
+                            for c in common_usm_cols
+                        ]
+                        dst.execute(
+                            f"INSERT OR IGNORE INTO main.user_sentence_marks ({','.join(common_usm_cols)}) VALUES ({usm_placeholders})",
+                            vals,
+                        )
+
+            # 5. Corpus items (merge all missing user vocabulary/notes)
+            if "corpus_items" in src_tables:
+                src_ci_cols = _cols(src, "corpus_items")
+                dst_ci_cols = _cols(dst, "corpus_items", main_prefix=True)
+                common_ci_cols = sorted((src_ci_cols & dst_ci_cols) - {"id", "user_id"})
+                ci_placeholders = ",".join("?" for _ in common_ci_cols)
+                existing_corpus = {
+                    (r["language_code"], r["item_type"], r["normalized"], r["text_ru"], r["sentence_text"] or "")
+                    for r in dst.execute("SELECT language_code, item_type, normalized, text_ru, sentence_text FROM corpus_items").fetchall()
+                }
+                for row in src.execute("SELECT * FROM corpus_items ORDER BY id").fetchall():
+                    lang = (row["language_code"] if "language_code" in src_ci_cols else "ru") or "ru"
+                    ck = (lang, row["item_type"], row["normalized"], row["text_ru"], row["sentence_text"] or "")
+                    if ck in existing_corpus:
+                        continue
+                    vals = []
+                    for c in common_ci_cols:
+                        if c == "video_id":
+                            vals.append(vid_map.get(int(row[c])) if row[c] is not None else None)
+                        elif c == "sentence_id":
+                            vals.append(sent_map.get(int(row[c])) if row[c] is not None else None)
+                        elif c == "lemma_id":
+                            vals.append(lemma_map.get(int(row[c])) if row[c] is not None else None)
+                        else:
+                            vals.append(row[c])
+                    dst.execute(
+                        f"INSERT INTO main.corpus_items ({','.join(common_ci_cols)}) VALUES ({ci_placeholders})",
+                        vals,
+                    )
+                    existing_corpus.add(ck)
+                    imported_corpus += 1
+
+            # 6. Stress overrides, translation cache, and study activity days (INSERT OR IGNORE)
+            for opt_table in ("stress_overrides", "translation_cache", "study_activity_days"):
+                if opt_table in src_tables:
+                    sc = _cols(src, opt_table)
+                    dc = _cols(dst, opt_table, main_prefix=True)
+                    common = sorted((sc & dc) - {"id", "user_id"})
+                    if not common:
+                        continue
+                    ph = ",".join("?" for _ in common)
+                    for row in src.execute(f"SELECT * FROM {opt_table}").fetchall():
+                        vals = [
+                            (vid_map.get(int(row[c]), 0) if int(row[c] or 0) > 0 else 0)
+                            if opt_table == "study_activity_days" and c == "video_id"
+                            else row[c]
+                            for c in common
+                        ]
+                        dst.execute(
+                            f"INSERT OR IGNORE INTO main.{opt_table} ({','.join(common)}) VALUES ({ph})",
+                            vals,
+                        )
+    finally:
+        src.close()
+
+    checkpoint_db(target)
+    return {
+        "imported_videos": imported_videos,
+        "skipped_videos": skipped_videos,
+        "imported_corpus": imported_corpus,
+        "backup_path": str(backup) if backup else "",
+    }
 
 
 def utc_now() -> str:
@@ -606,6 +1159,8 @@ BACKUP_TABLES = [
 OPTIONAL_BACKUP_TABLES = [
     "stress_overrides",
     "study_activity_days",
+    "user_lesson_state",
+    "user_sentence_marks",
 ]
 
 
@@ -613,8 +1168,6 @@ PRIVATE_TABLES = BACKUP_TABLES + OPTIONAL_BACKUP_TABLES + [
     "ai_providers",
     "stress_cache",
     "caption_cache",
-    "user_lesson_state",
-    "user_sentence_marks",
 ]
 SCHEMA_VERSION = 3
 
@@ -975,12 +1528,18 @@ def record_study_activity(
 
 
 def init_db(db_path: Path | None = None) -> None:
-    path = db_path or get_db_path()
+    if db_path is None:
+        path, mode = resolve_db_path()
+        if mode == "user_data" and not os.environ.get("SLUSHAY_DB_PATH", "").strip():
+            _auto_adopt_legacy_repo_db(path)
+    else:
+        path = db_path
     with get_conn(path, system=True) as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version > SCHEMA_VERSION:
             raise RuntimeError("Unsupported database version")
         if version == SCHEMA_VERSION:
+            conn.execute("PRAGMA journal_mode=WAL")
             _ensure_fk_indexes(conn)
             _ensure_auth_revocation_schema(conn)
             _ensure_study_activity_schema(conn)
@@ -1027,9 +1586,17 @@ def restore_backup(payload: dict[str, Any], db_path: Path | None = None) -> dict
     if (payload.get("schema_version") != 1 or not isinstance(tables, dict)
             or not set(BACKUP_TABLES) <= set(tables) <= set(order)):
         raise ValueError("备份不完整或版本不兼容，原数据已保留")
+    path = db_path or get_db_path()
+    if path.exists():
+        with get_conn(path, system=True) as check_conn:
+            has_data = check_conn.execute(
+                "SELECT 1 FROM main.videos UNION ALL SELECT 1 FROM main.corpus_items LIMIT 1"
+            ).fetchone()
+        if has_data:
+            snapshot_db(path, label="pre-restore")
     ids = {}
     counts = {}
-    with get_conn(db_path) as conn:
+    with get_conn(path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         for table in reversed(order):
             if table != "app_settings" and table in tables:
@@ -1043,11 +1610,12 @@ def restore_backup(payload: dict[str, Any], db_path: Path | None = None) -> dict
             if table == "app_settings":
                 counts[table] = 0
                 continue
-            allowed = {c["name"] for c in conn.execute(f"PRAGMA main.table_info({table})")}
+            table_info = list(conn.execute(f"PRAGMA main.table_info({table})"))
+            allowed = {c["name"] for c in table_info}
             refs = {r["from"]: r["table"] for r in conn.execute(f"PRAGMA main.foreign_key_list({table})")
                     if r["from"] != "user_id"}
             ids[table] = {}
-            counts[table] = len(rows)
+            restored_count = 0
             for original in rows:
                 if not isinstance(original, dict) or not original or not set(original) <= allowed:
                     raise ValueError(f"无效的备份表 {table}")
@@ -1056,6 +1624,7 @@ def restore_backup(payload: dict[str, Any], db_path: Path | None = None) -> dict
                 old = row.pop("id", None)
                 if "id" in allowed and (type(old) is not int or old in ids[table]):
                     raise ValueError("备份主键错误")
+                skip_row = False
                 for key, parent in refs.items():
                     if row.get(key) is not None:
                         old_ref = row[key]
@@ -1070,8 +1639,15 @@ def restore_backup(payload: dict[str, Any], db_path: Path | None = None) -> dict
                             (old_ref,),
                         ).fetchone():
                             row[key] = old_ref
+                        elif table in ("user_lesson_state", "user_sentence_marks") and not conn.execute(
+                            f"SELECT 1 FROM main.{parent} WHERE id=?", (old_ref,)
+                        ).fetchone():
+                            skip_row = True
+                            break
                         else:
                             row[key] = ids[parent][old_ref]
+                if skip_row:
+                    continue
                 if table == "sentences":
                     cues = json.loads(row.get("raw_cue_ids_json", "[]"))
                     row["raw_cue_ids_json"] = json.dumps([ids["raw_cues"][i] for i in cues])
@@ -1083,6 +1659,9 @@ def restore_backup(payload: dict[str, Any], db_path: Path | None = None) -> dict
                 cols = ",".join(row)
                 params = ",".join("?" for _ in row)
                 cur = conn.execute(f"INSERT INTO main.{table} ({cols}) VALUES ({params})", tuple(row.values()))
+                restored_count += 1
                 if old is not None:
                     ids[table][old] = cur.lastrowid
+            counts[table] = restored_count
+    checkpoint_db(path)
     return counts

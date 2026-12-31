@@ -24,7 +24,7 @@ from app.db import ROOT_DIR, get_conn, record_study_activity, utc_now
 from app.languages.registry import get_adapter
 from app.schemas import BatchAlignWordsRequest, PipelineRunRequest, VideoCreate, VideoUpdate
 from app.routers.captions import ingest_sentences_for_video
-from app.tenancy import as_user, fetch_accessible_video, user_id
+from app.tenancy import as_user, fetch_accessible_video, local_mode, user_id
 
 router = APIRouter(prefix="/api/videos", tags=["videos"])
 
@@ -987,9 +987,128 @@ def delete_video(video_id: int):
             from app.routers.catalog import cleanup_video_media_cache
 
             cleanup_video_media_cache(deleted_video, remove_shared_source=(remaining_same_source == 0))
+            local_keys = [
+                (deleted_video.get(col) or "").strip()
+                for col in ("media_video_key", "media_audio_key")
+                if (deleted_video.get(col) or "").strip().startswith(f"local/{video_id}/")
+            ]
+            if local_keys:
+                from app.services.object_storage import get_storage
+                storage = get_storage()
+                for k in local_keys:
+                    storage.delete_object(k)
         except Exception:
             pass
     return {"deleted": True, "video_id": video_id}
+
+
+_LOCAL_VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v"}
+_LOCAL_AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".opus"}
+
+
+@router.post("/{video_id}/local-media")
+def save_local_media(video_id: int, file: UploadFile = File(...)):
+    if not local_mode():
+        raise HTTPException(status_code=403, detail="仅本地单机模式支持持久化本地音视频")
+    suffix = Path(file.filename or "media.mp4").suffix.lower()
+    if suffix in _LOCAL_VIDEO_EXTS:
+        kind = "video"
+    elif suffix in _LOCAL_AUDIO_EXTS:
+        kind = "audio"
+    else:
+        raise HTTPException(status_code=400, detail=f"不支持的本地音视频格式：{suffix or '未知'}")
+
+    with get_conn() as conn:
+        row, is_owner, _ = fetch_accessible_video(conn, video_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="视频学习单元不存在")
+        if not is_owner:
+            raise HTTPException(status_code=403, detail="仅课程所有者可绑定本地音视频")
+        old_video_key = (row["media_video_key"] or "").strip()
+        old_audio_key = (row["media_audio_key"] or "").strip()
+
+    from tempfile import NamedTemporaryFile
+    from app.services.object_storage import get_storage
+
+    storage = get_storage()
+    target_key = f"local/{video_id}/{kind}{suffix}"
+    content_type = file.content_type or ("video/mp4" if kind == "video" else "audio/mpeg")
+    written = 0
+    tmp_path: Path | None = None
+    try:
+        with NamedTemporaryFile(delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            while True:
+                chunk = file.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                tmp.write(chunk)
+                written += len(chunk)
+        if written == 0:
+            raise HTTPException(status_code=400, detail="上传的音视频文件为空")
+        info = storage.put_file(target_key, tmp_path, content_type=content_type)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+    new_video_key = target_key if kind == "video" else ("" if old_video_key.startswith(f"local/{video_id}/") else old_video_key)
+    new_audio_key = target_key if kind == "audio" else ("" if old_audio_key.startswith(f"local/{video_id}/") else old_audio_key)
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """UPDATE main.videos
+               SET media_video_key = ?, media_audio_key = ?, updated_at = ?
+               WHERE user_id = current_user_id() AND id = ?""",
+            (new_video_key, new_audio_key, now, video_id),
+        )
+    for stale_key in (old_video_key, old_audio_key):
+        if stale_key and stale_key != target_key and stale_key.startswith(f"local/{video_id}/"):
+            try:
+                storage.delete_object(stale_key)
+            except Exception:
+                pass
+    return {
+        "saved": True,
+        "mode": kind,
+        "media_video_key": new_video_key,
+        "media_audio_key": new_audio_key,
+        "size_bytes": info["size"],
+    }
+
+
+@router.delete("/{video_id}/local-media")
+def clear_local_media(video_id: int):
+    if not local_mode():
+        raise HTTPException(status_code=403, detail="仅本地单机模式支持管理本地音视频")
+    with get_conn() as conn:
+        row, is_owner, _ = fetch_accessible_video(conn, video_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="视频学习单元不存在")
+        if not is_owner:
+            raise HTTPException(status_code=403, detail="仅课程所有者可移除本地音视频")
+        old_video_key = (row["media_video_key"] or "").strip()
+        old_audio_key = (row["media_audio_key"] or "").strip()
+        next_video_key = "" if old_video_key.startswith(f"local/{video_id}/") else old_video_key
+        next_audio_key = "" if old_audio_key.startswith(f"local/{video_id}/") else old_audio_key
+        conn.execute(
+            """UPDATE main.videos
+               SET media_video_key = ?, media_audio_key = ?, updated_at = ?
+               WHERE user_id = current_user_id() AND id = ?""",
+            (next_video_key, next_audio_key, utc_now(), video_id),
+        )
+    from app.services.object_storage import get_storage
+    storage = get_storage()
+    for stale_key in (old_video_key, old_audio_key):
+        if stale_key and stale_key.startswith(f"local/{video_id}/"):
+            try:
+                storage.delete_object(stale_key)
+            except Exception:
+                pass
+    return {
+        "cleared": True,
+        "media_video_key": next_video_key,
+        "media_audio_key": next_audio_key,
+    }
 
 @router.post("/{video_id}/captions/transcribe-cloud")
 def transcribe_cloud(video_id: int, file: UploadFile = File(...), provider_id: int | None = None):

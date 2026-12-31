@@ -17,6 +17,7 @@ import type {
   DictionarySourceItem,
   LearningLanguage,
   LocalDictPackItem,
+  LocalStorageInfo,
   SettingsTab,
   SystemReadinessStatus,
   YouTubeProxyTestResponse,
@@ -100,6 +101,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [importingPatch, setImportingPatch] = useState(false);
   const [restartingUpdate, setRestartingUpdate] = useState(false);
   const [updateHint, setUpdateHint] = useState('');
+  const [storageInfo, setStorageInfo] = useState<LocalStorageInfo | null>(null);
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [snapshotHint, setSnapshotHint] = useState('');
+  const [mergingPath, setMergingPath] = useState<string | null>(null);
   const patchInputRef = useRef<HTMLInputElement | null>(null);
   const [freeTranslateBusy, setFreeTranslateBusy] = useState(false);
 
@@ -282,10 +287,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     );
   };
 
+  const handleCreateSnapshot = async () => {
+    setError('');
+    setSnapshotHint('');
+    setSnapshotBusy(true);
+    try {
+      const res = await api.createSnapshot();
+      setSnapshotHint(`已保存快照：${res.filename}（${(res.size_bytes / 1024 / 1024).toFixed(2)} MB）`);
+      api.getStorageInfo().then(setStorageInfo).catch(() => {});
+    } catch (err) {
+      report(err);
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
+  const handleMergeAlternate = async (sourcePath: string) => {
+    setError('');
+    setSnapshotHint('');
+    setMergingPath(sourcePath);
+    try {
+      const res = await api.mergeLocalDb(sourcePath);
+      setSnapshotHint(`已安全合并 ${res.imported_videos} 个视频、${res.imported_corpus} 条语料`);
+      api.getStorageInfo().then(setStorageInfo).catch(() => {});
+    } catch (err) {
+      report(err);
+    } finally {
+      setMergingPath(null);
+    }
+  };
+
   useEffect(() => {
     setError('');
     if (tab === 'ai' || tab === 'dict' || tab === 'sync') load().catch(report);
-  }, [dictLang, tab]);
+    if (tab === 'prefs' && admin) {
+      api.getStorageInfo().then(setStorageInfo).catch(() => {});
+    }
+  }, [dictLang, tab, admin]);
 
   const anyPackBusy = localPacks.some((p) => p.state === 'downloading' || p.state === 'indexing');
   useEffect(() => {
@@ -1394,6 +1432,76 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <Compass size={13} />
                     重新查看新手引导
                   </button>
+                </div>
+              )}
+              {admin && storageInfo?.local_mode && storageInfo.db_path && (
+                <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <HardDrive size={14} />
+                      <span>本地数据存储</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={snapshotBusy}
+                      onClick={() => void handleCreateSnapshot()}
+                      className="px-3 py-1.5 rounded border text-xs cursor-pointer disabled:opacity-50"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      {snapshotBusy ? '正在保存…' : '立即创建快照'}
+                    </button>
+                  </div>
+                  <div className="text-xs space-y-1" style={{ color: 'var(--text-muted)' }}>
+                    <div className="break-all">
+                      数据库：<code className="select-all">{storageInfo.db_path}</code>
+                    </div>
+                    <div>
+                      模式：
+                      {storageInfo.storage_mode === 'user_data'
+                        ? '用户统一数据目录（多环境共享）'
+                        : storageInfo.storage_mode === 'env'
+                          ? '环境变量指定（SLUSHAY_DB_PATH）'
+                          : '项目目录本地文件'}
+                      {' · '}
+                      {storageInfo.video_count} 个视频 · {storageInfo.corpus_count} 条语料 ·{' '}
+                      {(((storageInfo.db_size_bytes || 0) + (storageInfo.wal_size_bytes || 0)) / 1024 / 1024).toFixed(2)} MB
+                    </div>
+                  </div>
+                  {storageInfo.alternate_dbs && storageInfo.alternate_dbs.filter((d) => d.missing_video_count > 0).length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      {storageInfo.alternate_dbs
+                        .filter((d) => d.missing_video_count > 0)
+                        .map((alt) => (
+                          <div
+                            key={alt.path}
+                            className="p-2 rounded border flex items-center justify-between gap-2 flex-wrap text-xs"
+                            style={{ borderColor: 'var(--accent)', backgroundColor: 'var(--bg-subtle)' }}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="font-medium">
+                                检测到另一处本地库（含 {alt.missing_video_count} 个未导入视频）
+                              </div>
+                              <div className="break-all opacity-80">{alt.path}</div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={mergingPath !== null}
+                              onClick={() => void handleMergeAlternate(alt.path)}
+                              className="px-2.5 py-1 rounded border cursor-pointer disabled:opacity-50"
+                              style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                            >
+                              {mergingPath === alt.path ? '合并中…' : '安全合并'}
+                            </button>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                  {snapshotHint && (
+                    <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+                      <CheckCircle2 size={14} />
+                      <span>{snapshotHint}</span>
+                    </div>
+                  )}
                 </div>
               )}
               {admin && (

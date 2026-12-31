@@ -235,7 +235,7 @@ def read_runtime_state(user_root: Path) -> dict | None:
         return None
 
 
-def write_runtime_state(user_root: Path, port: int, instance_id: str = "") -> Path:
+def write_runtime_state(user_root: Path, port: int, instance_id: str = "", tray_hwnd: int = 0) -> Path:
     state_file = user_root / "runtime.json"
     payload = {
         "pid": os.getpid(),
@@ -243,6 +243,8 @@ def write_runtime_state(user_root: Path, port: int, instance_id: str = "") -> Pa
         "url": f"http://127.0.0.1:{port}/",
         "instance_id": instance_id,
     }
+    if tray_hwnd:
+        payload["tray_hwnd"] = int(tray_hwnd)
     state_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return state_file
 
@@ -379,6 +381,7 @@ def stop_running_instance(user_root: Path, *, preserve_port: bool = False) -> in
         return 0
     pid = state.get("pid")
     port = state.get("port")
+    tray_hwnd = state.get("tray_hwnd")
     if preserve_port and isinstance(port, int) and 1024 <= port <= 65535:
         write_relaunch_port(user_root, port)
     elif not preserve_port:
@@ -392,19 +395,32 @@ def stop_running_instance(user_root: Path, *, preserve_port: bool = False) -> in
             else:
                 image_path = _get_process_image_path(pid)
                 if image_path is not None and _is_same_install_python(image_path):
-                    result = subprocess.run(
-                        ["taskkill", "/PID", str(pid), "/F"],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                    )
-                    if result.returncode and _is_process_alive(pid):
-                        return 1
-                    deadline = time.monotonic() + 5.0
-                    while time.monotonic() < deadline and _is_process_alive(pid):
-                        time.sleep(0.15)
+                    # Try graceful tray close first so FastAPI lifespan flushes SQLite WAL cleanly
+                    if isinstance(tray_hwnd, int) and tray_hwnd > 0:
+                        try:
+                            user32 = ctypes.windll.user32
+                            user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                            user32.PostMessageW.restype = wintypes.BOOL
+                            user32.PostMessageW(tray_hwnd, WM_CLOSE, 0, 0)
+                            grace_deadline = time.monotonic() + 4.0
+                            while time.monotonic() < grace_deadline and _is_process_alive(pid):
+                                time.sleep(0.15)
+                        except Exception:
+                            pass
                     if _is_process_alive(pid):
-                        return 1
+                        result = subprocess.run(
+                            ["taskkill", "/PID", str(pid), "/F"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            check=False,
+                        )
+                        if result.returncode and _is_process_alive(pid):
+                            return 1
+                        deadline = time.monotonic() + 5.0
+                        while time.monotonic() < deadline and _is_process_alive(pid):
+                            time.sleep(0.15)
+                        if _is_process_alive(pid):
+                            return 1
     # Wait until the port actually stops responding and is released so upgrades never hit locked files or ports
     if isinstance(port, int) and port > 0:
         for _ in range(30):
@@ -433,6 +449,7 @@ def run_tray_loop(
     log_path: Path,
     on_quit,
     logger: logging.Logger,
+    on_hwnd=None,
 ) -> bool:
     """Run native 64-bit-safe Win32 system tray icon loop.
 
@@ -676,6 +693,11 @@ def run_tray_loop(
         return False
 
     logger.info("System tray icon initialized cleanly (hwnd=%#x).", hwnd)
+    if on_hwnd is not None:
+        try:
+            on_hwnd(int(hwnd))
+        except Exception:
+            pass
     msg = wintypes.MSG()
     while True:
         res = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
@@ -855,6 +877,7 @@ def main() -> int:
                     log_path=log_path,
                     on_quit=_shutdown,
                     logger=logger,
+                    on_hwnd=lambda h: write_runtime_state(user_root, port, instance_id=instance_id, tray_hwnd=h),
                 )
             except Exception:
                 logger.exception("Tray loop raised an unexpected error; keeping server alive.")

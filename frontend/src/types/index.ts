@@ -802,3 +802,28 @@ export interface StudyActivityResponse {
   selected_corpus: StudyActivityCorpusEntry[];
   recent_videos: StudyActivityVideoEntry[];
 }
+
+export interface AlternateLocalDb {
+  path: string;
+  video_count: number;
+  non_fixture_video_count: number;
+  missing_video_count: number;
+  corpus_count: number;
+  size_bytes: number;
+  updated_at: string;
+}
+
+export interface LocalStorageInfo {
+  local_mode: boolean;
+  video_count: number;
+  sentence_count: number;
+  corpus_count: number;
+  lemma_count: number;
+  storage_mode?: 'env' | 'repo_local' | 'user_data';
+  db_path?: string;
+  data_dir?: string;
+  backup_dir?: string;
+  db_size_bytes?: number;
+  wal_size_bytes?: number;
+  alternate_dbs?: AlternateLocalDb[];
+}

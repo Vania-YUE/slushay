@@ -20,6 +20,7 @@ import type {
   LanguageConfig,
   LearningLanguage,
   LocalDictPackItem,
+  LocalStorageInfo,
   MasteryStatus,
   MediaResolveResponse,
   MorphAnalysisResponse,
@@ -217,6 +218,22 @@ export const api = {
   saveProgress: (id: number, body: string) =>
     request<VideoItem>(`/api/videos/${id}`, { method: 'PATCH', body, keepalive: true }),
   deleteVideo: (id: number) => request<{ deleted: boolean }>(`/api/videos/${id}`, { method: 'DELETE' }),
+  uploadLocalMedia: async (videoId: number, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{
+      saved: boolean;
+      mode: 'video' | 'audio';
+      media_video_key: string;
+      media_audio_key: string;
+      size_bytes: number;
+    }>(`/api/videos/${videoId}/local-media`, { method: 'POST', body: form });
+  },
+  deleteLocalMedia: (videoId: number) =>
+    request<{ cleared: boolean; media_video_key: string; media_audio_key: string }>(
+      `/api/videos/${videoId}/local-media`,
+      { method: 'DELETE' },
+    ),
 
   // Captions & sentences
   previewCaptions: (
@@ -537,6 +554,17 @@ export const api = {
   },
 
   // Backup & Subtitle Export
+  getStorageInfo: () => request<LocalStorageInfo>('/api/backup/storage'),
+  mergeLocalDb: (sourcePath: string) =>
+    request<{ imported_videos: number; skipped_videos: number; imported_corpus: number; backup_path: string }>(
+      '/api/backup/merge-local',
+      { method: 'POST', body: JSON.stringify({ source_path: sourcePath }) },
+    ),
+  createSnapshot: () =>
+    request<{ created: boolean; path: string; filename: string; size_bytes: number; created_at: string }>(
+      '/api/backup/snapshot',
+      { method: 'POST' },
+    ),
   exportBackup: () => request<Record<string, unknown>>('/api/backup/export'),
   exportCaptions: async (
     videoId: number,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -60,16 +61,44 @@ def setup_logging(log_dir: Path) -> Path:
     return log_path
 
 
-def is_slushay_healthy(port: int, timeout: float = 1.2) -> bool:
+def compute_instance_id(user_root: Path) -> str:
+    raw_db = os.environ.get("SLUSHAY_DB_PATH", "").strip()
+    db_path = Path(raw_db) if raw_db else (user_root / "data" / "slushay.db")
+    db_real = os.path.normcase(os.path.realpath(str(db_path)))
+    return hashlib.sha256(db_real.encode("utf-8")).hexdigest()[:16]
+
+
+def get_slushay_health(port: int, timeout: float = 1.2) -> dict | None:
     url = f"http://127.0.0.1:{port}/api/health"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=timeout) as resp:
             if resp.status != 200:
-                return False
+                return None
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            return data.get("service") == "slushay"
+            return data if isinstance(data, dict) and data.get("service") == "slushay" else None
     except Exception:
+        return None
+
+
+def is_slushay_healthy(port: int, timeout: float = 1.2) -> bool:
+    return get_slushay_health(port, timeout=timeout) is not None
+
+
+def is_same_slushay_instance(
+    port: int,
+    expected_instance_id: str,
+    *,
+    allow_legacy_unidentified: bool = False,
+    timeout: float = 1.2,
+) -> bool:
+    health = get_slushay_health(port, timeout=timeout)
+    if not health:
         return False
+    remote_id = str(health.get("instance_id") or "").strip()
+    if remote_id:
+        return remote_id == expected_instance_id
+    return allow_legacy_unidentified
 
 
 def is_port_free(port: int) -> bool:
@@ -115,12 +144,13 @@ def read_runtime_state(user_root: Path) -> dict | None:
         return None
 
 
-def write_runtime_state(user_root: Path, port: int) -> Path:
+def write_runtime_state(user_root: Path, port: int, instance_id: str = "") -> Path:
     state_file = user_root / "runtime.json"
     payload = {
         "pid": os.getpid(),
         "port": port,
         "url": f"http://127.0.0.1:{port}/",
+        "instance_id": instance_id,
     }
     state_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return state_file
@@ -195,19 +225,20 @@ def main() -> int:
     if (app_root / "lite.marker").exists():
         os.environ.setdefault("SLUSHAY_DISABLE_ASR", "1")
 
+    instance_id = compute_instance_id(user_root)
     lock_file = open(user_root / "startup.lock", "w", encoding="utf-8")
     try:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
 
         existing = read_runtime_state(user_root)
         if existing and isinstance(existing.get("port"), int):
-            if is_slushay_healthy(existing["port"]):
+            if is_same_slushay_instance(existing["port"], instance_id, allow_legacy_unidentified=True):
                 live_url = f"http://127.0.0.1:{existing['port']}/"
                 logger.info("Slushay already running at %s", live_url)
                 print(f"ALREADY_RUNNING {live_url}", flush=True)
                 return 0
 
-        if is_slushay_healthy(args.port):
+        if is_same_slushay_instance(args.port, instance_id, allow_legacy_unidentified=False):
             live_url = f"http://127.0.0.1:{args.port}/"
             logger.info("Slushay already running on default port %s", live_url)
             print(f"ALREADY_RUNNING {live_url}", flush=True)
@@ -216,7 +247,7 @@ def main() -> int:
         port = pick_port(args.port)
         ensure_port_allowed_in_cors(port)
         url = f"http://127.0.0.1:{port}/"
-        write_runtime_state(user_root, port)
+        write_runtime_state(user_root, port, instance_id=instance_id)
         print(f"STARTING {port} {url}", flush=True)
         logger.info("Starting Slushay macOS backend on %s (data=%s)", url, data_dir)
     finally:

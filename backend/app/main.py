@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 import os
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-from app.db import ROOT_DIR, init_db
+from app.db import ROOT_DIR, checkpoint_db, ensure_daily_snapshot, init_db, resolve_db_path
 from app.routers import auth, backup, captions, catalog, corpus, nlp, translate, videos
 from app.schemas import (
     AsrSettingsUpdate,
@@ -22,7 +23,10 @@ from app.schemas import (
     YouTubeProxyTestRequest,
     YouTubeSettingsUpdate,
 )
+from app.tenancy import local_mode
 from app.version import APP_VERSION
+
+logger = logging.getLogger("slushay")
 
 
 def build_allowed_origins() -> list[str]:
@@ -46,8 +50,15 @@ def build_allowed_origins() -> list[str]:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    db_path, storage_mode = resolve_db_path()
+    logger.info("Slushay database: %s (mode=%s)", db_path, storage_mode)
     init_db()
     auth.bootstrap()
+    if local_mode():
+        try:
+            ensure_daily_snapshot(db_path)
+        except Exception:
+            logger.warning("Daily auto-snapshot skipped", exc_info=True)
     from app.db import get_conn
     with get_conn(system=True) as conn:
         conn.execute(
@@ -85,6 +96,7 @@ async def lifespan(_app: FastAPI):
         word_timing_healer.stop()
         from app.services.youtube_panel import close_guest
         close_guest()
+        checkpoint_db()
 
 
 app = FastAPI(

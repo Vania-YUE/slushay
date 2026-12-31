@@ -39,6 +39,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type {
+  AlternateLocalDb,
   AppUpdateStatus,
   CatalogLesson,
   CatalogTopic,
@@ -208,7 +209,48 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [alternateDbs, setAlternateDbs] = useState<AlternateLocalDb[]>([]);
+  const [mergingDbPath, setMergingDbPath] = useState<string | null>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let alive = true;
+    api
+      .getStorageInfo()
+      .then((info) => {
+        if (!alive) return;
+        const missing = (info.alternate_dbs || []).filter((d) => d.missing_video_count > 0);
+        setAlternateDbs(missing);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [isAdmin, videos.length]);
+
+  const handleMergeAlternateDb = async (alt: AlternateLocalDb) => {
+    if (mergingDbPath) return;
+    setMergingDbPath(alt.path);
+    setError('');
+    try {
+      const res = await api.mergeLocalDb(alt.path);
+      await onRefresh();
+      const info = await api.getStorageInfo().catch(() => null);
+      if (info) {
+        setAlternateDbs((info.alternate_dbs || []).filter((d) => d.missing_video_count > 0));
+      } else {
+        setAlternateDbs((prev) => prev.filter((d) => d.path !== alt.path));
+      }
+      setNotice(
+        `已安全合并 ${res.imported_videos} 个视频、${res.imported_corpus} 条语料（合并前已自动备份）`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '合并本地数据库失败');
+    } finally {
+      setMergingDbPath(null);
+    }
+  };
 
   const lowPrecisionVideos = videos.filter(
     (v) =>
@@ -810,6 +852,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </p>
         )}
         {notice && <Toast message={notice} />}
+        {alternateDbs.length > 0 && (
+          <div
+            role="status"
+            className="mt-3 p-3 rounded-lg border flex items-center justify-between gap-3 flex-wrap text-sm"
+            style={{
+              backgroundColor: 'var(--bg-panel)',
+              borderColor: 'var(--accent)',
+            }}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">
+                检测到另一处本地数据含 {alternateDbs[0].missing_video_count} 个未导入课程
+              </div>
+              <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }} title={alternateDbs[0].path}>
+                来源：{alternateDbs[0].path}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={mergingDbPath !== null}
+              onClick={() => void handleMergeAlternateDb(alternateDbs[0])}
+              className="px-3 py-1.5 rounded text-xs font-medium cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
+            >
+              {mergingDbPath ? '正在合并…' : '一键安全合并'}
+            </button>
+          </div>
+        )}
         {readiness && onReadinessChange && (
           <ReadinessBanner
             readiness={readiness}

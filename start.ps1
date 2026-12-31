@@ -16,9 +16,6 @@ if ($Restart) {
     }
     Start-Sleep -Milliseconds 600
 }
-if (!$env:SLUSHAY_DB_PATH -and (Test-Path "$Root\data\desktop-copy.db")) {
-    $env:SLUSHAY_DB_PATH = "$Root\data\desktop-copy.db"
-}
 if ($Rebuild -or -not (Test-Path "$Root\frontend\dist\index.html")) {
     Push-Location "$Root\frontend"
     try {

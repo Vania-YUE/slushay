@@ -3696,13 +3696,75 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   <span>{streamSwitching ? '切换中…' : streamMode === 'video' ? '切音频' : '看视频'}</span>
                 </button>
               )}
-              <button className="study-local" aria-label={localFile ? (isStreamHosted ? "切回托管媒体" : "切回 YouTube") : "本地播放"} title={localFile?.name || "临时播放本地音视频，仅在本机读取"} onClick={() => {
-                if (localFile) setLocalFile(null);
-                else document.getElementById('study-file')?.click();
-              }}><MonitorPlay size={14}/><span>{localFile ? (isStreamHosted ? "切回托管媒体" : "切回 YouTube") : "本地播放"}</span></button>
-              <input id="study-file" type="file" hidden accept="audio/*,video/*" onChange={e => {
-                if (e.target.files?.[0]) setLocalFile(e.target.files[0]); e.target.value='';
-              }}/>
+              {(() => {
+                const hasSavedLocalMedia = Boolean(
+                  video.media_video_key?.startsWith(`local/${video.id}/`) ||
+                    video.media_audio_key?.startsWith(`local/${video.id}/`),
+                );
+                const usingLocalMedia = Boolean(localFile || hasSavedLocalMedia);
+                return (
+                  <>
+                    <button
+                      className="study-local"
+                      aria-label={usingLocalMedia ? (isStreamHosted && !hasSavedLocalMedia ? '切回托管媒体' : '切回原在线源') : '本地播放'}
+                      title={localFile?.name || (hasSavedLocalMedia ? '已持久保存本地音视频，点击切回原在线源' : '选择本地音视频播放并保存到本地数据目录')}
+                      onClick={() => {
+                        if (localFile) {
+                          setLocalFile(null);
+                        } else if (hasSavedLocalMedia) {
+                          api
+                            .deleteLocalMedia(video.id)
+                            .then((res) => {
+                              setVideo((prev) =>
+                                prev
+                                  ? { ...prev, media_video_key: res.media_video_key, media_audio_key: res.media_audio_key }
+                                  : prev,
+                              );
+                              setNotice('已切回原在线媒体源');
+                            })
+                            .catch(() => setNotice('切回在线源失败，请稍后重试'));
+                        } else {
+                          document.getElementById('study-file')?.click();
+                        }
+                      }}
+                    >
+                      <MonitorPlay size={14} />
+                      <span>
+                        {usingLocalMedia
+                          ? isStreamHosted && !hasSavedLocalMedia
+                            ? '切回托管媒体'
+                            : '切回在线源'
+                          : '本地播放'}
+                      </span>
+                    </button>
+                    <input
+                      id="study-file"
+                      type="file"
+                      hidden
+                      accept="audio/*,video/*"
+                      onChange={(e) => {
+                        const picked = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!picked) return;
+                        setLocalFile(picked);
+                        if (!isReadOnlyContent) {
+                          api
+                            .uploadLocalMedia(video.id, picked)
+                            .then((res) => {
+                              setVideo((prev) =>
+                                prev
+                                  ? { ...prev, media_video_key: res.media_video_key, media_audio_key: res.media_audio_key }
+                                  : prev,
+                              );
+                              setNotice('已保存到本地库，下次重新打开也会自动保留');
+                            })
+                            .catch(() => {});
+                        }
+                      }}
+                    />
+                  </>
+                );
+              })()}
               {drillOptions && <>
               <select
                 value={repeatTarget}

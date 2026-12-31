@@ -221,8 +221,7 @@ def dicts_dir() -> Path:
     if env_dir:
         p = Path(env_dir)
     else:
-        db_env = os.environ.get("SLUSHAY_DB_PATH", "").strip()
-        p = (Path(db_env).parent / "dicts") if db_env else (_DEFAULT_DATA_DIR / "dicts")
+        p = get_db_path().parent / "dicts"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
