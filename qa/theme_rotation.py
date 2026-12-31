@@ -37,6 +37,24 @@ def check():
         })""")
         page.goto("http://127.0.0.1:18768/")
         poster = page.locator(".poster-rotation button")
+        # A long shelf must keep both margins painted even with the banner offscreen.
+        page.locator(".poster-rotation").wait_for()
+        page.locator("main.shelf-inner").evaluate("el => el.style.minHeight = '400vh'")
+        page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+        assert page.evaluate("scrollY > innerHeight * 2")
+        assert page.locator(".poster-margins [data-layer=first]").evaluate("""el => {
+            const rect = el.getBoundingClientRect();
+            return rect.top <= 0 && rect.bottom >= innerHeight &&
+                ['::before','::after'].every(side => {
+                    const style = getComputedStyle(el, side);
+                    return style.backgroundImage !== 'none' && parseFloat(style.width) > 0;
+                });
+        }""")
+        page.evaluate("scrollTo(0, 0)")
+        assert page.locator(".poster-title").first.evaluate("""el => {
+            const title = el.getBoundingClientRect(), band = el.parentElement.getBoundingClientRect();
+            return Math.abs(title.y + title.height / 2 - band.y - band.height / 2) < 5;
+        }""")
         for title in ("红楔飞行", "冰场接力", "航空编队"):
             expect(poster).to_have_accessible_name("播放构成主义海报动效：" + title)
             page.clock.fast_forward(15_000)
