@@ -130,8 +130,18 @@ html[data-edition="film"] .edition-band .edition-track button {
 .study .edition-track small { display:none }
 html[data-edition="film"] .study .edition-band .edition-track button { min-width:9vw }
 [data-edition="film"] .edition-band { pointer-events:auto }
-.edition-track button video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none }
-.edition-track button:is(:hover,:focus-visible) { outline:2px solid #fff; outline-offset:-4px }
+.edition-track button[aria-pressed=true] { overflow:hidden; outline:none }
+.edition-frame-media {
+  position:absolute; top:0; left:0;
+  width:calc(100% * var(--sx, 1)); height:calc(100% * var(--sy, 1));
+  transform-origin:top left;
+  transform:scale(calc(1 / var(--sx, 1)), calc(1 / var(--sy, 1)));
+  pointer-events:none; background:#060606;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.72);
+}
+.edition-frame-media > img,
+.edition-frame-media > video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block }
+.edition-track button:is(:hover,:focus-visible):not([aria-pressed=true]) { outline:2px solid #fff; outline-offset:-4px }
 .edition-track small { text-align:left; white-space:normal; overflow-wrap:anywhere }
 .edition-band code { pointer-events:none }
 .edition-track[data-playing=true] > div { animation-play-state:paused!important }

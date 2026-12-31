@@ -204,4 +204,36 @@ describe('35mm film strip hover-to-play controller', () => {
     expect(onActivate).toHaveBeenCalledTimes(2);
     expect(ctrl.getState().activeId).toBe(3);
   });
+
+  it('preserves widescreen and Academy aspect ratios cleanly on skinny workbench strips', () => {
+    const yiyiBounds = computeProjectionBounds({
+      x: 360,
+      offsetWidth: 130,
+      offsetHeight: 33,
+      bandWidth: 1440,
+      viewportHeight: 900,
+      pointerX: 410,
+      bandLeft: 0,
+      aspectRatio: 520 / 280,
+      maxHeight: 220,
+    });
+    const yiyiInnerW = yiyiBounds.width - 6 * yiyiBounds.scale;
+    expect(yiyiInnerW / yiyiBounds.height).toBeCloseTo(520 / 280, 2);
+    expect(yiyiBounds.height).toBeLessThanOrEqual(220.01);
+
+    const sovietBounds = computeProjectionBounds({
+      x: 360,
+      offsetWidth: 130,
+      offsetHeight: 33,
+      bandWidth: 1440,
+      viewportHeight: 900,
+      pointerX: 410,
+      bandLeft: 0,
+      aspectRatio: 4 / 3,
+      maxHeight: 220,
+    });
+    const sovietInnerW = sovietBounds.width - 6 * sovietBounds.scale;
+    expect(sovietInnerW / sovietBounds.height).toBeCloseTo(4 / 3, 2);
+    expect(sovietBounds.height).toBeLessThanOrEqual(220.01);
+  });
 });

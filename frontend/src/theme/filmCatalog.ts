@@ -10,6 +10,7 @@ export interface FilmClip {
   shotTitle: string;
   label: string;
   group: 'world' | 'soviet';
+  aspectRatio?: number;
   isNew?: boolean;
 }
 
@@ -24,6 +25,7 @@ export const FILM_CATALOG: readonly FilmClip[] = [
     shotTitle: '车内高频跳切',
     label: 'À bout de souffle · 1960',
     group: 'world',
+    aspectRatio: 480 / 356,
     isNew: true,
   },
   {
@@ -36,6 +38,7 @@ export const FILM_CATALOG: readonly FilmClip[] = [
     shotTitle: '婷婷枕在婆婆膝上',
     label: 'Yi Yi · 2000',
     group: 'world',
+    aspectRatio: 520 / 280,
     isNew: true,
   },
   {
@@ -48,6 +51,7 @@ export const FILM_CATALOG: readonly FilmClip[] = [
     shotTitle: '开场云端凌空梦境',
     label: '8½ · 1963',
     group: 'world',
+    aspectRatio: 520 / 280,
     isNew: true,
   },
   {

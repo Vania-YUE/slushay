@@ -95,9 +95,27 @@ export function computeProjectionBounds(input: {
   viewportHeight: number;
   pointerX?: number;
   bandLeft?: number;
+  aspectRatio?: number;
+  maxHeight?: number;
 }) {
-  const { x, offsetWidth, offsetHeight, bandWidth, viewportHeight, pointerX, bandLeft = 0 } = input;
-  const width = Math.max(offsetWidth, Math.min(bandWidth * .87, viewportHeight * .42, 400));
+  const {
+    x,
+    offsetWidth,
+    offsetHeight,
+    bandWidth,
+    viewportHeight,
+    pointerX,
+    bandLeft = 0,
+    aspectRatio,
+    maxHeight,
+  } = input;
+  const aspect = aspectRatio && Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 4 / 3;
+  let width = Math.max(offsetWidth, Math.min(bandWidth * .87, viewportHeight * .42, 400));
+  if (maxHeight && Number.isFinite(maxHeight) && maxHeight > offsetHeight) {
+    const innerRatio = Math.max(0.5, (offsetWidth - 6) / offsetWidth);
+    const maxWidthForHeight = (maxHeight * aspect) / innerRatio;
+    width = Math.max(offsetWidth, Math.min(width, maxWidthForHeight));
+  }
   const extra = width - offsetWidth;
   const maxLeft = Math.max(0, bandWidth - width);
   let targetLeft = Math.max(0, Math.min(x - extra / 2, maxLeft));
@@ -112,10 +130,12 @@ export function computeProjectionBounds(input: {
   }
   const shift = x - targetLeft;
   const scale = width / offsetWidth;
-  const height = (width - 6 * scale) * .75; // Exclude the two scaled 3px borders.
+  const innerWidth = Math.max(1, width - 6 * scale); // Exclude the two scaled 3px borders.
+  const height = Math.max(offsetHeight, innerWidth / aspect);
   return {
     targetLeft,
     width,
+    height,
     shift,
     extra,
     scale,
@@ -125,9 +145,10 @@ export function computeProjectionBounds(input: {
 }
 
 // Keep the moving track at its original width so it resumes at the same frame.
-function projection(button: HTMLButtonElement, index: number, pointerX?: number) {
+function projection(button: HTMLButtonElement, index: number, pointerX?: number, aspectRatio?: number) {
   const band = button.closest('.edition-band')!.getBoundingClientRect();
   const frame = button.getBoundingClientRect();
+  const isCompactStudy = Boolean(button.closest('.study'));
   // A neighboring frame may still be sliding back from the last preview.
   const matrix = new DOMMatrixReadOnly(getComputedStyle(button).transform.replace('none', ''));
   const x = frame.left - band.left - matrix.m41;
@@ -139,6 +160,8 @@ function projection(button: HTMLButtonElement, index: number, pointerX?: number)
     viewportHeight: window.innerHeight,
     pointerX,
     bandLeft: band.left,
+    aspectRatio,
+    maxHeight: isCompactStudy ? Math.min(window.innerHeight * .28, 220) : undefined,
   });
   return {
     index,
@@ -318,6 +341,8 @@ export function createFilmHoverController(options: {
 export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string }) {
   const { filmReel, reelRevision } = useContext(Appearance);
   const trackShots = useMemo(() => buildTrackShots(filmReel, 12), [filmReel]);
+  const trackShotsRef = useRef(trackShots);
+  trackShotsRef.current = trackShots;
   const [playing, setPlaying] = useState<ReturnType<typeof projection> | null>(null);
   const [flashLoad, setFlashLoad] = useState(false);
   const buttonsRef = useRef<Map<number, HTMLButtonElement>>(new Map());
@@ -328,7 +353,9 @@ export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string
       onActivate: (id, source, x) => {
         const btn = buttonsRef.current.get(id);
         if (!btn || !btn.isConnected) return;
-        setPlaying(projection(btn, id, source === 'mouse' ? x : undefined));
+        const shots = trackShotsRef.current;
+        const aspectRatio = shots.length > 0 ? shots[id % shots.length]?.aspectRatio : undefined;
+        setPlaying(projection(btn, id, source === 'mouse' ? x : undefined, aspectRatio));
       },
       onStop: () => setPlaying(null),
     });
@@ -380,7 +407,9 @@ export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string
           aria-pressed={active}
           style={{
             transform: playing ? `translateX(${(id > playing.index ? playing.extra : 0) - playing.shift}px) scale(${active ? playing.scale : 1}, ${active ? playing.heightScale : 1})` : undefined,
-            backgroundImage: `url("${getReelPosterUrl(clip.id)}")` }}
+            backgroundImage: `url("${getReelPosterUrl(clip.id)}")`,
+            ...(active && playing ? { '--sx': String(playing.scale), '--sy': String(playing.heightScale) } : {}),
+          } as CSSProperties}
           onFocus={event => {
             if (event.currentTarget.matches(':focus-visible')) {
               event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -391,9 +420,12 @@ export const ArchiveStrip = memo(function ArchiveStrip({ time }: { time?: string
           onPointerMove={event => controller.onFramePointerMove(id, event.pointerType, event.clientX, event.clientY)}
           onPointerLeave={event => controller.onFramePointerLeave(id, event.pointerType)}
           onClick={event => controller.onFrameClick(id, event.detail, event.clientX, event.clientY)}>
-          {active && <video muted playsInline autoPlay loop aria-hidden="true"
-            src={getReelVideoUrl(clip.id)}
-            onError={() => controller.onVideoError(id)} />}
+          {active && <span className="edition-frame-media" aria-hidden="true">
+            <img src={getReelPosterUrl(clip.id)} alt="" draggable={false} />
+            <video muted playsInline autoPlay loop
+              src={getReelVideoUrl(clip.id)}
+              onError={() => controller.onVideoError(id)} />
+          </span>}
           {index < distinctShown && !active && <small>{clip.filmTitle} · {clip.year}</small>}
         </button>;
       })}
