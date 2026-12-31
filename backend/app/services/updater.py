@@ -27,6 +27,7 @@ from app.version import APP_VERSION, GITHUB_REPO
 
 _UPDATE_PREFS_KEY = "app_update_prefs"
 _CACHE_TTL_SEC = 60.0  # 1 minute cache so newly published releases surface promptly without hammering GitHub API
+_MAX_LOCAL_PATCH_BYTES = 64 * 1024 * 1024  # 64 MiB safety cap for manually imported app-patch .zip files
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", re.I)
 _ALLOWED_DOWNLOAD_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
 
@@ -917,6 +918,183 @@ def _validate_patch_zip(zip_path: Path) -> None:
             raise ValueError("增量更新包缺少必需的 backend/app 或 frontend/dist 文件，已拒绝应用")
 
 
+def _read_inner_patch_manifest(zip_path: Path) -> dict[str, Any]:
+    """Read and parse patch_manifest.json embedded inside a Slushay-AppPatch-*.zip archive."""
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            try:
+                raw = zf.read("patch_manifest.json")
+            except KeyError as exc:
+                raise ValueError(
+                    "增量更新包缺少 patch_manifest.json 清单文件，请确认选择的是官方 Slushay-AppPatch-*.zip 文件"
+                ) from exc
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"增量更新压缩包已损坏，已中止更新：{exc}") from exc
+
+    try:
+        parsed = json.loads(raw.decode("utf-8-sig"))
+    except Exception as exc:
+        raise ValueError("增量更新包内的 patch_manifest.json 格式无效，已拒绝应用") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("增量更新包内的 patch_manifest.json 格式无效，已拒绝应用")
+    return parsed
+
+
+def _run_ready_local_patch_apply(status: dict[str, Any]) -> None:
+    target_ver = str(status.get("latest_version") or "")
+    variant = str(status.get("variant") or "Full")
+    target_deps_hash = str(status.get("_target_deps_hash") or "").strip().lower()
+    expected_sha = str(status.get("_local_patch_sha256") or "").strip().lower()
+    final_path = Path(str(status.get("_local_patch_path") or ""))
+    user_root = get_db_path().parent.parent
+
+    try:
+        _set_job_state("verifying", 86, target_version=target_ver, message="正在复核离线增量更新包…", error="")
+        if not final_path.is_file():
+            raise RuntimeError("离线增量更新包已被移除，请重新导入")
+        with final_path.open("rb") as stream:
+            actual_sha = hashlib.file_digest(stream, "sha256").hexdigest().lower()
+        if not expected_sha or not hmac.compare_digest(actual_sha, expected_sha):
+            raise RuntimeError("离线增量更新包在导入后发生变化，请重新导入")
+        _validate_patch_zip(final_path)
+
+        _set_job_state("installing", 90, message="正在备份本地学习数据库…")
+        _backup_sqlite_before_update(target_ver)
+
+        _set_job_state("restarting", 92, message=f"校验通过，正在快速增量更新至 v{target_ver}…")
+        patch_log = _windows_patch_log_path(final_path)
+        proc = _launch_windows_patch_applier(
+            patch_zip=final_path,
+            install_dir=ROOT_DIR,
+            user_root=user_root,
+            target_version=target_ver,
+            variant=variant,
+            deps_hash=target_deps_hash,
+            log_path=patch_log,
+        )
+        if proc is not None and hasattr(proc, "wait"):
+            rc = proc.wait()
+            _set_job_state(
+                "error",
+                0,
+                message="",
+                error=(
+                    f"增量更新程序已提前退出（退出码 {rc}），未能完成自动安装。"
+                    f"请重试或使用完整安装包覆盖安装（日志：{patch_log.name}）。"
+                ),
+            )
+    except Exception as exc:
+        _set_job_state("error", 0, message="", error=str(exc) or "离线增量更新失败，请重试。")
+
+
+def import_local_patch_update(staged_path: Path, original_filename: str) -> dict[str, Any]:
+    """Validate and stage an offline Slushay-AppPatch-*.zip for 1-click deferred restart installation."""
+    try:
+        clean_name = (original_filename or "").strip()
+        if not clean_name.lower().endswith(".zip"):
+            raise ValueError("请选择 .zip 格式的官方增量更新包（Slushay-AppPatch-*.zip）")
+        if not staged_path.is_file():
+            raise ValueError("未收到上传的更新包文件")
+        file_size = staged_path.stat().st_size
+        if file_size <= 0:
+            raise ValueError("更新包文件为空")
+        if file_size > _MAX_LOCAL_PATCH_BYTES:
+            raise ValueError("更新包体积超过 64 MB 限制，请确认选择的是增量补丁包而非完整安装包")
+
+        info = get_runtime_install_info()
+        if info["install_mode"] != "windows_installer":
+            raise ValueError("仅 Windows 安装版支持导入离线增量更新包（.zip）")
+
+        current_ver = str(info["current_version"])
+        variant = str(info.get("variant") or "Full")
+        local_deps_hash = str(info.get("deps_hash") or "").strip().lower()
+        local_patch_schema = int(info.get("patch_schema") or 0)
+        if not local_deps_hash or local_patch_schema < 1 or not _get_patch_applier_path().is_file():
+            raise ValueError("当前安装环境不支持增量热更新，请下载新版完整安装包（.exe）覆盖升级")
+
+        _validate_patch_zip(staged_path)
+        manifest = _read_inner_patch_manifest(staged_path)
+
+        target_ver = normalize_version(str(manifest.get("version") or ""))
+        if not parse_semver(target_ver):
+            raise ValueError("增量更新包内的版本号无效，已拒绝应用")
+        if parse_semver(target_ver) == parse_semver(current_ver):
+            raise ValueError(f"该更新包版本（v{target_ver}）与当前版本一致，无需重复安装")
+        if not is_newer_version(target_ver, current_ver):
+            raise ValueError(f"该更新包版本（v{target_ver}）低于当前版本（v{current_ver}），已拒绝降级安装")
+
+        try:
+            min_schema = int(manifest.get("min_launcher_schema", 1))
+        except (TypeError, ValueError):
+            min_schema = 999999
+        if min_schema > local_patch_schema:
+            raise ValueError("当前安装版启动器较旧，不兼容此增量更新包，请使用新版完整安装包（.exe）覆盖升级")
+
+        deps_map = manifest.get("deps_hashes")
+        expected_deps = (
+            str(deps_map.get(variant) or "").strip().lower()
+            if isinstance(deps_map, dict)
+            else ""
+        )
+        if not expected_deps or expected_deps != local_deps_hash:
+            raise ValueError(f"该增量更新包与当前 {variant} 运行环境依赖不兼容，请使用新版完整安装包（.exe）覆盖升级")
+
+        with staged_path.open("rb") as stream:
+            actual_sha = hashlib.file_digest(stream, "sha256").hexdigest().lower()
+
+        updates_dir = get_db_path().parent.parent / "updates"
+        updates_dir.mkdir(parents=True, exist_ok=True)
+        final_name = f"Slushay-AppPatch-{target_ver}.zip"
+        final_path = updates_dir / final_name
+
+        with _START_LOCK:
+            curr_state = _get_job_snapshot()["state"]
+            if curr_state in ("downloading", "verifying", "installing", "restarting"):
+                raise ValueError("当前已有更新任务正在进行，请等待完成后再试")
+
+            if final_path.exists():
+                final_path.unlink(missing_ok=True)
+            shutil.move(str(staged_path), str(final_path))
+
+            pending_status: dict[str, Any] = {
+                "current_version": current_ver,
+                "latest_version": target_ver,
+                "update_available": True,
+                "ignored": False,
+                "ignored_version": "",
+                "install_mode": info["install_mode"],
+                "variant": variant,
+                "can_auto_update": True,
+                "manual_update_command": "",
+                "release_name": f"Слушай (Slushay) v{target_ver}",
+                "release_notes": f"已导入本地离线增量更新包 v{target_ver}",
+                "release_url": f"https://github.com/{GITHUB_REPO}/releases/tag/v{target_ver}",
+                "published_at": "",
+                "asset_name": final_name,
+                "asset_size": file_size,
+                "update_kind": "patch",
+                "full_asset_size": 0,
+                "checked": True,
+                "_defer_restart": True,
+                "_local_patch_path": str(final_path),
+                "_local_patch_sha256": actual_sha,
+                "_target_deps_hash": local_deps_hash,
+            }
+            with _STATE_LOCK:
+                _PENDING.clear()
+                _PENDING.update(pending_status)
+            _set_job_state(
+                "ready",
+                100,
+                target_version=target_ver,
+                message=f"离线增量包 v{target_ver} 校验通过，可在学习结束后点击「立即重启」完成更新。",
+                error="",
+            )
+        return public_update_status(force=False)
+    finally:
+        staged_path.unlink(missing_ok=True)
+
+
 def _windows_patch_log_path(patch_zip: Path) -> Path:
     return patch_zip.with_suffix(".patch.log")
 
@@ -1167,9 +1345,20 @@ def start_update(*, force_refresh: bool = False, restart: bool = False) -> dict[
     with _START_LOCK:
         state = _get_job_snapshot()["state"]
         if state == "ready" and restart:
+            with _STATE_LOCK:
+                pending_snapshot = dict(_PENDING)
+            is_local_patch = bool(pending_snapshot.get("_local_patch_path"))
             _set_job_state("restarting", 92, message="正在准备重启…")
             response = public_update_status(force=False)
-            _RESTART.set()
+            if is_local_patch:
+                threading.Thread(
+                    target=_run_ready_local_patch_apply,
+                    args=(pending_snapshot,),
+                    daemon=True,
+                    name="slushay-local-patch-updater",
+                ).start()
+            else:
+                _RESTART.set()
             return response
         elif state not in ("downloading", "verifying", "ready", "installing", "restarting"):
             if restart:

@@ -852,3 +852,173 @@ def test_deferred_restart_requires_confirmation_and_rechecks_bytes(isolated_upda
     assert not thread.is_alive()
     assert errors and "重新下载" in errors[0]
     original("idle", 0)
+
+
+def _make_local_patch_zip_bytes(
+    *,
+    version: str = "1.0.3",
+    deps_hashes: dict[str, str] | None = None,
+    min_launcher_schema: int = 1,
+    include_manifest: bool = True,
+    extra_entries: dict[str, bytes] | None = None,
+) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("backend/app/version.py", f'APP_VERSION = "{version}"\n')
+        zf.writestr("frontend/dist/index.html", "<!doctype html><html></html>")
+        if include_manifest:
+            manifest = {
+                "schema": 1,
+                "version": version,
+                "patch_asset": f"Slushay-AppPatch-{version}.zip",
+                "deps_hashes": deps_hashes if deps_hashes is not None else {"Full": "abc1234567890def", "Lite": "lite1234567890ab"},
+                "min_launcher_schema": min_launcher_schema,
+            }
+            zf.writestr("patch_manifest.json", json.dumps(manifest))
+        for name, data in (extra_entries or {}).items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_import_local_patch_offline_happy_path_and_restart_apply(isolated_update_env: Path, tmp_path: Path, monkeypatch):
+    import threading
+
+    applier = tmp_path / "apply_patch.py"
+    applier.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setenv("SLUSHAY_DEPS_HASH", "abc1234567890def")
+    monkeypatch.setenv("SLUSHAY_PATCH_SCHEMA", "1")
+    monkeypatch.setenv("SLUSHAY_PATCH_APPLIER", str(applier))
+    # Simulate completely offline environment (GitHub unreachable)
+    monkeypatch.setattr(updater, "fetch_latest_release", lambda force=False: None)
+
+    launched_done = threading.Event()
+    launched_calls: list[dict[str, object]] = []
+
+    def _fake_launch(**kwargs):
+        launched_calls.append(kwargs)
+        launched_done.set()
+        return None
+
+    monkeypatch.setattr(updater, "_launch_windows_patch_applier", _fake_launch)
+
+    client = TestClient(app)
+    patch_bytes = _make_local_patch_zip_bytes(version="1.0.3")
+    res = client.post(
+        "/api/system/update/import-patch",
+        files={"file": ("Slushay-AppPatch-1.0.3.zip", patch_bytes, "application/zip")},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["state"] == "ready"
+    assert body["progress"] == 100
+    assert body["latest_version"] == "1.0.3"
+    assert body["target_version"] == "1.0.3"
+    assert body["update_kind"] == "patch"
+    assert body["update_available"] is True
+    assert "_local_patch_path" not in body
+
+    staged_zip = isolated_update_env.parent.parent / "updates" / "Slushay-AppPatch-1.0.3.zip"
+    assert staged_zip.is_file()
+    assert list((isolated_update_env.parent.parent / "updates").glob(".import-*.part")) == []
+
+    # Trigger deferred restart -> backs up DB & launches patch applier without touching GitHub
+    apply_res = client.post("/api/system/update/apply?restart=true")
+    assert apply_res.status_code == 200
+    assert apply_res.json()["state"] == "restarting"
+    assert launched_done.wait(3)
+    assert len(launched_calls) == 1
+    assert launched_calls[0]["patch_zip"] == staged_zip
+    assert launched_calls[0]["target_version"] == "1.0.3"
+    assert launched_calls[0]["deps_hash"] == "abc1234567890def"
+    assert (isolated_update_env.parent / "backups" / "pre-update-v1.0.3.db").is_file()
+
+
+def test_import_local_patch_rejects_invalid_and_tampered_archives(isolated_update_env: Path, tmp_path: Path, monkeypatch):
+    applier = tmp_path / "apply_patch.py"
+    applier.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setenv("SLUSHAY_DEPS_HASH", "abc1234567890def")
+    monkeypatch.setenv("SLUSHAY_PATCH_SCHEMA", "1")
+    monkeypatch.setenv("SLUSHAY_PATCH_APPLIER", str(applier))
+
+    client = TestClient(app)
+
+    # 1. Wrong extension
+    r = client.post(
+        "/api/system/update/import-patch",
+        files={"file": ("Slushay-Setup-1.0.3-Full.exe", b"MZ123", "application/octet-stream")},
+    )
+    assert r.status_code == 400 and ".zip" in r.json()["detail"]
+
+    # 2. Missing inner patch_manifest.json
+    r = client.post(
+        "/api/system/update/import-patch",
+        files={"file": ("patch.zip", _make_local_patch_zip_bytes(include_manifest=False), "application/zip")},
+    )
+    assert r.status_code == 400 and "patch_manifest.json" in r.json()["detail"]
+
+    # 3. Same version or downgrade rejected
+    r = client.post(
+        "/api/system/update/import-patch",
+        files={"file": ("patch.zip", _make_local_patch_zip_bytes(version="1.0.2"), "application/zip")},
+    )
+    assert r.status_code == 400 and "一致" in r.json()["detail"]
+
+    r = client.post(
+        "/api/system/update/import-patch",
+        files={"file": ("patch.zip", _make_local_patch_zip_bytes(version="1.0.1"), "application/zip")},
+    )
+    assert r.status_code == 400 and "降级" in r.json()["detail"]
+
+    # 4. Incompatible deps_hash rejected
+    r = client.post(
+        "/api/system/update/import-patch",
+        files={"file": ("patch.zip", _make_local_patch_zip_bytes(version="1.0.3", deps_hashes={"Full": "0000000000000000"}), "application/zip")},
+    )
+    assert r.status_code == 400 and "依赖不兼容" in r.json()["detail"]
+
+    # 5. Path traversal entry rejected
+    r = client.post(
+        "/api/system/update/import-patch",
+        files={"file": ("patch.zip", _make_local_patch_zip_bytes(version="1.0.3", extra_entries={"../evil.txt": b"boom"}), "application/zip")},
+    )
+    assert r.status_code == 400 and "不安全路径" in r.json()["detail"]
+
+    # 6. Non-windows_installer mode rejected
+    monkeypatch.setenv("SLUSHAY_INSTALL_MODE", "git_source")
+    r = client.post(
+        "/api/system/update/import-patch",
+        files={"file": ("patch.zip", _make_local_patch_zip_bytes(version="1.0.3"), "application/zip")},
+    )
+    assert r.status_code == 400 and "Windows 安装版" in r.json()["detail"]
+
+    # 7. Zero leftover .part files
+    updates_dir = isolated_update_env.parent.parent / "updates"
+    assert list(updates_dir.glob(".import-*.part")) == []
+
+
+def test_import_local_patch_aborts_if_file_tampered_before_restart(isolated_update_env: Path, tmp_path: Path, monkeypatch):
+    applier = tmp_path / "apply_patch.py"
+    applier.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setenv("SLUSHAY_DEPS_HASH", "abc1234567890def")
+    monkeypatch.setenv("SLUSHAY_PATCH_SCHEMA", "1")
+    monkeypatch.setenv("SLUSHAY_PATCH_APPLIER", str(applier))
+
+    launched = []
+    monkeypatch.setattr(updater, "_launch_windows_patch_applier", lambda **kw: launched.append(kw))
+
+    client = TestClient(app)
+    res = client.post(
+        "/api/system/update/import-patch",
+        files={"file": ("Slushay-AppPatch-1.0.3.zip", _make_local_patch_zip_bytes(version="1.0.3"), "application/zip")},
+    )
+    assert res.status_code == 200
+    staged_zip = isolated_update_env.parent.parent / "updates" / "Slushay-AppPatch-1.0.3.zip"
+    staged_zip.write_bytes(b"tampered-after-import")
+
+    with updater._STATE_LOCK:
+        pending = dict(updater._PENDING)
+    updater._run_ready_local_patch_apply(pending)
+    snap = updater._get_job_snapshot()
+    assert snap["state"] == "error"
+    assert "发生变化" in snap["error"]
+    assert launched == []

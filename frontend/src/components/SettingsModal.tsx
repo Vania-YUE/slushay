@@ -3,8 +3,8 @@ import { AccountPanel } from './AccountPanel';
 import { BilibiliLoginPanel } from './BilibiliLoginPanel';
 import {StudioTabs} from './Studio';
 import { formatUpdateSize } from './UpdateBanner';
-import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Compass, Download, ExternalLink, HardDrive, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Compass, Download, ExternalLink, HardDrive, Plus, RefreshCw, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   AIProviderItem,
@@ -97,7 +97,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [asrModelName, setAsrModelName] = useState('whisper-large-v3-turbo');
   const [asrApiKey, setAsrApiKey] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [importingPatch, setImportingPatch] = useState(false);
+  const [restartingUpdate, setRestartingUpdate] = useState(false);
   const [updateHint, setUpdateHint] = useState('');
+  const patchInputRef = useRef<HTMLInputElement | null>(null);
   const [freeTranslateBusy, setFreeTranslateBusy] = useState(false);
 
   const handleToggleFreeTranslate = async (enabled: boolean) => {
@@ -160,7 +163,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const next = await api.getAppUpdate(true);
       onUpdateStatusChange?.(next);
       if (!next.checked) {
-        setUpdateHint('暂时无法连接 GitHub 检查更新，请稍后重试');
+        setUpdateHint(
+          next.install_mode === 'windows_installer'
+            ? '暂时无法连接 GitHub，可点击「导入离线补丁」导入 .zip 增量更新包'
+            : '暂时无法连接 GitHub 检查更新，请稍后重试',
+        );
       } else if (next.update_available) {
         const patchSize = next.update_kind === 'patch' ? formatUpdateSize(next.asset_size) : '';
         const patchSuffix = patchSize ? `（增量更新 ${patchSize}）` : '';
@@ -192,6 +199,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       report(err);
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleImportLocalPatch = async (file: File) => {
+    setError('');
+    setUpdateHint('');
+    setImportingPatch(true);
+    try {
+      const next = await api.importLocalPatchUpdate(file);
+      onUpdateStatusChange?.(next);
+      setUpdateHint(
+        next.message || `离线增量包 v${next.target_version || next.latest_version} 校验通过，点击「立即重启」即可完成更新。`,
+      );
+    } catch (err) {
+      report(err);
+    } finally {
+      setImportingPatch(false);
+      if (patchInputRef.current) patchInputRef.current.value = '';
+    }
+  };
+
+  const handleRestartReadyUpdate = async () => {
+    setError('');
+    setRestartingUpdate(true);
+    try {
+      const next = await api.applyAppUpdate(true);
+      onUpdateStatusChange?.(next);
+      onClose();
+    } catch (err) {
+      report(err);
+    } finally {
+      setRestartingUpdate(false);
     }
   };
 
@@ -1364,24 +1403,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div className="font-medium">应用版本与更新</div>
                       <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
                         {updateStatus ? `当前 v${updateStatus.current_version}` : '正在读取版本…'}
-                        {updateStatus?.checked && !updateStatus.update_available && ' · 已是最新版本'}
-                        {updateStatus?.update_available && !updateStatus.ignored
-                          ? ` · 有新版本 v${updateStatus.latest_version}${
-                              updateStatus.update_kind === 'patch' && formatUpdateSize(updateStatus.asset_size)
-                                ? `（增量更新 ${formatUpdateSize(updateStatus.asset_size)}）`
-                                : ''
-                            }`
-                          : ''}
-                        {updateStatus?.ignored && updateStatus.update_available
-                          ? ` · 已忽略 v${updateStatus.latest_version}`
-                          : ''}
+                        {updateStatus?.state === 'ready'
+                          ? ` · v${updateStatus.target_version || updateStatus.latest_version} 已就绪，待重启`
+                          : (
+                            <>
+                              {updateStatus?.checked && !updateStatus.update_available && ' · 已是最新版本'}
+                              {updateStatus?.update_available && !updateStatus.ignored
+                                ? ` · 有新版本 v${updateStatus.latest_version}${
+                                    updateStatus.update_kind === 'patch' && formatUpdateSize(updateStatus.asset_size)
+                                      ? `（增量更新 ${formatUpdateSize(updateStatus.asset_size)}）`
+                                      : ''
+                                  }`
+                                : ''}
+                              {updateStatus?.ignored && updateStatus.update_available
+                                ? ` · 已忽略 v${updateStatus.latest_version}`
+                                : ''}
+                            </>
+                          )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {updateStatus?.state === 'ready' && (
+                        <button
+                          type="button"
+                          disabled={restartingUpdate}
+                          onClick={() => void handleRestartReadyUpdate()}
+                          className="px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                        >
+                          <RefreshCw size={12} />
+                          {restartingUpdate ? '重启中…' : '立即重启'}
+                        </button>
+                      )}
                       {updateStatus?.ignored && updateStatus.update_available && (
                         <button
                           type="button"
-                          disabled={checkingUpdate}
+                          disabled={checkingUpdate || importingPatch}
                           onClick={() => void handleUnignoreAndNotify()}
                           className="px-3 py-1.5 rounded border text-xs cursor-pointer disabled:opacity-50"
                           style={{ borderColor: 'var(--border-subtle)' }}
@@ -1389,9 +1446,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           恢复提醒
                         </button>
                       )}
+                      {updateStatus?.install_mode === 'windows_installer' && (
+                        <>
+                          <input
+                            ref={patchInputRef}
+                            type="file"
+                            accept=".zip,application/zip"
+                            className="hidden"
+                            aria-label="选择本地增量更新包"
+                            onChange={(e) => {
+                              const picked = e.target.files?.[0];
+                              if (picked) void handleImportLocalPatch(picked);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={
+                              checkingUpdate ||
+                              importingPatch ||
+                              restartingUpdate ||
+                              ['downloading', 'verifying', 'installing', 'restarting'].includes(updateStatus.state)
+                            }
+                            onClick={() => patchInputRef.current?.click()}
+                            className="px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            style={{ borderColor: 'var(--border-subtle)' }}
+                          >
+                            <Upload size={12} />
+                            {importingPatch ? '校验中…' : '导入离线补丁'}
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
-                        disabled={checkingUpdate}
+                        disabled={checkingUpdate || importingPatch || restartingUpdate}
                         onClick={() => void handleCheckUpdate()}
                         className="px-3 py-1.5 rounded border text-xs cursor-pointer disabled:opacity-50"
                         style={{ borderColor: 'var(--border-subtle)' }}

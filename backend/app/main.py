@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -164,6 +164,38 @@ def apply_app_update(restart: bool = False):
         return start_update(force_refresh=False, restart=restart)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/system/update/import-patch", dependencies=[Depends(auth.admin)])
+async def import_local_app_patch(file: UploadFile = File(...)):
+    import tempfile
+    from app.db import get_db_path
+    from app.services.updater import _MAX_LOCAL_PATCH_BYTES, import_local_patch_update
+
+    updates_dir = get_db_path().parent.parent / "updates"
+    updates_dir.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".import-", suffix=".part", dir=str(updates_dir))
+    staged_path = Path(tmp_name)
+    try:
+        total = 0
+        with os.fdopen(fd, "wb") as out:
+            while True:
+                chunk = await file.read(131072)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_LOCAL_PATCH_BYTES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="更新包体积超过 64 MB 限制，请确认选择的是增量补丁包而非完整安装包",
+                    )
+                out.write(chunk)
+        return import_local_patch_update(staged_path, file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        await file.close()
+        staged_path.unlink(missing_ok=True)
 
 
 @app.get("/api/system/asr-status", dependencies=protected)

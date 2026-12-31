@@ -315,6 +315,14 @@ export const api = {
     request<AppUpdateStatus>(restart ? '/api/system/update/apply?restart=true' : '/api/system/update/apply', {
       method: 'POST',
     }),
+  importLocalPatchUpdate: async (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<AppUpdateStatus>('/api/system/update/import-patch', {
+      method: 'POST',
+      body: fd,
+    });
+  },
   batchAlignWords: (videoIds?: number[]) =>
     request<{ queued: number; video_ids: number[]; healer: WordTimingHealerStatus }>('/api/videos/align-words/batch', {
       method: 'POST',
