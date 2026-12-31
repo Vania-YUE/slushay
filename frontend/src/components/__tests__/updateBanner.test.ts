@@ -58,7 +58,10 @@ describe('UpdateBanner & UpdateHeaderPill visibility', () => {
   it('distinguishes preparation, verified reload and retry', () => {
     expect(getUpdatePillLabel(makeStatus({ state: 'installing', progress: 90 }), false, false)).toBe('准备安装…');
     expect(getUpdatePillLabel(makeStatus({ state: 'restarting', progress: 100 }), false, false)).toBe('正在刷新…');
-    expect(getUpdatePillLabel(makeStatus({ state: 'error', error: 'timeout' }), false, false)).toBe('更新至 v1.0.7');
+    expect(getUpdatePillLabel(makeStatus({ state: 'idle' }), false, false)).toBe('后台下载 v1.0.7');
+    expect(getUpdatePillLabel(makeStatus({ state: 'idle' }), false, true)).toBe('后台下载');
+    expect(getUpdatePillLabel(makeStatus({ state: 'error', error: 'timeout' }), false, false)).toBe('后台下载 v1.0.7');
+    expect(getUpdatePillLabel(makeStatus({ install_mode: 'git_source', state: 'idle' }), false, false)).toBe('更新至 v1.0.7');
     expect(computeRestartingFeedback(0, false, 92, '1.0.14', 'patch').message).toContain('准备安装 v1.0.14');
   });
 

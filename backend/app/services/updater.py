@@ -566,68 +566,84 @@ def get_update_status(*, force: bool = False) -> dict[str, Any]:
             release_assets,
             latest_ver,
         )
+        # When GitHub REST API is rate-limited (403) and fell back to redirect with empty assets,
+        # still probe patch-manifest.json on github.com directly so users get fast AppPatch downloads.
+        if update_available and not release_assets and not manifest_url and latest_ver:
+            tag = f"v{latest_ver}"
+            patch_name = f"Slushay-AppPatch-{latest_ver}.zip"
+            patch_url = f"{_ALLOWED_DOWNLOAD_PREFIX}{tag}/{patch_name}"
+            manifest_url = f"{_ALLOWED_DOWNLOAD_PREFIX}{tag}/patch-manifest.json"
+            patch_sums_url = full_sums_url
 
-        local_deps_hash = str(info.get("deps_hash") or "").strip().lower()
-        local_patch_schema = int(info.get("patch_schema") or 0)
-        applier_exists = _get_patch_applier_path().is_file()
+        # If release already lists assets (e.g. macOS bundle finished first) but NO Windows asset
+        # (neither AppPatch nor Setup .exe) has uploaded yet, wait silently instead of showing
+        # a premature "go to GitHub" fallback before background download is ready.
+        has_any_windows_asset = bool(patch_name or full_name)
+        if update_available and release_assets and not has_any_windows_asset:
+            update_available = False
+            ignored = False
+        else:
+            local_deps_hash = str(info.get("deps_hash") or "").strip().lower()
+            local_patch_schema = int(info.get("patch_schema") or 0)
+            applier_exists = _get_patch_applier_path().is_file()
 
-        patch_eligible = False
-        if (
-            update_available
-            and patch_name
-            and patch_url
-            and manifest_url
-            and local_deps_hash
-            and local_patch_schema >= 1
-            and applier_exists
-        ):
-            manifest = _fetch_patch_manifest(manifest_url, force=force)
-            if manifest:
-                manifest_ver = normalize_version(str(manifest.get("version") or ""))
-                manifest_asset = str(manifest.get("patch_asset") or "").strip()
-                manifest_sha = str(manifest.get("patch_sha256") or "").strip().lower()
-                deps_map = manifest.get("deps_hashes")
-                try:
-                    min_schema = int(manifest.get("min_launcher_schema", 1))
-                except (TypeError, ValueError):
-                    min_schema = 999999
-                expected_deps = (
-                    str(deps_map.get(info["variant"]) or "").strip().lower()
-                    if isinstance(deps_map, dict)
-                    else ""
-                )
-                sha_valid = (not manifest_sha) or bool(re.fullmatch(r"[0-9a-f]{64}", manifest_sha))
-                if (
-                    manifest_ver == normalize_version(latest_ver)
-                    and min_schema <= local_patch_schema
-                    and expected_deps == local_deps_hash
-                    and manifest_asset == patch_name
-                    and sha_valid
-                ):
-                    patch_eligible = True
-                    update_kind = "patch"
-                    asset_name = patch_name
-                    asset_url = patch_url
-                    asset_size = patch_size or int(manifest.get("patch_size") or 0)
-                    sums_url = patch_sums_url or full_sums_url
-                    patch_expected_sha256 = manifest_sha
-                    target_deps_hash = local_deps_hash
-
-        if not patch_eligible:
-            if full_name and full_url:
-                update_kind = "full"
-                asset_name = full_name
-                asset_url = full_url
-                asset_size = full_size
-                sums_url = full_sums_url
-            else:
-                update_kind = "full"
-                can_auto_update = False
-                if update_available:
-                    patch_only_incompatible_msg = (
-                        "当前安装环境不满足本次增量更新条件，且该版本未附带完整安装包，"
-                        "请前往 GitHub Releases 页面下载完整安装包覆盖升级。"
+            patch_eligible = False
+            if (
+                update_available
+                and patch_name
+                and patch_url
+                and manifest_url
+                and local_deps_hash
+                and local_patch_schema >= 1
+                and applier_exists
+            ):
+                manifest = _fetch_patch_manifest(manifest_url, force=force)
+                if manifest:
+                    manifest_ver = normalize_version(str(manifest.get("version") or ""))
+                    manifest_asset = str(manifest.get("patch_asset") or "").strip()
+                    manifest_sha = str(manifest.get("patch_sha256") or "").strip().lower()
+                    deps_map = manifest.get("deps_hashes")
+                    try:
+                        min_schema = int(manifest.get("min_launcher_schema", 1))
+                    except (TypeError, ValueError):
+                        min_schema = 999999
+                    expected_deps = (
+                        str(deps_map.get(info["variant"]) or "").strip().lower()
+                        if isinstance(deps_map, dict)
+                        else ""
                     )
+                    sha_valid = (not manifest_sha) or bool(re.fullmatch(r"[0-9a-f]{64}", manifest_sha))
+                    if (
+                        manifest_ver == normalize_version(latest_ver)
+                        and min_schema <= local_patch_schema
+                        and expected_deps == local_deps_hash
+                        and manifest_asset == patch_name
+                        and sha_valid
+                    ):
+                        patch_eligible = True
+                        update_kind = "patch"
+                        asset_name = patch_name
+                        asset_url = patch_url
+                        asset_size = patch_size or int(manifest.get("patch_size") or 0)
+                        sums_url = patch_sums_url or full_sums_url
+                        patch_expected_sha256 = manifest_sha
+                        target_deps_hash = local_deps_hash
+
+            if not patch_eligible:
+                if full_name and full_url:
+                    update_kind = "full"
+                    asset_name = full_name
+                    asset_url = full_url
+                    asset_size = full_size
+                    sums_url = full_sums_url
+                else:
+                    update_kind = "full"
+                    can_auto_update = False
+                    if update_available:
+                        patch_only_incompatible_msg = (
+                            "当前安装环境不满足本次增量更新条件，且该版本未附带完整安装包，"
+                            "请前往 GitHub Releases 页面下载完整安装包覆盖升级。"
+                        )
     elif info["install_mode"] == "macos_app":
         manual_update_command = _macos_install_command(info["variant"])
         if release:

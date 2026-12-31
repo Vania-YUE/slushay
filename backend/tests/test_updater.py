@@ -1022,3 +1022,36 @@ def test_import_local_patch_aborts_if_file_tampered_before_restart(isolated_upda
     assert snap["state"] == "error"
     assert "发生变化" in snap["error"]
     assert launched == []
+
+
+def test_windows_updater_waits_when_release_only_has_macos_assets(
+    isolated_update_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup_patch_capable_install(tmp_path / "win-wait", monkeypatch, version="1.0.25")
+    macos_only_release = {
+        "tag_name": "v1.0.26",
+        "version": "1.0.26",
+        "name": "Слушай v1.0.26",
+        "body": "",
+        "notes_summary": "local storage",
+        "html_url": "https://github.com/Vania-YUE/slushay/releases/tag/v1.0.26",
+        "published_at": "2026-12-31T12:12:00Z",
+        "assets": [
+            {
+                "name": "slushay-macos-bundle.tar.gz",
+                "size": 123456,
+                "browser_download_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.26/slushay-macos-bundle.tar.gz",
+            },
+            {
+                "name": "SHA256SUMS.txt",
+                "size": 256,
+                "browser_download_url": "https://github.com/Vania-YUE/slushay/releases/download/v1.0.26/SHA256SUMS.txt",
+            },
+        ],
+    }
+    monkeypatch.setattr(updater, "fetch_latest_release", lambda force=False: dict(macos_only_release))
+
+    st = updater.public_update_status()
+    assert st["update_available"] is False
+    assert st["can_auto_update"] is True
+    assert st["message"] == ""

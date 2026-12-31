@@ -19,8 +19,8 @@ export function ThemeToggleButton({
   size = 18,
   className = '',
 }: ThemeToggleButtonProps) {
-  const { edition, choose } = React.useContext(Appearance);
-  if (edition === 'film') return <AppearanceButton className={className} />;
+  const { edition } = React.useContext(Appearance);
+  if (edition !== 'classic') return <AppearanceButton className={className} />;
   const tooltip = tip ?? (dark ? '切换到浅色模式' : '切换到深色模式');
   return (
     <>
@@ -31,10 +31,7 @@ export function ThemeToggleButton({
       aria-label={ariaLabel}
       aria-pressed={dark}
       data-tip={tooltip}
-      onClick={e => {
-        if (edition !== 'classic') choose('classic');
-        onToggle(e);
-      }}
+      onClick={onToggle}
     >
       <Sun size={size} className="theme-icon sun" aria-hidden="true" />
       <Moon size={size} className="theme-icon moon" aria-hidden="true" />

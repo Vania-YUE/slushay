@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
 import { api } from '../api/client';
 import { resolveApiUrl } from '../api/session';
 import type { AppUpdateStatus } from '../types';
@@ -72,6 +72,9 @@ export function getUpdatePillLabel(
   if (status.state === 'verifying') return '校验中…';
   if (isActive) return `更新中 ${status.progress}%`;
   if (busy) return '启动更新…';
+  if (status.can_auto_update && status.install_mode === 'windows_installer') {
+    return compact ? '后台下载' : `后台下载 v${status.latest_version}`;
+  }
   if (!compact && status.can_auto_update) return `更新至 v${status.latest_version}`;
   return `更新 v${status.latest_version}`;
 }
@@ -435,31 +438,27 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
                   {busy ? (
                     <Loader2 size={13} className="update-spin" />
                   ) : null}
-                  <span>{errMsg ? '重试更新' : status.install_mode === 'windows_installer' ? '后台下载' : '立即更新'}</span>
+                  <span>{errMsg ? '重试下载' : status.install_mode === 'windows_installer' ? '后台下载' : '立即更新'}</span>
                   <ArrowRight size={14} aria-hidden="true" />
                 </button>
               ) : (
-                <a
-                  href={status.release_url}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
                   className="update-blue-pill"
+                  disabled={busy}
+                  onClick={() => {
+                    setLocalError('');
+                    setBusy(true);
+                    api
+                      .getAppUpdate(true)
+                      .then((next) => onStatusChange(next))
+                      .catch(() => setLocalError('暂时无法检查更新，请稍后重试'))
+                      .finally(() => setBusy(false));
+                  }}
                 >
-                  <span>下载更新</span>
-                  <ArrowRight size={14} aria-hidden="true" />
-                </a>
-              )}
-
-              {status.release_url && status.can_auto_update && status.state !== 'done' && status.state !== 'ready' && (
-                <a
-                  href={status.release_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="update-topbar-link"
-                >
-                  <span>详情</span>
-                  <ExternalLink size={11} />
-                </a>
+                  {busy ? <Loader2 size={13} className="update-spin" /> : <RefreshCw size={13} />}
+                  <span>重新检查</span>
+                </button>
               )}
 
               {status.state !== 'done' && status.state !== 'ready' && (
@@ -522,23 +521,6 @@ export const UpdateHeaderPill: React.FC<UpdateHeaderPillProps> = ({
     }
   };
 
-  if (!isActive && status.state !== 'done' && !status.can_auto_update && status.release_url) {
-    return (
-      <a
-        href={status.release_url}
-        target="_blank"
-        rel="noreferrer"
-        className={`update-header-pill${compact ? ' is-compact' : ''}`}
-        aria-label={`更新到新版本 v${status.latest_version}`}
-        data-tip={`发现新版本 v${status.latest_version}（当前 v${status.current_version}），点击前往下载`}
-      >
-        <span className="update-header-dot" aria-hidden="true" />
-        <span>{`更新 v${status.latest_version}`}</span>
-        <ArrowRight size={13} aria-hidden="true" />
-      </a>
-    );
-  }
-
   const label = getUpdatePillLabel(status, busy, compact);
 
   const isDone = status.state === 'done';
@@ -559,12 +541,16 @@ export const UpdateHeaderPill: React.FC<UpdateHeaderPillProps> = ({
       aria-label={
         status.state === 'ready' ? '查看已就绪的更新' : isDone
           ? `重启以更新至 v${targetVersion}`
-          : `一键更新至 v${status.latest_version}`
+          : status.can_auto_update
+            ? `后台下载更新 v${status.latest_version}`
+            : `查看新版本 v${status.latest_version}`
       }
       data-tip={
         status.state === 'ready' ? '查看已就绪的更新' : isDone
           ? `新版本 v${targetVersion} 已就绪，点击立即刷新重启`
-          : `发现新版本 v${status.latest_version}（当前 v${status.current_version}），点击立即更新`
+          : status.can_auto_update
+            ? `发现新版本 v${status.latest_version}（当前 v${status.current_version}），点击后台下载更新`
+            : `发现新版本 v${status.latest_version}（当前 v${status.current_version}），点击查看更新状态`
       }
       onClick={() => void handleClick()}
     >
