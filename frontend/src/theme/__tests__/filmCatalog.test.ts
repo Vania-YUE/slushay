@@ -36,11 +36,13 @@ describe('filmCatalog personalized 35mm single-slot reel', () => {
     const ids = FILM_CATALOG.map((c) => c.id);
     expect(ids).toContain('breathless');
     expect(ids).toContain('yiyi');
+    expect(ids).toContain('yiyi_mcdonalds');
+    expect(ids).toContain('yiyi_funeral');
     expect(ids).toContain('eighthalf');
     expect(ids).toContain('burning_dance');
     expect(ids).toContain('burning_snow');
     expect(ids).toContain('burning_tears');
-    expect(FILM_CATALOG).toHaveLength(18);
+    expect(FILM_CATALOG).toHaveLength(20);
   });
 
   it('replaces a single slot or two slots without modifying any other slot', () => {
