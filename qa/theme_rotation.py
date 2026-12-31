@@ -45,24 +45,37 @@ def check():
         assert page.locator(".poster-margins [data-layer=first]").evaluate("""el => {
             const rect = el.getBoundingClientRect();
             return rect.top <= 0 && rect.bottom >= innerHeight &&
-                ['::before','::after'].every(side => {
-                    const style = getComputedStyle(el, side);
+                ['.left','.right'].every(side => {
+                    const style = getComputedStyle(el.querySelector(side));
                     return style.backgroundImage !== 'none' && parseFloat(style.width) > 0;
                 });
         }""")
         page.evaluate("scrollTo(0, 0)")
         assert page.locator(".poster-title").first.evaluate("""el => {
-            const title = el.getBoundingClientRect(), band = el.parentElement.getBoundingClientRect();
+            const title = el.getBoundingClientRect(), band = el.closest('.poster-stage').getBoundingClientRect();
             return Math.abs(title.y + title.height / 2 - band.y - band.height / 2) < 5;
         }""")
         for title in ("红楔飞行", "冰场接力", "航空编队"):
             expect(poster).to_have_accessible_name("播放构成主义海报动效：" + title)
+            # The same ambient animation must survive the click and continue afterwards.
+            runners = page.locator(".poster-rotation .poster-runner:visible")
+            expect(runners).to_have_count(3)
+            runner = runners.first.element_handle()
+            assert runner.evaluate("el => el.getAnimations()[0].effect.getTiming().iterations === Infinity")
             page.clock.fast_forward(15_000)
+            poster.hover()
+            page.wait_for_function("""() => document.getAnimations().some(a =>
+                a.animationName === 'passage-cross' && a.playbackRate > 1)""", timeout=3000)
             poster.click()
+            assert runner.evaluate("el => el.isConnected && el.getAnimations()[0].playState === 'running'")
+            page.mouse.move(0, 0)
             stage = page.locator(".poster-sheet:is([data-layer=first],[data-layer=incoming]) .poster-stage")
             expect(stage).to_have_attribute("data-play", "true")
             page.clock.fast_forward(15_000)
         expect(poster).to_have_accessible_name("播放构成主义海报动效：红楔飞行")
+        page.emulate_media(reduced_motion="reduce")
+        expect(page.locator(".poster-passage:visible")).to_have_count(0)
+        page.emulate_media(reduced_motion="no-preference")
         page.get_by_role("button", name="外观与封面").click()
         page.get_by_label("界面主题").select_option("film")
         page.keyboard.press("Escape")
