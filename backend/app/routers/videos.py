@@ -20,7 +20,7 @@ from app.services.youtube import (
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Response, UploadFile
 from uuid import uuid4
 
-from app.db import ROOT_DIR, get_conn, record_study_activity, utc_now
+from app.db import get_conn, record_study_activity, utc_now
 from app.languages.registry import get_adapter
 from app.schemas import BatchAlignWordsRequest, PipelineRunRequest, VideoCreate, VideoUpdate
 from app.routers.captions import ingest_sentences_for_video
@@ -544,7 +544,7 @@ def run_pipeline(video_id: int, payload: PipelineRunRequest, tasks: BackgroundTa
 def seed_sample_video(language_code: str = "ru"):
     """Create a ready-to-use sample study unit (ru, en, or es) with aligned subtitles."""
     lang = language_code if language_code in ("ru", "en", "es") else "ru"
-    fixtures_dir = ROOT_DIR / "data" / "fixtures"
+    fixtures_dir = Path(__file__).resolve().parents[1] / "fixtures"
     en_path = None
     if lang == "es":
         src_path = fixtures_dir / "sample_madrid_conversation.srt"

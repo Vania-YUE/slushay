@@ -6,6 +6,10 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      verify_staged:
+        description: 'Install and test the staged release instead of rebuilding it'
+        type: boolean
+        default: false
       version:
         description: 'Installer version string (e.g. 1.0.0). Leave blank to use 0.1.0.'
         required: false
@@ -24,7 +28,56 @@ permissions:
   contents: write
 
 jobs:
+  # The public checkout has no offline DBs. Test the exact local release builds
+  # on disposable runners rather than publishing a second, incomplete Full.
+  verify-installers:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.verify_staged
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        variant: [Full, Lite]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify installer digest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          $ver = if ($env:VERSION) { $env:VERSION } else { $env:GITHUB_REF_NAME.TrimStart('v') }
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version" }
+          $name = "Slushay-Setup-$ver-${{ matrix.variant }}.exe"
+          $assets = gh release view "v$ver" --json assets --jq '.assets' | ConvertFrom-Json
+          $asset = $assets | Where-Object name -eq $name
+          if (!$asset.digest) { throw "Missing $name" }
+          gh release download "v$ver" -p $name -O setup.exe
+          if ("sha256:$((Get-FileHash setup.exe).Hash)" -ne $asset.digest) { throw "Installer mismatch" }
+          "VERSION=$ver" >> $env:GITHUB_ENV
+      - name: Install with an empty user profile and open all three sample lessons
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+          SLUSHAY_USER_DATA_DIR: ${{ runner.temp }}\fresh-user
+          SLUSHAY_RELAUNCH_PORT: '18975'
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'Slushay'
+          $setup = Start-Process .\setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/NOICONS',"/DIR=`"$app`"" -PassThru -WindowStyle Hidden
+          if (!$setup.WaitForExit(180000) -or $setup.ExitCode -ne 0) { throw 'Setup failed' }
+          foreach ($attempt in 1..30) {
+            try { $health = Invoke-RestMethod http://127.0.0.1:18975/api/health -TimeoutSec 2; break }
+            catch { Start-Sleep -Seconds 1 }
+          }
+          if ($health.version -ne $env:VERSION) { throw 'First launch failed' }
+          & "$app/python/python.exe" "$app/launcher/slushay_desktop.py" --stop
+          if ($LASTEXITCODE) { throw 'Could not close initial instance' }
+          & "$app/python/python.exe" packaging/windows/smoke_test_bundle.py --stage-dir $app --variant ${{ matrix.variant }}
+
   build-windows-installers:
+    if: github.event_name == 'workflow_dispatch' && !inputs.verify_staged
     runs-on: windows-latest
     steps:
       - name: Checkout repository

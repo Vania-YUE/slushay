@@ -393,13 +393,15 @@ function Build-Variant([string]$TargetVariant, [string]$UvExe, [string]$Standalo
 
         $srcDicts = Join-Path $RepoRoot "data\dicts"
         $dstDicts = Join-Path $stageDir "data\dicts"
-        if (Test-Path $srcDicts) {
-            $dictFiles = Get-ChildItem -Path $srcDicts -File -Filter "*.db" -ErrorAction SilentlyContinue
-            if ($dictFiles) {
-                Invoke-RobocopySync -Src $srcDicts -Dst $dstDicts -ExtraArgs @("*.db")
-                Write-Host "[Stage:$TargetVariant] Bundled offline dict packs: $(($dictFiles.Name) -join ', ')"
+        $packs = @("dabruks", "freedict_rus_eng", "ecdict", "oewn_en", "wiktionary_en_zh", "wiktionary_es_en", "wiktionary_es_zh")
+        foreach ($pack in $packs) {
+            $path = Join-Path $srcDicts "$pack.db"
+            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or !(Get-Item -LiteralPath $path).Length) {
+                throw "Full requires offline dictionary: $path"
             }
         }
+        Invoke-RobocopySync -Src $srcDicts -Dst $dstDicts -ExtraArgs @("*.db")
+        Write-Host "[Stage:Full] Bundled offline dict packs: $($packs -join ', ')"
     } else {
         # Ensure Lite stage has empty data/
         $stageData = Join-Path $stageDir "data"

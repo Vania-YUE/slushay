@@ -148,6 +148,13 @@ def main() -> int:
             st, _ = http_get(f"{base_url}{path}")
             assert st == 200, f"GET {path} returned {st}"
 
+        # Exercise the packaged resources with no source checkout or previous lessons.
+        for lang in ("ru", "es", "en"):
+            _, sample = http_post_json(f"{base_url}/api/videos/seed-sample?language_code={lang}", {})
+            assert sample["language_code"] == lang
+            _, lesson = http_get(f"{base_url}/api/videos/{sample['id']}?study=true")
+            assert json.loads(lesson)["sentences"], f"Empty {lang} sample"
+
         # 4. Verify Russian & Spanish morphology/stress analysis
         status, lookup_ru = http_post_json(
             f"{base_url}/api/nlp/analyze",
@@ -167,16 +174,13 @@ def main() -> int:
             assert primary.get("gloss_en"), (
                 f"Expected offline Russian gloss in Full bundle, got: {primary}"
             )
-            if (stage / "data" / "dicts" / "dabruks.db").exists():
-                st_r, body_r = http_get(f"{base_url}/api/system/readiness")
-                assert st_r == 200, f"GET /api/system/readiness returned {st_r}"
-                readiness = json.loads(body_r)
-                assert readiness["offline_dicts"]["dabruks"]["installed"] is True, (
-                    f"Expected bundled dabruks.db to be detected in Full bundle, got: {readiness}"
-                )
-                assert primary.get("gloss_zh"), (
-                    f"Expected offline Chinese gloss from bundled dabruks.db, got: {primary}"
-                )
+            _, body = http_get(f"{base_url}/api/dictionaries/packs")
+            packs = {pack["id"]: pack for pack in json.loads(body)}
+            for name in ("dabruks", "freedict_rus_eng", "ecdict", "oewn_en",
+                         "wiktionary_en_zh", "wiktionary_es_en", "wiktionary_es_zh"):
+                assert (stage / "data" / "dicts" / f"{name}.db").is_file(), name
+                assert packs[name]["installed"] and packs[name]["entry_count"] > 0, packs[name]
+            assert primary.get("gloss_zh"), "Missing offline Chinese gloss for молоко"
         else:
             assert primary.get("lemma") == "молоко", (
                 f"Expected pymorphy3 lemma in Lite bundle, got: {lookup_ru}"
