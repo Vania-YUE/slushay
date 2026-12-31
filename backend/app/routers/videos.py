@@ -334,6 +334,9 @@ def create_video(payload: VideoCreate, tasks: BackgroundTasks):
         )
         row = conn.execute("SELECT * FROM videos WHERE id = ?", (cur.lastrowid,)).fetchone()
         enqueue(conn, tasks, row)
+    from app.services.telemetry import record_video_import
+
+    record_video_import(platform)
     return dict(row)
 
 
@@ -486,6 +489,9 @@ async def transcribe_local_media(video_id: int, tasks: BackgroundTasks, file: Up
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
         job = enqueue_local_audio(conn, tasks, row, dest)
+    from app.services.telemetry import record_video_import
+
+    record_video_import("local")
     return {"state": "fetching", "pipeline_stage": "TRANSCRIBING", "job_id": job, "device": caps["device"]}
 
 
@@ -1067,6 +1073,9 @@ def save_local_media(video_id: int, file: UploadFile = File(...)):
                 storage.delete_object(stale_key)
             except Exception:
                 pass
+    from app.services.telemetry import record_video_import
+
+    record_video_import("local")
     return {
         "saved": True,
         "mode": kind,

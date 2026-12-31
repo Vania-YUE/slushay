@@ -355,3 +355,17 @@ class BilibiliSettingsUpdate(BaseModel):
 
 class BilibiliQrPollRequest(BaseModel):
     qrcode_key: str = Field(..., min_length=8, max_length=128)
+
+
+class TelemetryConsentUpdate(BaseModel):
+    consent: Literal["accepted", "declined"]
+    language: Literal["ru", "es", "en", "other"] | None = None
+    theme: Literal["classic", "print", "film", "other"] | None = None
+
+
+class TelemetryEventRequest(BaseModel):
+    event: str | None = Field(default=None, max_length=40)
+    delta: int = Field(default=1, ge=1, le=500)
+    error_code: str | None = Field(default=None, max_length=40)
+    language: Literal["ru", "es", "en", "other"] | None = None
+    theme: Literal["classic", "print", "film", "other"] | None = None

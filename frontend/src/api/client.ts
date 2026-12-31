@@ -31,6 +31,7 @@ import type {
   StressDetail,
   StudyActivityResponse,
   SystemReadinessStatus,
+  TelemetryStatus,
   TranslationResponse,
   UpgradePreviewResponse,
   VideoDifficultyResponse,
@@ -670,5 +671,33 @@ export const api = {
     request<{ strategy: string; comparisons: CompareTranslationItem[] }>('/api/translate/compare', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  // Opt-in anonymous usage statistics (strict allowlist, no PII)
+  getTelemetryStatus: () => request<TelemetryStatus>('/api/system/telemetry'),
+  setTelemetryConsent: (payload: {
+    consent: 'accepted' | 'declined';
+    language?: string;
+    theme?: string;
+  }) =>
+    request<TelemetryStatus>('/api/system/telemetry/consent', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  recordTelemetryEvent: (payload: {
+    event?: string;
+    delta?: number;
+    error_code?: string;
+    language?: string;
+    theme?: string;
+  }) =>
+    request<{ recorded: boolean }>('/api/system/telemetry/event', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      keepalive: true,
+    }),
+  flushTelemetry: () =>
+    request<{ sent: boolean; reason: string; status: TelemetryStatus }>('/api/system/telemetry/flush', {
+      method: 'POST',
     }),
 };

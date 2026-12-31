@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   dismissWelcomeNoticePermanently,
   isWelcomeNoticeDismissed,
+  shouldAutoShowTelemetryPrompt,
   shouldAutoShowWelcomeNotice,
   WELCOME_NOTICE_DISMISSED_KEY,
   WELCOME_NOTICE_ITEMS,
@@ -84,5 +85,53 @@ describe('WelcomeNoticeModal helpers', () => {
       expect(item.label.length).toBeGreaterThan(0);
       expect(item.text.length).toBeGreaterThan(10);
     }
+  });
+
+  it('prevents double-popup when welcome notice closes in the same session', () => {
+    // Standalone telemetry prompt shows for existing admin users who dismissed old notice
+    expect(
+      shouldAutoShowTelemetryPrompt({
+        booting: false,
+        activeVideoId: null,
+        welcomeNoticeOpen: false,
+        isAdmin: true,
+        consent: 'undecided',
+        dismissedSession: false,
+      }),
+    ).toBe(true);
+
+    // Must NOT pop up again once user dismissed the welcome notice in the same session
+    expect(
+      shouldAutoShowTelemetryPrompt({
+        booting: false,
+        activeVideoId: null,
+        welcomeNoticeOpen: false,
+        isAdmin: true,
+        consent: 'undecided',
+        dismissedSession: true,
+      }),
+    ).toBe(false);
+
+    // Must NOT show when already decided or for non-admin users
+    expect(
+      shouldAutoShowTelemetryPrompt({
+        booting: false,
+        activeVideoId: null,
+        welcomeNoticeOpen: false,
+        isAdmin: true,
+        consent: 'declined',
+        dismissedSession: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoShowTelemetryPrompt({
+        booting: false,
+        activeVideoId: null,
+        welcomeNoticeOpen: false,
+        isAdmin: false,
+        consent: 'undecided',
+        dismissedSession: false,
+      }),
+    ).toBe(false);
   });
 });

@@ -19,6 +19,8 @@ from app.schemas import (
     BilibiliQrPollRequest,
     BilibiliSettingsUpdate,
     FreeTranslateSettingUpdate,
+    TelemetryConsentUpdate,
+    TelemetryEventRequest,
     UpdateIgnoreRequest,
     YouTubeProxyTestRequest,
     YouTubeSettingsUpdate,
@@ -59,6 +61,13 @@ async def lifespan(_app: FastAPI):
             ensure_daily_snapshot(db_path)
         except Exception:
             logger.warning("Daily auto-snapshot skipped", exc_info=True)
+        try:
+            from app.services.telemetry import record_event, schedule_background_flush
+
+            if record_event("app_launch"):
+                schedule_background_flush(delay_sec=15.0)
+        except Exception:
+            logger.debug("Telemetry startup hook skipped", exc_info=True)
     from app.db import get_conn
     with get_conn(system=True) as conn:
         conn.execute(
@@ -428,6 +437,48 @@ def poll_bilibili_qr(payload: BilibiliQrPollRequest):
     if result.get("status") == "confirmed":
         result["readiness"] = _build_readiness_payload()
     return result
+
+
+@app.get("/api/system/telemetry", dependencies=protected)
+def get_telemetry_status_endpoint():
+    from app.services.telemetry import get_telemetry_status
+
+    return get_telemetry_status()
+
+
+@app.put("/api/system/telemetry/consent", dependencies=[Depends(auth.admin)])
+def update_telemetry_consent_endpoint(payload: TelemetryConsentUpdate):
+    from app.services.telemetry import set_telemetry_consent
+
+    try:
+        return set_telemetry_consent(
+            payload.consent,
+            language=payload.language,
+            theme=payload.theme,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/system/telemetry/event", dependencies=protected)
+def record_telemetry_event_endpoint(payload: TelemetryEventRequest):
+    from app.services.telemetry import record_event
+
+    recorded = record_event(
+        payload.event,
+        delta=payload.delta,
+        error_code=payload.error_code,
+        language=payload.language,
+        theme=payload.theme,
+    )
+    return {"recorded": recorded}
+
+
+@app.post("/api/system/telemetry/flush", dependencies=[Depends(auth.admin)])
+def flush_telemetry_endpoint():
+    from app.services.telemetry import flush_telemetry
+
+    return flush_telemetry(force=True)
 
 
 # Serve built frontend SPA when available (single-port production/local mode)

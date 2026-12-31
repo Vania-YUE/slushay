@@ -11,7 +11,7 @@
   <a href="https://github.com/Vania-YUE/slushay/releases"><img src="https://img.shields.io/github/downloads/Vania-YUE/slushay/total?style=flat-square&label=Downloads&color=0f766e" alt="Downloads" /></a>
   <a href="#-download--下载安装"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-2563eb?style=flat-square" alt="Platform" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-4b5563?style=flat-square" alt="License" /></a>
-  <a href="#-privacy--隐私与零遥测"><img src="https://img.shields.io/badge/Privacy-100%25_Local--First_%C2%B7_Zero_Telemetry-16a34a?style=flat-square" alt="Zero Telemetry" /></a>
+  <a href="#-privacy--隐私与默认零遥测"><img src="https://img.shields.io/badge/Privacy-100%25_Local--First_%C2%B7_Default_Zero_Telemetry-16a34a?style=flat-square" alt="Default Zero Telemetry" /></a>
 </p>
 
 <p>
@@ -30,11 +30,11 @@
 
 ### 🌐 What is Слушай · Slushay? / 项目简介 / О проекте
 
-> 🇨🇳 **中文**：**Слушай（俄语「听」）**是一款**面向外语学习者的本地优先逐词精听工作台**（现内置俄语、西班牙语与英语深度支持）——粘贴 YouTube / B 站等视频链接或导入本地音视频，自动完成语义断句与逐词时间轴对齐，支持**单击任意单词毫秒级回播、82 万词典权威俄语重音、离线六格变格表、盲听训练与个人语料库复习**；100% 本地运行，零遥测、无需注册。
+> 🇨🇳 **中文**：**Слушай（俄语「听」）**是一款**面向外语学习者的本地优先逐词精听工作台**（现内置俄语、西班牙语与英语深度支持）——粘贴 YouTube / B 站等视频链接或导入本地音视频，自动完成语义断句与逐词时间轴对齐，支持**单击任意单词毫秒级回播、82 万词典权威俄语重音、离线六格变格表、盲听训练与个人语料库复习**；100% 本地运行，默认零遥测（可选匿名使用统计，默认关闭）、无需注册。
 >
-> 🇺🇸 **English**: **Слушай (Slushay — Russian for *"Listen"*)** is a **local-first, word-level intensive listening workbench for foreign language learners** (with deep built-in support for Russian, Spanish, and English). Paste a video link or load local media for automatic semantic segmentation, **millisecond click-to-seek word replay, 820k-form dictionary-verified Russian stress marks, offline 6-case declension tables, blind listening mode, and personal SRS corpus review** — running 100% locally with zero telemetry.
+> 🇺🇸 **English**: **Слушай (Slushay — Russian for *"Listen"*)** is a **local-first, word-level intensive listening workbench for foreign language learners** (with deep built-in support for Russian, Spanish, and English). Paste a video link or load local media for automatic semantic segmentation, **millisecond click-to-seek word replay, 820k-form dictionary-verified Russian stress marks, offline 6-case declension tables, blind listening mode, and personal SRS corpus review** — running 100% locally with zero telemetry by default (opt-in anonymous usage stats, off by default).
 >
-> 🇷🇺 **Русский**: **Слушай (Slushay)** — это **локальная платформа для пословного аудирования для изучающих иностранные языки** (встроенная поддержка русского, испанского и английского). Вставьте ссылку на видео или откройте локальный файл: автоматическая сегментация и выравнивание по словам, **точное воспроизведение любого слова по клику, словарные ударения (820 тыс. форм), оффлайн-таблица падежей, режим слепого аудирования и личный словарь с интервальным повторением** — 100% локально, без телеметрии и регистрации.
+> 🇷🇺 **Русский**: **Слушай (Slushay)** — это **локальная платформа для пословного аудирования для изучающих иностранные языки** (встроенная поддержка русского, испанского и английского). Вставьте ссылку на видео или откройте локальный файл: автоматическая сегментация и выравнивание по словам, **точное воспроизведение любого слова по клику, словарные ударения (820 тыс. форм), оффлайн-таблица падежей, режим слепого аудирования и личный словарь с интервальным повторением** — 100% локально, без телеметрии по умолчанию и без регистрации.
 
 ---
 
@@ -289,9 +289,10 @@ flowchart LR
 
 ---
 
-## 🔒 Privacy · 隐私与零遥测
+## 🔒 Privacy · 隐私与默认零遥测
 
-- **100% Local-First · 零数据回传**：无任何统计 SDK、无后台埋点、无需注册登录。
+- **100% Local-First · 默认零数据回传**：无需注册登录，无第三方统计 SDK。
+- **可选匿名使用统计（默认关闭）**：首次打开提供可自由拒绝的提示；仅在您明确点击「接受」后，才按天汇总发送纯功能使用计数（版本号、系统大类、语种/主题偏好与导入/功能/报错次数），**绝不采集任何视频链接、标题、本地文件路径、字幕、生词笔记、用户名、IP 或设备 ID**，并可在「设置 → 偏好」中随时预览实际发送的 JSON 或一键关闭。
 - **完全掌控你的数据**：全部课程、生词、笔记与可选 AI API Key 均存储在标准本地 SQLite 文件（`slushay.db`），右上角 **「…」** 菜单支持一键 JSON 导出与跨机迁移。
 
 ---

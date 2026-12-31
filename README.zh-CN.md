@@ -12,7 +12,7 @@
   <a href="https://github.com/Vania-YUE/slushay/releases/latest"><img src="https://img.shields.io/github/v/release/Vania-YUE/slushay?style=flat-square&label=最新版本&color=111827" alt="Latest Release" /></a>
   <a href="https://github.com/Vania-YUE/slushay/releases"><img src="https://img.shields.io/github/downloads/Vania-YUE/slushay/total?style=flat-square&label=累计下载&color=0f766e" alt="Downloads" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/协议-PolyForm_Noncommercial_1.0.0-4b5563?style=flat-square" alt="License" /></a>
-  <a href="#隐私与零遥测"><img src="https://img.shields.io/badge/隐私-100%25_本地运行_%C2%B7_零遥测-16a34a?style=flat-square" alt="Privacy" /></a>
+  <a href="#-隐私与默认零遥测"><img src="https://img.shields.io/badge/隐私-100%25_本地运行_%C2%B7_默认零遥测-16a34a?style=flat-square" alt="Privacy" /></a>
 </p>
 
 </div>
@@ -21,11 +21,11 @@
 
 ### 🌐 项目核心定位（中 / 英 / 俄）
 
-> 🇨🇳 **中文**：**Слушай（俄语「听」）**是一款**面向外语学习者的本地优先逐词精听工作台**（现内置俄语、西班牙语与英语深度支持）——粘贴视频链接或导入本地音视频，即可体验毫秒级点词即播、82 万词典权威俄语重音、离线六格变格表、盲听训练与个人语料库复习；100% 本地运行，零遥测、免注册。
+> 🇨🇳 **中文**：**Слушай（俄语「听」）**是一款**面向外语学习者的本地优先逐词精听工作台**（现内置俄语、西班牙语与英语深度支持）——粘贴视频链接或导入本地音视频，即可体验毫秒级点词即播、82 万词典权威俄语重音、离线六格变格表、盲听训练与个人语料库复习；100% 本地运行，默认零遥测（可选匿名使用统计，默认关闭）、免注册。
 >
-> 🇺🇸 **English**: **Слушай (Slushay)** is a **local-first, word-level intensive listening workbench for foreign language learners** (built-in support for Russian, Spanish, and English) — click-to-seek word replay, 820k-form dictionary-verified Russian stress marks, offline declension tables, blind listening, and personal SRS corpus review with zero telemetry.
+> 🇺🇸 **English**: **Слушай (Slushay)** is a **local-first, word-level intensive listening workbench for foreign language learners** (built-in support for Russian, Spanish, and English) — click-to-seek word replay, 820k-form dictionary-verified Russian stress marks, offline declension tables, blind listening, and personal SRS corpus review with zero telemetry by default (opt-in anonymous stats, off by default).
 >
-> 🇷🇺 **Русский**: **Слушай (Slushay)** — локальная платформа для пословного аудирования для изучающих иностранные языки (встроенная поддержка русского, испанского и английского): точное воспроизведение любого слова по клику, словарные ударения (820 тыс. форм), оффлайн-склонения и параллельные субтитры без сбора данных.
+> 🇷🇺 **Русский**: **Слушай (Slushay)** — локальная платформа для пословного аудирования для изучающих иностранные языки (встроенная поддержка русского, испанского и английского): точное воспроизведение любого слова по клику, словарные ударения (820 тыс. форм), оффлайн-склонения и параллельные субтитры без сбора данных по умолчанию.
 
 ---
 
@@ -102,9 +102,9 @@ chmod +x start.sh && ./start.sh
 
 ---
 
-## 🔒 隐私与零遥测
+## 🔒 隐私与默认零遥测
 
-100% 纯本地运行，无任何后台统计或数据上传，学习记录与 AI API Key 全部存在本机 `slushay.db`。
+100% 本地优先运行，默认不上传任何数据，学习记录与 AI API Key 全部存在本机 `slushay.db`。首次启动提供可选的「匿名使用数据分享」（默认关闭、可随时拒绝或在「设置 → 偏好」中开关与预览报文），仅包含版本号、系统大类、语种/主题偏好与纯功能/报错计数，**绝不涉及个人隐私、视频链接、标题、本地文件路径、生词笔记或设备 ID**。
 
 ## ⚖️ 许可与商业授权
 

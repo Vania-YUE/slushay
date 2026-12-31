@@ -7,6 +7,7 @@ import { hasCompletedOnboardingTour, OnboardingTour } from './components/Onboard
 import {
   dismissWelcomeNoticePermanently,
   isWelcomeNoticeDismissed,
+  shouldAutoShowTelemetryPrompt,
   shouldAutoShowWelcomeNotice,
   WelcomeNoticeModal,
 } from './components/WelcomeNoticeModal';
@@ -43,8 +44,10 @@ import type {
   LearningLanguage,
   SettingsTab,
   SystemReadinessStatus,
+  TelemetryStatus,
   VideoItem,
 } from './types';
+import { getCurrentThemeId, setTelemetryEnabledCache, trackUsageEvent } from './utils/telemetry';
 import { offlineCache } from './offline/offlineCache';
 import { subscribeIncomingShares } from './native/androidBridge';
 import { applyTheme, readInitialDark, toggleThemeWithReveal } from './theme/toggleTheme';
@@ -86,6 +89,9 @@ export function App({ user }: { user: Account }) {
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const lastNotifiedVersionRef = React.useRef('');
+  const [telemetryStatus, setTelemetryStatus] = useState<TelemetryStatus | null>(null);
+  const [telemetryBusy, setTelemetryBusy] = useState(false);
+  const [telemetryDismissedSession, setTelemetryDismissedSession] = useState(false);
 
   const [dark, setDark] = useState<boolean>(readInitialDark);
   const darkRef = React.useRef(dark);
@@ -214,9 +220,57 @@ export function App({ user }: { user: Account }) {
     dismissedSession: welcomeDismissedSession,
   });
 
+  const telemetryPromptOnly = shouldAutoShowTelemetryPrompt({
+    booting,
+    activeVideoId,
+    welcomeNoticeOpen,
+    isAdmin: user.role === 'admin',
+    consent: telemetryStatus?.consent,
+    dismissedSession: telemetryDismissedSession,
+  });
+
+  const handleTelemetryStatusChange = useCallback((next: TelemetryStatus) => {
+    setTelemetryStatus(next);
+    setTelemetryEnabledCache(next.enabled);
+  }, []);
+
+  const handleDecideTelemetry = useCallback(
+    async (consent: 'accepted' | 'declined') => {
+      setTelemetryBusy(true);
+      try {
+        const next = await api.setTelemetryConsent({
+          consent,
+          language: activeLanguage,
+          theme: getCurrentThemeId(),
+        });
+        handleTelemetryStatusChange(next);
+      } catch {
+        // Never trap the user in a modal if telemetry consent request fails
+      } finally {
+        setTelemetryDismissedSession(true);
+        setTelemetryBusy(false);
+      }
+    },
+    [activeLanguage, handleTelemetryStatusChange],
+  );
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getTelemetryStatus()
+      .then((st) => {
+        if (!active) return;
+        handleTelemetryStatusChange(st);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [handleTelemetryStatusChange]);
+
   // Auto-open interactive onboarding tour once for brand-new users (after welcome notice is closed)
   useEffect(() => {
-    if (booting || welcomeNoticeOpen || tourAutoCheckedRef.current || activeVideoId !== null) return;
+    if (booting || welcomeNoticeOpen || telemetryPromptOnly || tourAutoCheckedRef.current || activeVideoId !== null) return;
     tourAutoCheckedRef.current = true;
     if (hasCompletedOnboardingTour()) return;
     const hasRealCourses = videos.some((v) => v.channel !== 'Слушай Built-in Fixture');
@@ -292,6 +346,7 @@ export function App({ user }: { user: Account }) {
   const handleSelectLanguage = useCallback((lang: LearningLanguage) => {
     if (lang === 'ru' || lang === 'en' || lang === 'es') {
       setActiveLanguage(lang);
+      trackUsageEvent(undefined, { language: lang });
     }
   }, []);
 
@@ -460,6 +515,8 @@ export function App({ user }: { user: Account }) {
               setUpdateStatus(next);
               setUpdateBannerDismissed(false);
             }}
+            telemetryStatus={telemetryStatus}
+            onTelemetryStatusChange={handleTelemetryStatusChange}
             readiness={readiness}
             onReadinessChange={setReadiness}
             onStartTour={handleStartTour}
@@ -485,13 +542,24 @@ export function App({ user }: { user: Account }) {
       )}
 
       <WelcomeNoticeModal
-        open={welcomeNoticeOpen}
-        onAcknowledge={() => setWelcomeDismissedSession(true)}
-        onClose={() => setWelcomeDismissedSession(true)}
+        open={welcomeNoticeOpen || telemetryPromptOnly}
+        telemetryOnly={telemetryPromptOnly}
+        telemetryStatus={telemetryStatus}
+        telemetryBusy={telemetryBusy}
+        onDecideTelemetry={user.role === 'admin' ? (c) => void handleDecideTelemetry(c) : undefined}
+        onAcknowledge={() => {
+          setWelcomeDismissedSession(true);
+          setTelemetryDismissedSession(true);
+        }}
+        onClose={() => {
+          setWelcomeDismissedSession(true);
+          setTelemetryDismissedSession(true);
+        }}
         onDismissForever={() => {
           dismissWelcomeNoticePermanently();
           setWelcomeDismissedForever(true);
           setWelcomeDismissedSession(true);
+          setTelemetryDismissedSession(true);
         }}
       />
 

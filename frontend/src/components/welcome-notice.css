@@ -218,6 +218,128 @@
   outline-offset: 3px;
 }
 
+/* Optional anonymous usage sharing card inside WelcomeNoticeModal */
+.welcome-telemetry-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.welcome-telemetry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.welcome-telemetry-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.welcome-telemetry-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.welcome-telemetry-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: var(--text-secondary);
+}
+
+.welcome-telemetry-preview-toggle {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.welcome-telemetry-preview-toggle:hover {
+  text-decoration: underline;
+}
+
+.welcome-telemetry-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre;
+}
+
+.welcome-telemetry-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.welcome-telemetry-btn {
+  flex: 1 1 140px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--quick) var(--ease), background-color var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+.welcome-telemetry-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.welcome-telemetry-btn.is-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.welcome-telemetry-btn.is-primary:hover:not(:disabled) {
+  background: var(--accent-bright);
+  color: var(--on-accent);
+}
+
+.welcome-telemetry-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+html[data-edition="print"] .welcome-telemetry-box,
+html[data-edition="print"] .welcome-telemetry-btn,
+html[data-edition="print"] .welcome-telemetry-pre {
+  border-radius: 0;
+  border-color: #171513;
+}
+
 /* --------------------------------------------------------------------------
  * Theme 2: Print / 苏联构成主义 (Constructivist Letterpress)
  * -------------------------------------------------------------------------- */

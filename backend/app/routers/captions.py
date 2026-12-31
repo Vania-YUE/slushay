@@ -1845,6 +1845,9 @@ def export_video_captions(
         f"filename*=UTF-8''{encoded_stem}-{export_mode}.{fmt}"
     )
 
+    from app.services.telemetry import record_event
+
+    record_event("subtitle_export", language=language_code)
     return Response(
         content=body.encode("utf-8"),
         media_type=_EXPORT_FORMATS[fmt],

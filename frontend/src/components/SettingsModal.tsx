@@ -4,8 +4,9 @@ import { BilibiliLoginPanel } from './BilibiliLoginPanel';
 import {StudioTabs} from './Studio';
 import { formatUpdateSize } from './UpdateBanner';
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Compass, Download, ExternalLink, HardDrive, Plus, RefreshCw, Trash2, Upload, X } from 'lucide-react';
+import { CheckCircle2, Compass, Download, ExternalLink, HardDrive, Plus, RefreshCw, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../api/client';
+import { getCurrentThemeId, setTelemetryEnabledCache } from '../utils/telemetry';
 import type {
   AIProviderItem,
   AppUpdateStatus,
@@ -20,6 +21,7 @@ import type {
   LocalStorageInfo,
   SettingsTab,
   SystemReadinessStatus,
+  TelemetryStatus,
   YouTubeProxyTestResponse,
   YouTubeSettingsResponse,
 } from '../types';
@@ -38,6 +40,8 @@ interface SettingsModalProps {
   onChangeSplashSound: (v: boolean) => void;
   updateStatus?: AppUpdateStatus | null;
   onUpdateStatusChange?: (next: AppUpdateStatus) => void;
+  telemetryStatus?: TelemetryStatus | null;
+  onTelemetryStatusChange?: (next: TelemetryStatus) => void;
   readiness?: SystemReadinessStatus | null;
   onReadinessChange?: (next: SystemReadinessStatus) => void;
   onStartTour?: () => void;
@@ -58,6 +62,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeSplashSound,
   updateStatus,
   onUpdateStatusChange,
+  telemetryStatus: telemetryStatusProp,
+  onTelemetryStatusChange,
   readiness,
   onReadinessChange,
   onStartTour,
@@ -105,6 +111,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [snapshotBusy, setSnapshotBusy] = useState(false);
   const [snapshotHint, setSnapshotHint] = useState('');
   const [mergingPath, setMergingPath] = useState<string | null>(null);
+  const [telemetryState, setTelemetryState] = useState<TelemetryStatus | null>(telemetryStatusProp ?? null);
+  const [telemetryBusy, setTelemetryBusy] = useState(false);
+  const [telemetryFlushBusy, setTelemetryFlushBusy] = useState(false);
+  const [telemetryHint, setTelemetryHint] = useState('');
+  const [showTelemetryPreview, setShowTelemetryPreview] = useState(false);
   const patchInputRef = useRef<HTMLInputElement | null>(null);
   const [freeTranslateBusy, setFreeTranslateBusy] = useState(false);
 
@@ -317,11 +328,62 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleToggleTelemetry = async (enabled: boolean) => {
+    setError('');
+    setTelemetryHint('');
+    setTelemetryBusy(true);
+    try {
+      const next = await api.setTelemetryConsent({
+        consent: enabled ? 'accepted' : 'declined',
+        language: activeLanguage,
+        theme: getCurrentThemeId(),
+      });
+      setTelemetryState(next);
+      setTelemetryEnabledCache(next.enabled);
+      onTelemetryStatusChange?.(next);
+      setTelemetryHint(enabled ? '已开启匿名使用数据分享，感谢支持！' : '已关闭分享并清空本地待发计数');
+    } catch (err) {
+      report(err);
+    } finally {
+      setTelemetryBusy(false);
+    }
+  };
+
+  const handleFlushTelemetry = async () => {
+    setError('');
+    setTelemetryHint('');
+    setTelemetryFlushBusy(true);
+    try {
+      const res = await api.flushTelemetry();
+      setTelemetryState(res.status);
+      onTelemetryStatusChange?.(res.status);
+      if (res.sent) {
+        setTelemetryHint('已成功发送本次匿名聚合数据');
+      } else if (res.reason === 'endpoint_not_configured') {
+        setTelemetryHint('当前尚未配置中转服务地址（SLUSHAY_TELEMETRY_URL），暂未发送');
+      } else {
+        setTelemetryHint(`本次未发送（${res.reason}），不影响本地使用`);
+      }
+    } catch (err) {
+      report(err);
+    } finally {
+      setTelemetryFlushBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (telemetryStatusProp) setTelemetryState(telemetryStatusProp);
+  }, [telemetryStatusProp]);
+
   useEffect(() => {
     setError('');
     if (tab === 'ai' || tab === 'dict' || tab === 'sync') load().catch(report);
     if (tab === 'prefs' && admin) {
       api.getStorageInfo().then(setStorageInfo).catch(() => {});
+      api.getTelemetryStatus().then((st) => {
+        setTelemetryState(st);
+        onTelemetryStatusChange?.(st);
+      }).catch(() => {});
     }
   }, [dictLang, tab, admin]);
 
@@ -1500,6 +1562,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
                       <CheckCircle2 size={14} />
                       <span>{snapshotHint}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+              {admin && telemetryState && (
+                <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <ShieldCheck size={14} />
+                      <span>匿名使用数据分享</span>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={telemetryState.enabled}
+                        disabled={telemetryBusy}
+                        onChange={(e) => void handleToggleTelemetry(e.target.checked)}
+                      />
+                      <span>{telemetryState.enabled ? '已开启' : '已关闭（默认）'}</span>
+                    </label>
+                  </div>
+                  <div className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    完全不涉及个人隐私与本地任何情况（绝不收集视频链接、标题、本地文件路径、生词笔记、字幕、用户名、IP 或设备 ID）。仅按天匿名汇总版本号、系统大类、语种/主题偏好与纯功能计数至 GitHub「用户数据反馈」私有仓库，帮助改进产品。
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setShowTelemetryPreview((v) => !v)}
+                      className="px-2.5 py-1 rounded border cursor-pointer"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      {showTelemetryPreview ? '收起数据预览' : '预览待发送 JSON'}
+                    </button>
+                    {telemetryState.enabled && (
+                      <button
+                        type="button"
+                        disabled={telemetryFlushBusy}
+                        onClick={() => void handleFlushTelemetry()}
+                        className="px-2.5 py-1 rounded border cursor-pointer disabled:opacity-50"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        {telemetryFlushBusy ? '发送中…' : '立即发送一次'}
+                      </button>
+                    )}
+                    {telemetryState.last_sent_at && (
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        上次发送：{telemetryState.last_sent_at}
+                      </span>
+                    )}
+                  </div>
+                  {showTelemetryPreview && (
+                    <pre
+                      className="p-2.5 rounded border text-[11px] overflow-auto max-h-44"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {JSON.stringify(telemetryState.preview_payload, null, 2)}
+                    </pre>
+                  )}
+                  {telemetryHint && (
+                    <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+                      <CheckCircle2 size={14} />
+                      <span>{telemetryHint}</span>
                     </div>
                   )}
                 </div>

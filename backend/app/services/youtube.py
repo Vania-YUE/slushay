@@ -3745,10 +3745,18 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             if clear_job:
                 sets.append("caption_job = ''")
             vals.extend([vid, job])
-            return conn.execute(
+            updated = conn.execute(
                 f"UPDATE main.videos SET {', '.join(sets)} WHERE user_id=current_user_id() AND id = ? AND caption_job = ?",
                 vals,
             ).rowcount
+            if state == "failed" and updated > 0:
+                try:
+                    from app.services.telemetry import classify_error_code, record_event
+
+                    record_event(error_code=classify_error_code(f"{error_code or ''} {msg}"))
+                except Exception:
+                    pass
+            return updated
 
     def update_progress(stage: str, pct: int, msg: str) -> None:
         if is_cancelled(job):

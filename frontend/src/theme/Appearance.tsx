@@ -1,6 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Palette } from 'lucide-react';
 import { preferences } from '../api/session';
+import { trackUsageEvent } from '../utils/telemetry';
 import {
   buildTrackShots,
   DEFAULT_FILM_REEL_IDS,
@@ -44,6 +45,11 @@ export function AppearanceProvider({ children, setDark }: { children: ReactNode;
     setReelRevision((rev) => rev + 1);
   }, []);
 
+  const chooseEdition = useCallback((next: Edition) => {
+    setEdition(next);
+    trackUsageEvent(undefined, { theme: next });
+  }, []);
+
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.edition = edition;
@@ -57,7 +63,7 @@ export function AppearanceProvider({ children, setDark }: { children: ReactNode;
     };
   }, [edition, filter, setDark]);
   return (
-    <Appearance.Provider value={{ edition, filter, choose: setEdition, changeFilter, filmReel, setFilmReel, reelRevision }}>
+    <Appearance.Provider value={{ edition, filter, choose: chooseEdition, changeFilter, filmReel, setFilmReel, reelRevision }}>
       {children}
     </Appearance.Provider>
   );

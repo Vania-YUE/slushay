@@ -39,6 +39,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { trackUsageEvent, trackWordClick } from '../utils/telemetry';
 import {
   YouTubeAdapter,
   type PlayerAdapter,
@@ -1902,6 +1903,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       // A direct word click is an explicit playback request. Lookup must not pause it.
       seekToWordAt(tok, s, 'continuous');
       void openLookup('word', tok.surface, s, true);
+      trackWordClick();
     },
     [seekToWordAt, openLookup],
   );
@@ -3986,7 +3988,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </select>
             <button
               aria-pressed={displayMode === 'blind'}
-              onClick={() => setDisplayMode((m) => (m === 'blind' ? previousMode.current : 'blind'))}
+              onClick={() => {
+                setDisplayMode((m) => (m === 'blind' ? previousMode.current : 'blind'));
+                trackUsageEvent('blind_mode_toggle');
+              }}
               className="px-2 py-1 rounded border cursor-pointer flex items-center gap-1"
               style={{
                 borderColor: displayMode === 'blind' ? 'var(--accent)' : 'var(--border-subtle)',

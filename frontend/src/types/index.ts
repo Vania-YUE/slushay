@@ -827,3 +827,32 @@ export interface LocalStorageInfo {
   wal_size_bytes?: number;
   alternate_dbs?: AlternateLocalDb[];
 }
+
+export type TelemetryConsentState = 'undecided' | 'accepted' | 'declined';
+
+export interface TelemetryPayloadPreview {
+  schema_version: number;
+  date: string;
+  env: {
+    app_version: string;
+    os: string;
+    install_mode: string;
+  };
+  preferences: {
+    language: string;
+    theme: string;
+  };
+  counts: Record<string, number>;
+  errors: Record<string, number>;
+}
+
+export interface TelemetryStatus {
+  consent: TelemetryConsentState;
+  enabled: boolean;
+  endpoint_configured: boolean;
+  endpoint_host: string;
+  last_sent_at: string | null;
+  last_error: string | null;
+  pending_events: number;
+  preview_payload: TelemetryPayloadPreview;
+}
