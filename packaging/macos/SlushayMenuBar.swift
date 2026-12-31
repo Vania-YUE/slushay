@@ -11,6 +11,14 @@ final class SlushayAppDelegate: NSObject, NSApplicationDelegate {
     private let defaultPort = 8765
     private let startupTimeoutSeconds: TimeInterval = 60.0
 
+    private lazy var localURLSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 1.0
+        config.timeoutIntervalForResource = 1.2
+        return URLSession(configuration: config)
+    }()
+
     private var userDataRoot: URL {
         if let override = ProcessInfo.processInfo.environment["SLUSHAY_USER_DATA_DIR"],
            !override.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -146,7 +154,7 @@ final class SlushayAppDelegate: NSObject, NSApplicationDelegate {
 
         let sem = DispatchSemaphore(value: 0)
         var ok = false
-        let task = URLSession.shared.dataTask(with: request) { data, response, _ in
+        let task = localURLSession.dataTask(with: request) { data, response, _ in
             defer { sem.signal() }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let data = data,
@@ -161,11 +169,38 @@ final class SlushayAppDelegate: NSObject, NSApplicationDelegate {
         return ok
     }
 
+    private func resolvePythonExecutable() -> URL? {
+        // Prefer .venv/bin/python directly (1-line installer) so PEP 405 always locates .venv/pyvenv.cfg;
+        // fall back to python/bin/python3 for standalone DMG bundles.
+        let candidates = [
+            appResourcesRoot.appendingPathComponent(".venv/bin/python"),
+            appResourcesRoot.appendingPathComponent(".venv/bin/python3"),
+            appResourcesRoot.appendingPathComponent("python/bin/python3"),
+        ]
+        for url in candidates where FileManager.default.isExecutableFile(atPath: url.path) {
+            return url
+        }
+        return nil
+    }
+
+    private func openStderrLogHandle() -> FileHandle? {
+        let path = logFileURL.path
+        if !FileManager.default.fileExists(atPath: path) {
+            FileManager.default.createFile(atPath: path, contents: nil)
+        }
+        guard let fh = FileHandle(forWritingAtPath: path) else { return nil }
+        if #available(macOS 10.15.4, *) {
+            _ = try? fh.seekToEnd()
+        } else {
+            fh.seekToEndOfFile()
+        }
+        return fh
+    }
+
     private func launchBackend() {
-        let pythonURL = appResourcesRoot.appendingPathComponent("python/bin/python3")
         let scriptURL = appResourcesRoot.appendingPathComponent("launcher/slushay_server.py")
 
-        guard FileManager.default.isExecutableFile(atPath: pythonURL.path),
+        guard let pythonURL = resolvePythonExecutable(),
               FileManager.default.fileExists(atPath: scriptURL.path) else {
             showFatalAlert(message: "应用包内缺少 Python 运行时或启动脚本，请重新安装 Слушай.app。\nMissing bundled runtime files.")
             return
@@ -178,16 +213,28 @@ final class SlushayAppDelegate: NSObject, NSApplicationDelegate {
 
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUTF8"] = "1"
+        env["PYTHONNOUSERSITE"] = "1"
         env["SLUSHAY_USER_DATA_DIR"] = userDataRoot.path
         env["SLUSHAY_DB_PATH"] = dataDirURL.appendingPathComponent("slushay.db").path
         env["SLUSHAY_AUTH_MODE"] = "local"
-        // Ensure bundled python does not accidentally pick up system PYTHONPATH/PYTHONHOME
+        // Ensure bundled python does not accidentally pick up external Python environment variables
         env.removeValue(forKey: "PYTHONPATH")
         env.removeValue(forKey: "PYTHONHOME")
+        env.removeValue(forKey: "VIRTUAL_ENV")
         proc.environment = env
 
+        let stderrHandle = openStderrLogHandle()
+        defer {
+            if let fh = stderrHandle {
+                if #available(macOS 10.15.4, *) {
+                    try? fh.close()
+                } else {
+                    fh.closeFile()
+                }
+            }
+        }
         proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+        proc.standardError = stderrHandle ?? FileHandle.nullDevice
 
         do {
             try proc.run()

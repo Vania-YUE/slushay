@@ -83,18 +83,28 @@ jobs:
           cp "$STAGE/packaging/macos/slushay_server.py" "$MOCK_APP/launcher/slushay_server.py"
           echo "lite" > "$MOCK_APP/lite.marker"
 
-          uv venv --python 3.12 dist-macos-bundle/venv
+          uv venv --python 3.12 "$MOCK_APP/.venv"
           python3 - backend/pyproject.toml dist-macos-bundle/req-lite.txt <<'PY'
           import pathlib, sys, tomllib
           deps = tomllib.loads(pathlib.Path(sys.argv[1]).read_text("utf-8"))["project"]["dependencies"]
           deps = [d for d in deps if not d.lower().startswith("faster-whisper")]
           pathlib.Path(sys.argv[2]).write_text("\n".join(deps) + "\n", encoding="utf-8")
           PY
-          uv pip install --python dist-macos-bundle/venv/bin/python -r dist-macos-bundle/req-lite.txt
+          uv pip install --python "$MOCK_APP/.venv/bin/python" -r dist-macos-bundle/req-lite.txt
+
+          # Mirror install_macos.sh python/bin/python3 exec wrapper and verify PEP 405 venv activation
+          mkdir -p "$MOCK_APP/python/bin"
+          cat > "$MOCK_APP/python/bin/python3" <<'PYWRAP'
+          #!/bin/sh
+          APP_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+          exec "$APP_ROOT/.venv/bin/python" "$@"
+          PYWRAP
+          chmod +x "$MOCK_APP/python/bin/python3"
+          "$MOCK_APP/python/bin/python3" -c "import sys, uvicorn; assert '.venv' in sys.prefix, sys.prefix"
 
           TMP_USER="$(mktemp -d /tmp/slushay-posix-测试.XXXXXX)"
           trap 'rm -rf "$TMP_USER"' EXIT
-          SLUSHAY_USER_DATA_DIR="$TMP_USER" dist-macos-bundle/venv/bin/python "$MOCK_APP/launcher/slushay_server.py" --port 18896 &
+          SLUSHAY_USER_DATA_DIR="$TMP_USER" "$MOCK_APP/python/bin/python3" "$MOCK_APP/launcher/slushay_server.py" --port 18896 &
           SRV_PID=$!
           for _ in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:18896/api/health 2>/dev/null | grep -q '"slushay"'; then
@@ -106,12 +116,12 @@ jobs:
           curl -fsS http://127.0.0.1:18896/api/languages >/dev/null
           curl -fsS http://127.0.0.1:18896/api/videos >/dev/null
           # Verify single-instance check
-          OUT="$(SLUSHAY_USER_DATA_DIR="$TMP_USER" dist-macos-bundle/venv/bin/python "$MOCK_APP/launcher/slushay_server.py" --port 18896)"
+          OUT="$(SLUSHAY_USER_DATA_DIR="$TMP_USER" "$MOCK_APP/python/bin/python3" "$MOCK_APP/launcher/slushay_server.py" --port 18896)"
           echo "$OUT" | grep -q "ALREADY_RUNNING"
           # Verify graceful --stop
-          SLUSHAY_USER_DATA_DIR="$TMP_USER" dist-macos-bundle/venv/bin/python "$MOCK_APP/launcher/slushay_server.py" --stop
+          SLUSHAY_USER_DATA_DIR="$TMP_USER" "$MOCK_APP/python/bin/python3" "$MOCK_APP/launcher/slushay_server.py" --stop
           wait "$SRV_PID" || true
-          echo "[POSIX SMOKE PASS] slushay_server.py verified cleanly!"
+          echo "[POSIX SMOKE PASS] slushay_server.py verified cleanly via python/bin/python3 wrapper!"
 
           tar -czf dist-macos-bundle/slushay-macos-bundle.tar.gz -C "$STAGE" .
           ls -lh dist-macos-bundle/slushay-macos-bundle.tar.gz

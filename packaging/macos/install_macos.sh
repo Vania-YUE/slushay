@@ -193,9 +193,18 @@ PY
   fi
 fi
 
-# Also provide python/bin/python3 symlink so SlushayMenuBar.swift and shell launcher share one path
+# Provide python/bin/python3 as an exec wrapper (NOT a symlink):
+# Per PEP 405, symlinking outside .venv causes CPython's realpath() to skip .venv/pyvenv.cfg
+# and boot bare base Python without site-packages. exec preserves argv[0] inside .venv so
+# both current and older Swift Menu Bar hosts activate .venv cleanly.
 mkdir -p "$APP_ROOT/python/bin"
-ln -sf "../../.venv/bin/python" "$APP_ROOT/python/bin/python3"
+rm -f "$APP_ROOT/python/bin/python3"
+cat > "$APP_ROOT/python/bin/python3" <<'PYWRAP'
+#!/bin/sh
+APP_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+exec "$APP_ROOT/.venv/bin/python" "$@"
+PYWRAP
+chmod +x "$APP_ROOT/python/bin/python3"
 
 # 5. Compile offline Russian stress & gloss dictionaries for Full variant
 if [[ "$VARIANT" == "Full" ]]; then
@@ -303,7 +312,7 @@ mkdir -p "$USER_DATA/data" "$USER_DATA/logs"
 
 check_health() {
   local p="$1"
-  curl -fsS --max-time 1 "http://127.0.0.1:${p}/api/health" 2>/dev/null | grep -q '"slushay"'
+  curl --noproxy '*' -fsS --max-time 1 "http://127.0.0.1:${p}/api/health" 2>/dev/null | grep -q '"slushay"'
 }
 
 read_port() {
@@ -320,8 +329,8 @@ if check_health "$CUR_PORT"; then
   exit 0
 fi
 
-PYTHONUTF8=1 SLUSHAY_USER_DATA_DIR="$USER_DATA" SLUSHAY_AUTH_MODE=local \
-  nohup "$PY" "$SRV" --port 8765 </dev/null >/dev/null 2>&1 &
+PYTHONUTF8=1 PYTHONNOUSERSITE=1 SLUSHAY_USER_DATA_DIR="$USER_DATA" SLUSHAY_AUTH_MODE=local \
+  nohup "$PY" "$SRV" --port 8765 </dev/null >/dev/null 2>>"$LOG_FILE" &
 
 for _ in $(seq 1 160); do
   PORT="$(read_port)"
