@@ -244,40 +244,18 @@ def test_persistent_caption_cache_reused_without_network_after_delete(isolated_d
     assert "caption_cache" in str((detail["video"].get("caption_diagnostics") or {}).get("final_source") or "")
 
 
-def test_p1_request_blocked_falls_back_to_ytdlp(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("language", ["en", "auto"])
+def test_request_blocked_stops_before_another_provider(monkeypatch: pytest.MonkeyPatch, language):
     monkeypatch.setattr(yt.youtube_panel, "read_panel", lambda *a: (_ for _ in ()).throw(yt.youtube_panel.PanelInvalid("no panel")))
     monkeypatch.setattr(
         yt,
         "YouTubeTranscriptApi",
         lambda **kw: type("Api", (), {"list": lambda self, vid: (_ for _ in ()).throw(yt.RequestBlocked(vid))})(),
     )
-    cues = [ParsedCue(0, 0, 3000, "This is a clean fallback transcript from yt-dlp.")]
-    fallback_bundle = yt._build_bundle_from_tracks(
-        yt_id="fb123456789",
-        course_lang="en",
-        track_lang="en",
-        is_generated=True,
-        extractor_level="L3_ytdlp_auto",
-        raw_cues=cues,
-        words=[],
-        companion_asr_words=[],
-        aux_zh=[],
-        aux_en=[],
-        title="Fallback OK",
-        channel="Ch",
-        duration_ms=4000,
-        job_id="j_fb",
-    )
-    ytdlp_called = []
-
-    def fake_ytdlp(*args, **kwargs):
-        ytdlp_called.append(True)
-        return fallback_bundle
-
-    monkeypatch.setattr(yt, "_retrieve_via_ytdlp", fake_ytdlp)
-    res = yt.retrieve("fb123456789", "en")
-    assert ytdlp_called == [True]
-    assert res.extractor_level == "L3_ytdlp_auto"
+    monkeypatch.setattr(yt, "_retrieve_via_ytdlp", lambda *a, **kw: pytest.fail("unexpected second provider"))
+    with pytest.raises(yt.CaptionFetchError) as denied:
+        yt.retrieve("fb123456789", language)
+    assert denied.value.error_code == "REQUEST_BLOCKED"
 
 
 def test_clean_caption_text_decodes_double_entities_and_strips_bidi():

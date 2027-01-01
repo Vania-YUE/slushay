@@ -885,8 +885,8 @@ def classify_ytdlp_error(raw: str, *, context: str = "caption") -> str:
         return "该视频为私有视频，无权访问。"
     if "not a bot" in low or "confirm you’re not a bot" in low or "confirm you're not a bot" in low:
         if context == "playback":
-            return "当前代理 IP 触发了 YouTube 人机验证（本工具不绕过验证）。请切换代理节点，或在浏览器登录 YouTube 后点「重试 YouTube 嵌入」，也可点「选择本地音视频」离线播放。"
-        return "当前代理 IP 触发了 YouTube 人机验证（本工具不绕过验证）。请切换代理节点后点「重试获取字幕」，或点击「粘贴 YouTube 文字记录」/「导入字幕」。"
+            return "YouTube 要求对媒体请求进行人机验证，已停止自动加载。请在原站完成验证后点「重试 YouTube 嵌入」，或选择本地音视频。"
+        return "YouTube 要求对字幕请求进行人机验证，已停止自动获取。可导入字幕或粘贴文字记录。"
     if "sign in to confirm" in low or ("age" in low and "confirm" in low):
         return "视频需要登录或年龄验证，当前平台不绕过访问限制。"
     if "not available in your country" in low or "geo" in low and "blocked" in low:

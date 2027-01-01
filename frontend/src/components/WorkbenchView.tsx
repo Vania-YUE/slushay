@@ -42,6 +42,8 @@ import { api } from '../api/client';
 import { trackUsageEvent, trackWordClick } from '../utils/telemetry';
 import {
   YouTubeAdapter,
+  shouldRetryYouTubeTransport,
+  youtubeWatchUrl,
   type YouTubeShelf,
   type PlayerAdapter,
   type PlayerErrorInfo,
@@ -1255,33 +1257,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       }
       if (err) {
         const isYtPlatform = !video.source_platform || video.source_platform === 'youtube';
-        const isKnownUnavailable = video.caption_error_code === 'VIDEO_UNAVAILABLE';
         const shouldAutoFallbackToStream =
           !useStream &&
           !localFile &&
           isYtPlatform &&
-          !isKnownUnavailable &&
           video.channel !== 'Слушай Built-in Fixture' &&
           ytStreamFallbackRef.current !== video.id &&
-          (err.embedBlocked || err.code === -1 || err.code === -3);
-        if (err.embedBlocked) {
-          api.updateVideo(video.id, { embed_status: 'blocked' }).catch(() => {});
-          setVideo((prev) => (prev && prev.id === video.id ? { ...prev, embed_status: 'blocked' } : prev));
-        }
+          shouldRetryYouTubeTransport(err.code, latestVideoRef.current?.caption_error_code ?? video.caption_error_code);
+        // The same iframe code can represent a session challenge or a video
+        // restriction. Do not persist a session error as a property of the lesson.
         if (shouldAutoFallbackToStream) {
-          setNotice(
-            err.embedBlocked
-              ? `${err.message}正在尝试本地直连播放…`
-              : 'YouTube 播放器加载超时，已自动尝试本地直连播放…',
-          );
+          setNotice('YouTube 播放器连接失败，正在尝试本地直连播放…');
           setYtStreamFallbackVideoId(video.id);
           return;
         }
-        const effectiveErr =
-          useStream && isYtPlatform && video.embed_status === 'blocked' && !err.embedBlocked
-            ? { ...err, embedBlocked: true }
-            : err;
-        setPlayerError(effectiveErr);
+        setPlayerError(err);
       }
       if (st === 'playing' || st === 'paused' || st === 'buffering' || st === 'ended' || st === 'cued') {
         syncFrameRef.current({ forceUiTime: true, resetAnchor: true });
@@ -3531,10 +3521,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             {playerError && (
               <div role="alert" className="absolute inset-0 bg-black text-white p-5 flex flex-col items-center justify-center text-center gap-2 text-xs">
                 <Lock size={22} className="text-amber-400" />
-                {playerError.embedBlocked && <strong>YouTube 嵌入播放失败</strong>}
                 <p className="max-w-md opacity-85 leading-relaxed">{playerError.message}</p>
                 <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-                  <button className="underline cursor-pointer" onClick={() => setAttempt(a => a + 1)}>重新加载</button>
+                  <button className="underline cursor-pointer" onClick={() => setAttempt(a => a + 1)}>
+                    {playerError.embedBlocked ? '重试 YouTube 嵌入' : '重新加载'}
+                  </button>
                   {(!video.source_platform || video.source_platform === 'youtube') && isYouTubeFallbackStream && (
                     <button
                       className="px-3 py-1 rounded bg-white/15 hover:bg-white/25 cursor-pointer"
@@ -3547,7 +3538,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       重试 YouTube 嵌入
                     </button>
                   )}
-                  {(!video.source_platform || video.source_platform === 'youtube') && !isYouTubeFallbackStream && (
+                  {(!video.source_platform || video.source_platform === 'youtube') && !isYouTubeFallbackStream && !playerError.embedBlocked && (
                     <button
                       className="px-3 py-1 rounded bg-white/15 hover:bg-white/25 cursor-pointer"
                       onClick={() => {
@@ -3565,7 +3556,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                     选择本地音视频
                   </button>
                   <a
-                    href={video.url}
+                    href={(!video.source_platform || video.source_platform === 'youtube')
+                      ? youtubeWatchUrl(video.youtube_id, currentTimeMs)
+                      : video.url}
                     target="_blank"
                     rel="noreferrer"
                     className="px-3 py-1 rounded bg-white/15 hover:bg-white/25"

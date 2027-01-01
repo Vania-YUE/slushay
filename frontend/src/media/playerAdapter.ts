@@ -114,12 +114,28 @@ export function loadYouTubeIframeAPI(): Promise<void> {
   return ytApiPromise;
 }
 
+export function shouldRetryYouTubeTransport(code: number, captionError?: string | null): boolean {
+  return (code === -1 || code === -3) &&
+    !['VIDEO_UNAVAILABLE', 'PRIVATE_VIDEO', 'REQUEST_BLOCKED', 'LOGIN_REQUIRED', 'RATE_LIMITED'].includes(captionError || '');
+}
+
+export function youtubeWatchUrl(videoId: string, timeMs: number): string {
+  const url = new URL('https://www.youtube.com/watch');
+  url.searchParams.set('v', videoId);
+  if (Number.isFinite(timeMs) && timeMs >= 1000) url.searchParams.set('t', String(Math.floor(timeMs / 1000)));
+  return url.href;
+}
+
 export function mapYouTubeError(code: number): PlayerErrorInfo {
   if (code === 101 || code === 150 || code === 152 || code === 153) {
     return {
       code,
       embedBlocked: true,
-      message: `YouTube 嵌入播放失败（错误码 ${code}）。`,
+      message: code === 153
+        ? 'YouTube 未收到播放器来源信息（153）。请检查浏览器的来源信息设置。'
+        : code === 152
+          ? 'YouTube 未允许本次嵌入播放（152）。'
+          : `YouTube 暂未允许本次播放（${code}）。请在同一浏览器打开原视频，按提示登录或完成验证后回来重试。若原站限制嵌入，可在原站继续观看。`,
     };
   }
   if (code === 100) {

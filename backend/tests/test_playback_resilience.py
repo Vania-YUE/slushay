@@ -258,6 +258,7 @@ def test_video_media_surfaces_youtube_bot_check_502_and_skips_redundant_audio_re
     assert res.status_code == 502
     detail = res.json()["detail"]
     assert "人机验证" in detail
+    assert "代理 IP" not in detail
     assert "重试 YouTube 嵌入" in detail
     assert calls == ["video"]
 

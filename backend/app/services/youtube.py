@@ -721,7 +721,7 @@ def test_youtube_proxy(proxy_url: str | None = None, probe_video_id: str = "") -
                 "latency_ms": elapsed_ms,
                 "proxy_used": mask_proxy_url(eff_proxy) or "系统默认代理",
                 "error_code": "REQUEST_BLOCKED",
-                "detail": "该代理出口触发 YouTube 访问拦截/人机验证，请换一个更干净的住宅或冷门地区节点。",
+                "detail": "YouTube 拒绝了此次字幕请求。请在原站检查是否需要登录或验证。",
             }
         return {
             "ok": False,
@@ -1458,6 +1458,9 @@ def _build_bundle_from_tracks(
     return bundle
 
 
+_ACCESS_DENIALS = {"RATE_LIMITED", "REQUEST_BLOCKED", "LOGIN_REQUIRED"}
+
+
 def _retrieve_via_ytdlp(
     yt_id: str,
     lang: str,
@@ -1495,74 +1498,25 @@ def _retrieve_via_ytdlp(
     }
     if eff_proxy:
         base_opts["proxy"] = eff_proxy
-    client_profiles: list[tuple[str, dict[str, Any]]] = [
-        ("default", base_opts),
-        (
-            "public_alt_client",
-            {
-                **base_opts,
-                "extractor_args": {"youtube": {"player_client": ["tv", "android", "web"]}},
-            },
-        ),
-    ]
-    info = None
-    last_exc: Exception | None = None
-    for profile_name, ydl_opts in client_profiles:
-        if is_cancelled(job_id):
-            raise JobCancelled("cancelled")
-        if deadline and time.monotonic() > deadline:
-            raise CaptionTimeout("字幕获取超出时间预算")
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=False)
-            break
-        except Exception as exc:
-            last_exc = exc
-            code, _ = classify_caption_error(exc)
-            low_err = str(exc).lower()
-            can_retry_alt = (
-                profile_name == "default"
-                and code not in ("PRIVATE_VIDEO", "VIDEO_UNAVAILABLE")
-                and (
-                    code in ("RATE_LIMITED", "NETWORK_TIMEOUT", "REQUEST_BLOCKED", "LOGIN_REQUIRED")
-                    or "not a bot" in low_err
-                    or "sign in" in low_err
-                    or "po token" in low_err
-                    or "unable to extract" in low_err
-                    or "403" in low_err
-                    or "player" in low_err
-                )
+    # One extraction per attempt. The outer recovery loop handles transient
+    # transport failures, but a verification challenge ends the current job.
+    try:
+        with yt_dlp.YoutubeDL(base_opts) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=False)
+        if not isinstance(info, dict):
+            raise InvalidTrack("未取得视频信息")
+    except Exception as exc:
+        code, _ = classify_caption_error(exc)
+        if tracer:
+            if not tracer.fallback_reason:
+                tracer.fallback_reason = fallback_reason or f"{code}: {_sanitize_text(str(exc), 120)}"
+            tracer.record(
+                "LISTING_TRACKS", provider="yt-dlp",
+                status="blocked" if code in _ACCESS_DENIALS else "error",
+                error_code=code, exception_type=type(exc).__name__,
+                fallback_reason=tracer.fallback_reason, detail=str(exc),
             )
-            if can_retry_alt:
-                if code == "RATE_LIMITED":
-                    time.sleep(0.5)
-                if tracer:
-                    tracer.record(
-                        "LISTING_TRACKS",
-                        provider="yt-dlp",
-                        status="retry",
-                        error_code=code,
-                        exception_type=type(exc).__name__,
-                        detail="默认客户端受限或抖动，切换备用播放器客户端重试提取字幕轨道",
-                    )
-                continue
-            if tracer:
-                if not tracer.fallback_reason:
-                    tracer.fallback_reason = fallback_reason or f"{code}: {_sanitize_text(str(exc), 120)}"
-                tracer.record(
-                    "LISTING_TRACKS",
-                    provider="yt-dlp",
-                    status="error",
-                    error_code=code,
-                    exception_type=type(exc).__name__,
-                    fallback_reason=tracer.fallback_reason,
-                    detail=str(exc),
-                )
-            raise CaptionFetchError(code, asr.classify_ytdlp_error(str(exc)), detail=str(exc)) from exc
-    if info is None:
-        assert last_exc is not None
-        code, _ = classify_caption_error(last_exc)
-        raise CaptionFetchError(code, asr.classify_ytdlp_error(str(last_exc)), detail=str(last_exc)) from last_exc
+        raise CaptionFetchError(code, asr.classify_ytdlp_error(str(exc)), detail=str(exc)) from exc
 
     title = str(info.get("title") or "").strip()
     channel = str(info.get("uploader") or info.get("channel") or "").strip()
@@ -2077,7 +2031,10 @@ def _probe_auto_lang_from_yta(
             if not any(t.is_generated for t in tracks):
                 return "", meta
             return detected, meta
-    except Exception:
+    except Exception as exc:
+        code, message = classify_caption_error(exc)
+        if code in _ACCESS_DENIALS:
+            raise CaptionFetchError(code, message) from exc
         return "", {}
 
 
@@ -2255,8 +2212,8 @@ def retrieve(yt: str, lang: str):
         descriptions = {
             "HTTP 429": "YouTube 暂时限流，请稍后重试，或点击「粘贴 YouTube 文字记录」。",
             "HTTP 401": "YouTube 要求身份验证，匿名访问未获授权。",
-            "HTTP 403": "YouTube 拒绝了公开页面请求，可切换代理节点重试或点击「粘贴 YouTube 文字记录」。",
-            "LOGIN_REQUIRED": "YouTube 要求登录或人机验证，当前匿名会话无法读取此视频。请切换代理节点后点「重试获取字幕」，或点击「粘贴 YouTube 文字记录」/「导入字幕」。",
+            "HTTP 403": "YouTube 拒绝了公开页面请求。可粘贴 YouTube 文字记录。",
+            "LOGIN_REQUIRED": "YouTube 要求登录或人机验证，已停止自动获取。可导入字幕或粘贴文字记录。",
             "AGE_CHECK_REQUIRED": "YouTube 要求年龄验证，无法匿名读取。",
             "CONTENT_CHECK_REQUIRED": "YouTube 要求确认内容，无法匿名读取。",
         }
@@ -2445,6 +2402,8 @@ def retrieve(yt: str, lang: str):
                         code, _ = classify_caption_error(exc)
                         p1_error_code = code
                         p1_fallback_reason = f"youtube-transcript-api 正文获取失败 ({code}: {type(exc).__name__})"
+                        if code in _ACCESS_DENIALS:
+                            break
                         continue
     except TranscriptsDisabled as exc:
         p1_no_captions = True
@@ -2476,6 +2435,12 @@ def retrieve(yt: str, lang: str):
         raise CaptionFetchError(
             "RATE_LIMITED",
             "YouTube 字幕接口返回 429 限流，请稍后重试。",
+            detail=p1_fallback_reason,
+        )
+
+    if p1_error_code in _ACCESS_DENIALS:
+        raise CaptionFetchError(
+            p1_error_code, "YouTube 要求访问验证，已停止自动获取。可导入字幕或粘贴文字记录。",
             detail=p1_fallback_reason,
         )
 

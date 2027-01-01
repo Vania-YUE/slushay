@@ -112,11 +112,9 @@ def test_russian_homograph_plachu_context_heuristics_without_offline_lexicon(
         )
 
 
-def test_ytdlp_retries_alt_player_client_on_block_and_fast_fails_unavailable(
+def test_ytdlp_stops_after_access_denial_or_unavailable(
     isolated_no_lexicon_db: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """_retrieve_via_ytdlp retries with alternate player clients on 403/bot-block,
-    but fast-fails without alt retry on VIDEO_UNAVAILABLE."""
     calls: list[dict] = []
 
     class FakeYoutubeDL:
@@ -131,28 +129,24 @@ def test_ytdlp_retries_alt_player_client_on_block_and_fast_fails_unavailable(
             return False
 
         def extract_info(self, url, download=False):
-            if len(calls) == 1:
-                raise RuntimeError("HTTP Error 403: Sign in to confirm you're not a bot")
-            return {
-                "title": "Sample Russian Talk",
-                "uploader": "TestChannel",
-                "duration": 120,
-                "subtitles": {},
-                "automatic_captions": {},
-            }
+            raise RuntimeError(reason)
 
     fake_mod = types.ModuleType("yt_dlp")
     fake_mod.YoutubeDL = FakeYoutubeDL  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "yt_dlp", fake_mod)
 
-    tracer = youtube._JobTracer("job-alt", "dQw4w9WgXcQ", "ru")
-    bundle = youtube._retrieve_via_ytdlp("dQw4w9WgXcQ", "ru", "job-alt", None, tracer=tracer)
-    assert len(calls) == 2
-    assert "extractor_args" not in calls[0]
-    assert calls[1]["extractor_args"]["youtube"]["player_client"] == ["tv", "android", "web"]
-    assert bundle is not None
-    assert bundle.title == "Sample Russian Talk"
-    assert any(ev.get("status") == "retry" for ev in tracer.events)
+    for reason, expected in (
+        ("HTTP Error 403: Sign in to confirm you're not a bot", "REQUEST_BLOCKED"),
+        ("HTTP Error 429: Too Many Requests", "RATE_LIMITED"),
+        ("Sign in to confirm your age", "LOGIN_REQUIRED"),
+    ):
+        calls.clear()
+        tracer = youtube._JobTracer("job-denied", "abcdefghijk", "ru")
+        with pytest.raises(youtube.CaptionFetchError) as denied:
+            youtube._retrieve_via_ytdlp("abcdefghijk", "ru", "job-denied", None, tracer=tracer)
+        assert denied.value.error_code == expected
+        assert len(calls) == 1
+        assert tracer.events[-1]["status"] == "blocked"
 
     # Fast-fail case: VIDEO_UNAVAILABLE must NOT waste a second client attempt
     calls.clear()
