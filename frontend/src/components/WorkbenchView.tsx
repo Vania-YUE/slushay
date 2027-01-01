@@ -42,7 +42,6 @@ import { api } from '../api/client';
 import { trackUsageEvent, trackWordClick } from '../utils/telemetry';
 import {
   YouTubeAdapter,
-  shouldRetryYouTubeTransport,
   youtubeWatchUrl,
   type YouTubeShelf,
   type PlayerAdapter,
@@ -1257,17 +1256,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       }
       if (err) {
         const isYtPlatform = !video.source_platform || video.source_platform === 'youtube';
+        if (useStream && isYtPlatform) youtubeShelf.noteRestriction(err.message);
         const shouldAutoFallbackToStream =
           !useStream &&
           !localFile &&
           isYtPlatform &&
           video.channel !== 'Слушай Built-in Fixture' &&
           ytStreamFallbackRef.current !== video.id &&
-          shouldRetryYouTubeTransport(err.code, latestVideoRef.current?.caption_error_code ?? video.caption_error_code);
+          youtubeShelf.canAutoFallback(err.code, latestVideoRef.current?.caption_error_code ?? video.caption_error_code);
         // The same iframe code can represent a session challenge or a video
         // restriction. Do not persist a session error as a property of the lesson.
         if (shouldAutoFallbackToStream) {
           setNotice('YouTube 播放器连接失败，正在尝试本地直连播放…');
+          ytStreamFallbackRef.current = video.id;
           setYtStreamFallbackVideoId(video.id);
           return;
         }
@@ -2248,6 +2249,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     let timer = 0;
 
     const patchVideo = (data: Awaited<ReturnType<typeof api.getPipelineStatus>>) => {
+      if (latestVideoRef.current?.source_platform === 'youtube') youtubeShelf.noteRestriction(data.error_code);
       setAsrPreview(data.asr_preview);
       if (data.language_code) {
         onSyncLanguage(data.language_code);

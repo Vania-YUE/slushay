@@ -76,10 +76,12 @@ describe('WelcomeNoticeModal helpers', () => {
     ).toBe(false);
   });
 
-  it('keeps three concise user-facing guidance points including YouTube recommendation and QQ contact', () => {
+  it('explains first import, delayed subtitles and YouTube verification without promising playback', () => {
     expect(WELCOME_NOTICE_ITEMS.length).toBe(3);
     const joined = WELCOME_NOTICE_ITEMS.map((i) => `${i.label}:${i.text}`).join('\n');
-    expect(joined).toContain('YouTube');
+    expect(joined).toContain('转写');
+    expect(joined).toContain('重试 YouTube 嵌入');
+    expect(joined).toContain('本地音视频');
     expect(joined).toContain('1736660235');
     for (const item of WELCOME_NOTICE_ITEMS) {
       expect(item.label.length).toBeGreaterThan(0);

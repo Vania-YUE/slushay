@@ -163,11 +163,13 @@
 
 | 安装包版本 · Edition | 体积 · Size | 适合人群 · Recommended For | 直接下载 · Direct Download |
 | :--- | :---: | :--- | :---: |
-| **`Full` 完整版** *(推荐)* | **393.5 MiB** | **俄语学习者首选**：内置独立 Python 3.12 + 82 万条离线俄语重音/释义词典 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 Whisper base 多语种转写模型（支持设置页按需升级 `small` / `large-v3-turbo`，依赖兼容时可增量更新，本次补丁约 **10.2 MiB**） | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.32/Slushay-Setup-1.0.32-Full.exe) |
-| **`Lite` 轻量版** | **81.8 MiB** | 体积更小：适合主学西班牙语/英语，或习惯配云端 API、不需要内置离线俄语词典与本地 Whisper 的用户 | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.32/Slushay-Setup-1.0.32-Lite.exe) |
-| **`SHA256SUMS.txt`** | < 1 KB | 完整性校验码（可选核验，含增量补丁包校验） | [🔍 查看校验码](https://github.com/Vania-YUE/slushay/releases/download/v1.0.32/SHA256SUMS.txt) |
+| **`Full` 完整版** *(推荐)* | **393.5 MiB** | **俄语学习者首选**：内置独立 Python 3.12 + 82 万条离线俄语重音/释义词典 + 大俄汉离线词典（Dabruks）+ FreeDict + 本地 Whisper base 多语种转写模型（支持设置页按需升级 `small` / `large-v3-turbo`，依赖兼容时可增量更新，本次补丁约 **10.2 MiB**） | [**⬇️ 下载 Full.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.33/Slushay-Setup-1.0.33-Full.exe) |
+| **`Lite` 轻量版** | **81.8 MiB** | 体积更小：适合主学西班牙语/英语，或习惯配云端 API、不需要内置离线俄语词典与本地 Whisper 的用户 | [**⬇️ 下载 Lite.exe**](https://github.com/Vania-YUE/slushay/releases/download/v1.0.33/Slushay-Setup-1.0.33-Lite.exe) |
+| **`SHA256SUMS.txt`** | < 1 KB | 完整性校验码（可选核验，含增量补丁包校验） | [🔍 查看校验码](https://github.com/Vania-YUE/slushay/releases/download/v1.0.33/SHA256SUMS.txt) |
 
-> **🛡️ 安装前提示（Windows 蓝屏 / 杀毒误报）**：个人开源安装包暂未购买商业签名，首次双击 `.exe` 如弹出「Windows 已保护你的电脑」或杀毒提醒，点 **「更多信息 / More info」→「仍要运行 / Run anyway」**（或放行）即可正常安装，下载前可对照上方 `SHA256SUMS.txt` 核验完整性。如遇问题可加 QQ `1736660235` 反馈。
+> **首次安装**：Windows 安装包暂未签名。请从本仓库的 [正式发布页](https://github.com/Vania-YUE/slushay/releases/latest) 下载，并对照 [SHA256SUMS.txt](https://github.com/Vania-YUE/slushay/releases/download/v1.0.33/SHA256SUMS.txt) 核对文件。来源不明或校验不一致时请勿运行。
+>
+> **第一次精听**：建议先用示例课熟悉点词和续学。YouTube 可能要求在同一浏览器登录验证，部分视频仅能在原站观看。B 站出画后字幕可能还在转写，也可以导入 SRT 或 VTT。
 
 <details>
 <summary><strong>查看 SmartScreen 详细说明 / Windows SmartScreen Details</strong></summary>

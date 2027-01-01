@@ -114,9 +114,13 @@ export function loadYouTubeIframeAPI(): Promise<void> {
   return ytApiPromise;
 }
 
+const accessDenials = new Set(['REQUEST_BLOCKED', 'LOGIN_REQUIRED', 'RATE_LIMITED']);
+
 export function shouldRetryYouTubeTransport(code: number, captionError?: string | null): boolean {
-  return (code === -1 || code === -3) &&
-    !['VIDEO_UNAVAILABLE', 'PRIVATE_VIDEO', 'REQUEST_BLOCKED', 'LOGIN_REQUIRED', 'RATE_LIMITED'].includes(captionError || '');
+  // -1 is an API script failure. A mounted iframe timing out (-3) may
+  // already be waiting for user verification.
+  return code === -1 && !accessDenials.has(captionError || '') &&
+    captionError !== 'VIDEO_UNAVAILABLE' && captionError !== 'PRIVATE_VIDEO';
 }
 
 export function youtubeWatchUrl(videoId: string, timeMs: number): string {
@@ -749,6 +753,18 @@ export class YouTubeAdapter implements PlayerAdapter {
 
 /** One paused iframe per signed-in app, only for a short trip to the shelf. */
 export class YouTubeShelf {
+  private fallbackBlockedUntil = 0;
+
+  noteRestriction(reason?: string | null): void {
+    if (reason && (accessDenials.has(reason) || /人机验证|需要登录|暂时限流|\b429\b/.test(reason))) {
+      this.fallbackBlockedUntil = Date.now() + 10 * 60_000;
+    }
+  }
+
+  canAutoFallback(code: number, captionError?: string | null): boolean {
+    return Date.now() >= this.fallbackBlockedUntil && shouldRetryYouTubeTransport(code, captionError);
+  }
+
   private entry?: { key: string; adapter: YouTubeAdapter; host: HTMLElement; timer: number };
 
   store(key: string, adapter: YouTubeAdapter): boolean {
