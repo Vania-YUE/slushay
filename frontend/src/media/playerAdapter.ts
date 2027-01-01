@@ -119,7 +119,7 @@ export function mapYouTubeError(code: number): PlayerErrorInfo {
     return {
       code,
       embedBlocked: true,
-      message: '该 YouTube 视频在嵌入播放器中受限（错误码 101/150/152/153），正在自动尝试本地直连播放；若仍受限可在右侧精读字幕或点击下方链接在 YouTube 原站打开。',
+      message: `YouTube 嵌入播放失败（错误码 ${code}）。`,
     };
   }
   if (code === 100) {
@@ -217,6 +217,7 @@ export class PlaybackClockAnchor {
 }
 
 export class YouTubeAdapter implements PlayerAdapter {
+  private parked = false;
   private container: HTMLElement;
   private player: YTPlayerInstance | null = null;
   private ready = false;
@@ -275,6 +276,30 @@ export class YouTubeAdapter implements PlayerAdapter {
 
   constructor(container: HTMLElement) {
     this.container = container;
+  }
+
+  // A normal appendChild reloads the cross-origin iframe. Only keep a working
+  // player when the browser supports state-preserving DOM moves.
+  moveFrame(target: HTMLElement, park: boolean): boolean {
+    const frame = this.container.querySelector('iframe');
+    const dest = target as HTMLElement & { moveBefore?: (node: Node, before: Node | null) => void };
+    if (!frame || !dest.moveBefore || !this.ready || this.disposed ||
+        !['playing', 'paused'].includes(this.currentState)) return false;
+    this.pause();
+    try {
+      dest.moveBefore(frame, null);
+    } catch {
+      return false;
+    }
+    this.container = target;
+    this.parked = park;
+    return true;
+  }
+
+  resumePaused(startMs: number): void {
+    this.currentState = 'paused';
+    this.seek(startMs);
+    this.emit('paused');
   }
 
   private emit(state: PlayerState, error?: PlayerErrorInfo): void {
@@ -419,6 +444,10 @@ export class YouTubeAdapter implements PlayerAdapter {
             let nextState: PlayerState = 'unstarted';
             switch (ev.data) {
               case S.PLAYING:
+                if (this.parked) {
+                  this.pause();
+                  return;
+                }
                 nextState = 'playing';
                 break;
               case S.PAUSED:
@@ -699,5 +728,44 @@ export class YouTubeAdapter implements PlayerAdapter {
       this.player = null;
     }
     this.ready = false;
+  }
+}
+
+/** One paused iframe per signed-in app, only for a short trip to the shelf. */
+export class YouTubeShelf {
+  private entry?: { key: string; adapter: YouTubeAdapter; host: HTMLElement; timer: number };
+
+  store(key: string, adapter: YouTubeAdapter): boolean {
+    this.clear();
+    const host = document.createElement('div');
+    host.hidden = true;
+    document.body.appendChild(host);
+    if (!adapter.moveFrame(host, true)) {
+      host.remove();
+      return false;
+    }
+    this.entry = { key, adapter, host, timer: window.setTimeout(() => this.clear(), 120_000) };
+    return true;
+  }
+
+  take(key: string, container: HTMLElement): YouTubeAdapter | undefined {
+    const entry = this.entry;
+    if (!entry) return;
+    if (key !== entry.key || !entry.adapter.moveFrame(container, false)) {
+      this.clear();
+      return;
+    }
+    this.entry = undefined;
+    window.clearTimeout(entry.timer);
+    entry.host.remove();
+    return entry.adapter;
+  }
+
+  clear(): void {
+    if (!this.entry) return;
+    window.clearTimeout(this.entry.timer);
+    this.entry.adapter.destroy();
+    this.entry.host.remove();
+    this.entry = undefined;
   }
 }

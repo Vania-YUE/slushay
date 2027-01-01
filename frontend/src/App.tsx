@@ -2,6 +2,7 @@ import { preferences, type Account } from './api/session';
 import { Skeleton, Tooltips } from './components/Studio';
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { api } from './api/client';
+import { YouTubeShelf } from './media/playerAdapter';
 import { LibraryView } from './components/LibraryView';
 import { hasCompletedOnboardingTour, OnboardingTour } from './components/OnboardingTour';
 import {
@@ -62,6 +63,8 @@ function parseLearningLanguage(value: string | null): LearningLanguage {
 }
 
 export function App({ user }: { user: Account }) {
+  const youtubeShelf = React.useMemo(() => new YouTubeShelf(), [user.id]);
+  useEffect(() => () => youtubeShelf.clear(), [youtubeShelf]);
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [catalogTopics, setCatalogTopics] = useState<CatalogTopic[]>([]);
   const [catalogLessons, setCatalogLessons] = useState<CatalogLesson[]>([]);
@@ -445,6 +448,7 @@ export function App({ user }: { user: Account }) {
       ) : (
         <Suspense fallback={<Skeleton />}>
           <WorkbenchView
+            youtubeShelf={youtubeShelf}
             key={navigation}
             user={user}
             catalogTopics={catalogTopics}

@@ -689,16 +689,20 @@ class BilibiliProvider(GenericProvider):
         }
         part = dest.with_name(dest.name + ".part")
         stream = self.progressive if require_mp4 else None
-        for raw_url in urls:
-            if not raw_url:
-                continue
+        candidates = list(dict.fromkeys(url for url in urls if url))
+        for index, raw_url in enumerate(candidates):
             try:
                 safe_url = validate_public_url(raw_url)
             except ValueError:
                 continue
             try:
                 with media_session(proxy) as session:
-                    with session.get(safe_url, headers=headers, stream=True, timeout=(10, 45)) as resp:
+                    # A CDN can return 206 immediately and then send no body. Keep
+                    # the long idle allowance for audio and the last video mirror.
+                    timeout = (4, 5) if stream and index + 1 < len(candidates) else (10, 45)
+                    with session.get(safe_url, headers=headers, stream=True, timeout=timeout) as resp:
+                        if resp.status_code == 429:
+                            raise BilibiliRequestBlockedError("B 站媒体请求过于频繁，请稍后重试")
                         if resp.status_code not in (200, 206):
                             continue
                         resp_headers = getattr(resp, "headers", None) or {}

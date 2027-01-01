@@ -42,6 +42,7 @@ import { api } from '../api/client';
 import { trackUsageEvent, trackWordClick } from '../utils/telemetry';
 import {
   YouTubeAdapter,
+  type YouTubeShelf,
   type PlayerAdapter,
   type PlayerErrorInfo,
   type PlayerState,
@@ -92,6 +93,7 @@ import { VideoInsightsModal } from './VideoInsightsModal';
 import { WordInspector } from './WordPopover';
 
 interface WorkbenchViewProps {
+  youtubeShelf: YouTubeShelf;
   user?: Account;
   catalogTopics?: CatalogTopic[];
   videoId: number;
@@ -389,6 +391,7 @@ export function computeComfortableScrollDelta(
 }
 
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
+  youtubeShelf,
   user,
   catalogTopics = [],
   videoId,
@@ -422,6 +425,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   // Player & Sync state
   const playerContainerRef = useRef<HTMLDivElement>(null);
+  const parkedAdapter = useRef<PlayerAdapter | null>(null);
   const adapterRef = useRef<PlayerAdapter | null>(null);
   const engineRef = useRef<SubtitleSyncEngine>(new SubtitleSyncEngine());
   const loopResumeTimerRef = useRef<number | null>(null);
@@ -1209,6 +1213,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     if (useStream) setStreamMode(initialMode);
 
     const source = localFile ? URL.createObjectURL(localFile) : video.youtube_id;
+    if (localFile || useStream) youtubeShelf.clear();
+    const restored = !localFile && !useStream
+      ? youtubeShelf.take(`${video.id}:${source}`, playerContainerRef.current)
+      : undefined;
     const adapter: PlayerAdapter = localFile
       ? new LocalMediaAdapter(playerContainerRef.current)
       : useStream
@@ -1222,7 +1230,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             onModeChange: (m) => setStreamMode(m),
             onDowngrade: (reason) => setNotice(reason),
           })
-        : new YouTubeAdapter(playerContainerRef.current);
+        : restored ?? new YouTubeAdapter(playerContainerRef.current);
     playerStateRef.current = 'unstarted';
     setPlayerState('unstarted');
     engineRef.current.onUserSeek();
@@ -1263,7 +1271,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         if (shouldAutoFallbackToStream) {
           setNotice(
             err.embedBlocked
-              ? 'YouTube 嵌入受限，已自动切换为本地直连播放…'
+              ? `${err.message}正在尝试本地直连播放…`
               : 'YouTube 播放器加载超时，已自动尝试本地直连播放…',
           );
           setYtStreamFallbackVideoId(video.id);
@@ -1299,11 +1307,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     });
 
     const startPos = liveTimeMsRef.current || currentTimeMs;
-    adapter.load(source, startPos).then(() => {
+    const loading = restored ? Promise.resolve(restored.resumePaused(startPos)) : adapter.load(source, startPos);
+    loading.then(() => {
       if (adapterRef.current !== adapter || playerStateRef.current === 'error') return;
       setRates(adapter.getAvailablePlaybackRates());
       if (adapter.getDuration() > 0) setDurationMs(adapter.getDuration());
-      if (playbackRateRef.current !== 1) adapter.setPlaybackRate(playbackRateRef.current);
+      if (restored || playbackRateRef.current !== 1) adapter.setPlaybackRate(playbackRateRef.current);
       adapter.setVolume(volumeRef.current);
       if (mutedRef.current || volumeRef.current === 0) adapter.mute();
       else adapter.unMute();
@@ -1323,12 +1332,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       unsub();
       unsubRate?.();
       unsubSeek?.();
-      adapter.destroy();
+      if (parkedAdapter.current !== adapter) adapter.destroy();
       if (localFile) URL.revokeObjectURL(source);
       adapterRef.current = null;
       if (loopResumeTimerRef.current) window.clearTimeout(loopResumeTimerRef.current);
     };
-  }, [video?.id, video?.youtube_id, video?.media_audio_key, video?.media_video_key, video?.source_platform, localFile, isStreamHosted, isYouTubeFallbackStream, attempt]);
+  }, [video?.id, video?.youtube_id, video?.media_audio_key, video?.media_video_key, video?.source_platform, localFile, isStreamHosted, isYouTubeFallbackStream, attempt, youtubeShelf]);
 
   // 60fps requestAnimationFrame sync while playing; low-frequency fallback when paused/buffering/ended
   useEffect(() => {
@@ -1370,6 +1379,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       setSavingFailed(true);
     }
   }, [videoId]);
+
+  const returnToLibrary = async () => {
+    await flush();
+    const adapter = adapterRef.current;
+    if (video && adapter instanceof YouTubeAdapter &&
+        youtubeShelf.store(`${video.id}:${video.youtube_id}`, adapter)) {
+      parkedAdapter.current = adapter;
+    }
+    onBack();
+  };
 
   const isMediaPlayable = useCallback(() => {
     return canPersistPlaybackPosition({
@@ -3380,13 +3399,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           <button
             type="button"
             aria-label="Слушай 返回资料库"
-            onClick={async () => { await flush(); onBack(); }}
+            onClick={returnToLibrary}
             className="study-brand-home shrink-0"
           >
             <Brand compact as="span" anchorId="workbench" dockHidden={splashDocking} dockLanded={splashLanded} />
           </button>
           <button
-            aria-label="返回资料库" onClick={async () => { await flush(); onBack(); }}
+            aria-label="返回资料库" onClick={returnToLibrary}
             className="px-2 py-1 rounded text-xs flex items-center gap-1 border cursor-pointer hover:opacity-85 shrink-0"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
@@ -3512,7 +3531,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             {playerError && (
               <div role="alert" className="absolute inset-0 bg-black text-white p-5 flex flex-col items-center justify-center text-center gap-2 text-xs">
                 <Lock size={22} className="text-amber-400" />
-                {playerError.embedBlocked && <strong>该视频禁止嵌入播放</strong>}
+                {playerError.embedBlocked && <strong>YouTube 嵌入播放失败</strong>}
                 <p className="max-w-md opacity-85 leading-relaxed">{playerError.message}</p>
                 <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                   <button className="underline cursor-pointer" onClick={() => setAttempt(a => a + 1)}>重新加载</button>

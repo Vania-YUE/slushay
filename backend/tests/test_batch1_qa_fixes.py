@@ -579,3 +579,44 @@ def test_bili_verified_aliases_parts_and_languages(first, monkeypatch):
         assert conn.execute("SELECT count(*) FROM videos").fetchone()[0] == 3
     monkeypatch.setattr(bili.BilibiliProvider, "_json", Mock(side_effect=requests.Timeout()))
     assert add(first + "?p=4").status_code == 200
+
+
+def test_stalled_video_mirror_uses_short_idle_timeout_before_backup(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    provider = bili.BilibiliProvider()
+    provider.progressive = bili.ProgressiveMP4()
+    monkeypatch.setattr(bili, "validate_public_url", lambda url: url)
+    payload = b"0000ftypisom" + bytes(4096)
+    stalled = Mock(status_code=206, headers={})
+    stalled.iter_content.side_effect = requests.ConnectionError("body stalled after headers")
+    backup = Mock(status_code=200, headers={"Content-Length": str(len(payload))})
+    backup.iter_content.return_value = [payload]
+    get = Mock(side_effect=[nullcontext(stalled), nullcontext(backup)])
+    monkeypatch.setattr(requests.Session, "get", get)
+    path = provider._download_stream_with_range(
+        ["https://example.org/a", "https://example.org/a", "https://example.org/b"],
+        tmp_path / "lesson.mp4", "", "", require_mp4=True,
+    )
+    assert path.read_bytes() == payload
+    assert provider.progressive.available == len(payload)
+    assert [c.kwargs["timeout"][1] for c in get.call_args_list] == [5, 45]
+    assert get.call_args_list[1].args[0].endswith("/b")
+
+
+def test_youtube_fallback_reuses_checked_muxed_stream(tmp_path, monkeypatch):
+    import yt_dlp
+    from contextlib import nullcontext
+
+    selected = {"url": "https://example.org/media", "duration": 45, "title": "Lesson"}
+    ydl = Mock()
+    ydl.extract_info.return_value = selected
+    path = tmp_path / "lesson.mp4"
+    ydl.process_info.side_effect = lambda info: path.write_bytes(b"media")
+    ydl.prepare_filename.return_value = str(path)
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", lambda _: nullcontext(ydl))
+    ref = registry.detect_media_source("https://www.youtube.com/watch?v=abcdefghijk")
+    result, _ = YouTubeProvider().download_video(ref, tmp_path, "lesson")
+    assert result == path
+    ydl.extract_info.assert_called_once_with(ref.canonical_url, download=False)
+    ydl.process_info.assert_called_once_with(selected)

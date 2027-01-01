@@ -85,7 +85,12 @@ class YouTubeProvider(GenericProvider):
                     dur_s = float(probe.get("duration") or 0)
                     if dur_s > 7200:
                         raise MediaUnavailableError("该视频超过 2 小时，暂不支持自动下载为本地视频流，请改用 YouTube 嵌入或本地文件。")
-                info = ydl.extract_info(f"https://www.youtube.com/watch?v={yt_id}", download=True)
+                # extract_info has already selected a single muxed format. Reuse
+                # that stream instead of requesting a second player session.
+                if not isinstance(probe, dict) or not probe.get("url"):
+                    raise MediaUnavailableError("未找到可播放的 YouTube 视频流。")
+                info = probe
+                ydl.process_info(info)
                 filename = Path(ydl.prepare_filename(info))
         except MediaUnavailableError:
             raise
