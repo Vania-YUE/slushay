@@ -808,7 +808,7 @@ def get_whisper_model(model_size: str | None = None):
         # Reserve CPU for decoding and playback. Eight inference threads can
         # contend heavily on hybrid laptop CPUs.
         cores = os.cpu_count() or 4
-        threads = min(cores, 4 if cores <= 16 else 8)
+        threads = min(cores, 2 if size == "base" else (4 if cores <= 16 else 8))
         def _init_whisper(dev: str, ctype: str):
             if local_dir is not None:
                 try:
@@ -1234,6 +1234,59 @@ def _review_uncertain_audio(duration_ms, lang, cues, words, candidates, cancel_c
     return changed
 
 
+def suspect_coverage(spans, duration_ms):
+    """Screen for large holes, not a claim that every pause contains speech."""
+    if duration_ms < 30_000 or not spans:
+        return False
+    edges = [(0, 0), *spans, (duration_ms, duration_ms)]
+    gap = max(b[0] - a[1] for a, b in zip(edges, edges[1:]))
+    return gap >= 30_000 or spans[0][0] >= min(25_000, duration_ms * .3)
+
+
+def repetitive_cues(cues):
+    lines = [c.text.strip().casefold() for c in cues]
+    return any(a == b == c == d for a, b, c, d in zip(lines, lines[1:], lines[2:], lines[3:]))
+
+
+def _fill_spoken_gaps(cues, words, duration_ms, decode, transcribe, cancel_check):
+    """Recheck only uncovered speech. Preserve every original cue and word."""
+    from faster_whisper.vad import get_speech_timestamps
+
+    edges = [(0, 0), *((c.start_ms, c.end_ms) for c in cues), (duration_ms, duration_ms)]
+    gaps = [(a[1], b[0]) for a, b in zip(edges, edges[1:]) if b[0] - a[1] >= 6000]
+    budget = 90000
+    for start, end in sorted(gaps, key=lambda pair: pair[0] - pair[1])[:6]:
+        if cancel_check and cancel_check():
+            raise InterruptedError("cancelled")
+        if end - start > budget:
+            continue
+        budget -= end - start
+        try:
+            audio = decode(start, end - start)
+            speech = get_speech_timestamps(audio, min_speech_duration_ms=350, speech_pad_ms=0)
+            if sum(s["end"] - s["start"] for s in speech) < 16000:
+                continue
+            extra, timed, _ = transcribe(audio, iter(()))
+        except (AudioDownloadError, OSError, ValueError):
+            continue
+        if not extra or not timed or repetitive_cues(extra) or statistics.mean(w.confidence for w in timed) < .4:
+            continue
+        if any(x.start_ms < 0 or x.end_ms > end-start or x.end_ms <= x.start_ms for x in [*extra, *timed]):
+            continue
+        if any(w.start_ms < end and w.end_ms > start for w in words):
+            continue
+        for item in [*extra, *timed]:
+            item.start_ms += start
+            item.end_ms += start
+        cues.extend(extra)
+        words.extend(timed)
+    if gaps:
+        cues.sort(key=lambda c: c.start_ms)
+        words.sort(key=lambda w: w.start_ms)
+        for i, cue in enumerate(cues):
+            cue.cue_index = i
+
+
 def transcribe_audio_with_whisper(
     audio_path: Path,
     lang: str,
@@ -1293,6 +1346,11 @@ def transcribe_audio_with_whisper(
         beam_size = _resolve_effective_beam_size(size, device, lang)
     except TypeError:
         beam_size = _resolve_effective_beam_size(size, device)
+    # Bilibili preview jobs on the bundled CPU model: avoid repeated temperature
+    # fallback decodes and propagation of errors across 30-second windows.
+    fast_preview = preview_cb is not None and device == "cpu" and size == "base"
+    if fast_preview and not _resolve_configured_beam_size() and not os.getenv("SLUSHAY_WHISPER_BEAM_SIZE"):
+        beam_size = 1
     transcribe_kwargs: dict[str, Any] = {
         "language": None if lang == "auto" else lang,
         "beam_size": beam_size,
@@ -1309,6 +1367,8 @@ def transcribe_audio_with_whisper(
     if prompt:
         transcribe_kwargs["initial_prompt"] = prompt
 
+    if fast_preview:
+        transcribe_kwargs.update(temperature=0.0, condition_on_previous_text=False, no_repeat_ngram_size=8)
     options = dict(transcribe_kwargs)
     try:
         sig = inspect.signature(model.transcribe)
@@ -1317,6 +1377,25 @@ def transcribe_audio_with_whisper(
             options = {k: v for k, v in options.items() if k in sig.parameters}
     except (TypeError, ValueError):
         pass
+
+    # A Chinese introduction to a foreign-language lesson is a poor prompt
+    # for the following speech. Detect it before paying for a full failed pass.
+    mixed = False
+    if (fast_preview and lang in _ASR_INITIAL_PROMPTS and not used_streaming_blocks
+            and 30_000 <= pcm_dur_ms <= 180_000 and hasattr(model, "detect_language")):
+        intro = model.detect_language(audio=pcm[:160000])
+        mixed = intro[0] == "zh"
+    recovering = False
+
+    def independent_windows(audio):
+        options.pop("initial_prompt", None)
+        options.pop("hallucination_silence_threshold", None)
+        if lang in _ASR_INITIAL_PROMPTS:
+            options["language"] = None
+        window = 10 * 16000
+        # Attach a sub-second tail to the preceding window.
+        return (audio[i:None if i + window + 16000 > len(audio) else i + window]
+                for i in range(0, len(audio) - 15999, window))
 
     def recognize(block):
         call_kwargs = dict(options)
@@ -1330,12 +1409,24 @@ def transcribe_audio_with_whisper(
             }
             call_kwargs = fallback_kwargs
             segments_iter, info = model.transcribe(block, **call_kwargs)
+        # A teaching video can alternate Chinese explanations with target-language examples.
+        # Keep the selected course language for ambiguous / unrelated detections.
+        if (mixed or recovering) and lang in _ASR_INITIAL_PROMPTS and getattr(info, "language", "") not in (lang, "zh"):
+            call_kwargs["language"] = lang
+            segments_iter, info = model.transcribe(block, **call_kwargs)
         # Whisper detects language before its lazy segment iterator is consumed.
         # Skip a full discarded pass when a foreign intro triggers a retry.
         if (lang == "auto" and preferred_language in _ASR_INITIAL_PROMPTS
                 and getattr(info, "language", "") not in _ASR_INITIAL_PROMPTS and "language" in call_kwargs):
             call_kwargs["language"] = preferred_language
             segments_iter, info = model.transcribe(block, **call_kwargs)
+        if mixed or recovering:
+            segments_iter = list(segments_iter)
+            if not segments_iter and lang in _ASR_INITIAL_PROMPTS:
+                from faster_whisper.vad import get_speech_timestamps
+                if get_speech_timestamps(block, min_speech_duration_ms=500):
+                    call_kwargs.update(language=lang, no_speech_threshold=None, vad_filter=False)
+                    segments_iter, info = model.transcribe(block, **call_kwargs)
         return segments_iter, getattr(info, "language", "")
 
     detected = ""
@@ -1385,7 +1476,7 @@ def transcribe_audio_with_whisper(
 
             pass_cues.append(ParsedCue(cue_index=len(pass_cues), start_ms=s_ms, end_ms=e_ms, text=text))
 
-            if preview_cb is not None:
+            if preview_cb is not None and not recovering:
                 preview_cb(pass_cues[-1])
 
             if coalesced:
@@ -1424,14 +1515,22 @@ def transcribe_audio_with_whisper(
                     progress_cb(last_reported, f"本地语音识别中 ({size} · {last_reported}%)…")
         return pass_cues, pass_words, pass_candidates
 
-    cues, words, candidates = _run_pass(pcm, blocks)
+    if mixed:
+        windows = independent_windows(pcm)
+        cues, words, candidates = _run_pass(next(windows), windows)
+    else:
+        cues, words, candidates = _run_pass(pcm, blocks)
 
     # Heavy BGM / quiet speech low-yield fallback: retry once with vad_filter=False
     spoken_ms = sum(max(0, c.end_ms - c.start_ms) for c in cues)
     low_yield = (not cues) or (len(cues) <= 2 and (spoken_ms / max(1, est_dur_ms)) < 0.05)
+    # Never trade a long transcript for a truncated retry of the first ten minutes.
+    coverage_retry = fast_preview and (suspect_coverage(
+        [(c.start_ms, c.end_ms) for c in cues], est_dur_ms
+    ) or repetitive_cues(cues))
     if (
-        est_dur_ms >= 30_000
-        and low_yield
+        30_000 <= est_dur_ms <= 600_000
+        and not mixed and (low_yield or coverage_retry)
         and options.get("vad_filter") is True
         and not (cancel_check and cancel_check())
     ):
@@ -1439,13 +1538,12 @@ def transcribe_audio_with_whisper(
         if used_streaming_blocks:
             if isinstance(audio_path, Path):
                 try:
-                    retry_pcm = _decode_audio_window(audio_path, 0, 600_000 if est_dur_ms > 600_000 else None)
+                    retry_pcm = _decode_audio_window(audio_path, 0, None)
                 except Exception:
                     retry_pcm = None
         else:
-            max_samples = 600 * 16000
-            retry_pcm = pcm[:max_samples] if len(pcm) > max_samples else pcm
-        if retry_pcm is not None and len(retry_pcm) >= 1600:
+            retry_pcm = pcm
+        if retry_pcm is not None and 1600 <= len(retry_pcm) <= 600 * 16000:
             last_reported = max(last_reported, 14)
             if progress_cb:
                 progress_cb(last_reported, f"识别出的语音较少，自动关闭静音过滤重试 ({size})…")
@@ -1454,9 +1552,35 @@ def transcribe_audio_with_whisper(
                 detected = ""
                 if "language" in options:
                     options["language"] = None
-            retry_cues, retry_words, retry_candidates = _run_pass(retry_pcm, iter(()))
-            if len(retry_words) > len(words) or len(retry_cues) > len(cues):
+            if coverage_retry:
+                recovering = True
+                windows = independent_windows(retry_pcm)
+                retry_cues, retry_words, retry_candidates = _run_pass(next(windows), windows)
+            else:
+                retry_cues, retry_words, retry_candidates = _run_pass(retry_pcm, iter(()))
+            improved = len(retry_words) > len(words) or len(retry_cues) > len(cues)
+            if coverage_retry:
+                improved = bool(retry_cues) and not suspect_coverage(
+                    [(c.start_ms, c.end_ms) for c in retry_cues], est_dur_ms
+                ) and (improved or repetitive_cues(cues))
+                if lang == "ru" and improved:
+                    from app.services.study_rows import is_russian_track
+                    improved = is_russian_track(" ".join(c.text for c in retry_cues))
+            if improved and not repetitive_cues(retry_cues):
                 cues, words, candidates = retry_cues, retry_words, retry_candidates
+
+    if fast_preview and cues and isinstance(audio_path, Path):
+        recovering = True
+        options.pop("initial_prompt", None)
+        options.pop("hallucination_silence_threshold", None)
+        options.update(language=lang if lang != "auto" else detected or None, vad_filter=False)
+
+        def gap_audio(start, length):
+            if used_streaming_blocks:
+                return _decode_audio_window(audio_path, start, length)
+            return pcm[start*16:(start+length)*16]
+
+        _fill_spoken_gaps(cues, words, est_dur_ms, gap_audio, _run_pass, cancel_check)
 
     if candidates and model_size is None:
         del model

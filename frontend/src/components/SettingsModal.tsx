@@ -45,6 +45,7 @@ interface SettingsModalProps {
   readiness?: SystemReadinessStatus | null;
   onReadinessChange?: (next: SystemReadinessStatus) => void;
   onStartTour?: () => void;
+  onRepair?: () => void;
   onClose: () => void;
 }
 
@@ -67,6 +68,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   readiness,
   onReadinessChange,
   onStartTour,
+  onRepair,
   onClose,
 }) => {
   const admin = user.role === 'admin';
@@ -590,6 +592,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       >
         <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: 'var(--border-subtle)' }}>
           <h3 className="font-medium text-base">设置</h3>
+          <button type="button" disabled={!onRepair} onClick={onRepair}
+            title={onRepair ? '检查并修复当前课程的字幕和播放' : '请先打开要修复的课程'}
+            className="ml-auto mr-3 text-sm cursor-pointer disabled:opacity-50 disabled:cursor-default"
+            style={{ color: 'var(--accent)' }}>一键修复</button>
           <button aria-label="关闭" onClick={onClose} className="p-1 cursor-pointer" style={{ color: 'var(--text-muted)' }}>
             <X size={18} />
           </button>

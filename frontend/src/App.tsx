@@ -73,6 +73,7 @@ export function App({ user }: { user: Account }) {
     parseLearningLanguage(preferences.getItem('slushay_lang')),
   );
 
+  const repairCourse = React.useRef<(() => void) | null>(null);
   const [activeVideoId, setActiveVideoId] = useState<number | null>(routeVideo);
   const [initialSeekMs, setInitialSeekMs] = useState<number | undefined>(undefined);
   const [navigation, setNavigation] = useState(0);
@@ -452,6 +453,7 @@ export function App({ user }: { user: Account }) {
             key={navigation}
             user={user}
             catalogTopics={catalogTopics}
+            repairRef={repairCourse}
             videoId={activeVideoId}
             initialSeekMs={initialSeekMs}
             languages={languages}
@@ -504,6 +506,10 @@ export function App({ user }: { user: Account }) {
         <Suspense fallback={null}>
           <SettingsModal
             initialTab={settingsTab}
+            onRepair={activeVideoId === null ? undefined : () => {
+              setSettingsTab(null);
+              repairCourse.current?.();
+            }}
             user={user}
             activeLanguage={activeLanguage}
             pauseOnLookup={pauseOnLookup}

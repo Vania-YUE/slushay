@@ -489,6 +489,7 @@ class TrackBundle:
     job_id: str = ""
     detected_language: str = ""
     asr_model: str = ""
+    protect_edits: bool = False
 
 
 def extract_youtube_id(raw_url: str) -> str:
@@ -3639,6 +3640,10 @@ def _retrieve_media(video, lang, job, tracer, progress, *, skip_cc: bool = False
         if timing == "asr" and used_model
         else f"{ref.platform} · {len(sentences)} 句"
     )
+    if timing == "asr" and ref.platform == "bilibili" and asr.suspect_coverage(
+        [(s.start_ms, s.end_ms) for s in sentences], duration
+    ):
+        ver_summary += " · 存在较长无字幕区间，请核对原声或使用一键修复"
     if low_conf_note:
         ver_summary = f"{ver_summary} · {low_conf_note}"
     bundle = TrackBundle(
@@ -3754,6 +3759,7 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
         }
     )
     basic_saved = False
+    repair_sparse = False
     try:
         if action in ("auto_repair", "retranslate", "align_words", "verify_audio"):
             with get_conn() as conn:
@@ -3786,8 +3792,21 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
                             (meta["title"], meta["channel"], vid),
                         )
 
+            if (action == "auto_repair" and vrow["source_platform"] == "bilibili"
+                    and sents and not any(s["is_edited"] for s in sents)
+                    and (asr.suspect_coverage([(s["start_ms"], s["end_ms"]) for s in sents], vrow["duration_ms"] or 0)
+                         or any(b["start_ms"] - a["end_ms"] >= 10000 for a, b in zip(sents, sents[1:])))):
+                with get_conn() as conn:
+                    sources = [r[0] for r in conn.execute(
+                        "SELECT DISTINCT source_type FROM raw_cues WHERE video_id=?", (vid,)
+                    )]
+                repair_sparse = bool(sources) and all((src or "").startswith("bilibili_local_asr") for src in sources)
             # If historical lesson has no sentences at all, promote to full fetch
-            if not sents and action == "auto_repair":
+            if repair_sparse:
+                basic_saved = True
+                asr_model = asr._resolve_model_size()
+                action = "retranscribe"
+            elif not sents and action == "auto_repair":
                 action = "full"
             else:
                 basic_saved = bool(sents)
@@ -4005,6 +4024,16 @@ def process(video: dict[str, Any], job: str, action: str = "full", force: bool =
             return
 
         bundle: TrackBundle = fetched
+        if repair_sparse:
+            old_span = sum(s["end_ms"] - s["start_ms"] for s in sents)
+            new_span = sum(s.end_ms - s.start_ms for s in bundle.sentences)
+            if (new_span <= old_span or len(bundle.sentences) < len(sents) or asr.repetitive_cues(bundle.raw_cues)
+                    or asr.suspect_coverage([(s.start_ms, s.end_ms) for s in bundle.sentences], bundle.duration_ms)
+                    or not bundle.sentences):
+                mark("ready", "新识别结果未改善覆盖，已保留原字幕。建议核对语言或导入字幕。",
+                     stage="READY", progress=100, clear_job=True)
+                return
+            bundle.protect_edits = True
         if bundle.course_lang in SUPPORTED_LANGS and lang != bundle.course_lang:
             if allow_reconcile or lang == "auto":
                 with get_conn() as conn:

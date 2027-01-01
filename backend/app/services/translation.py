@@ -1814,7 +1814,9 @@ async def translate_video_sentences(
 ) -> dict[str, Any]:
     """Translate pending (or all when force=True) sentences for a video using configured AI Provider or free GTX fallback."""
     with get_conn() as conn:
-        vid_row = conn.execute("SELECT language_code, title FROM videos WHERE id = ?", (video_id,)).fetchone()
+        vid_row = conn.execute(
+            "SELECT language_code, title, source_platform, word_timing_source FROM videos WHERE id = ?", (video_id,)
+        ).fetchone()
         if not vid_row:
             raise HTTPException(404, "视频学习单元不存在")
         video_lang = vid_row["language_code"] or "ru"
@@ -1824,7 +1826,9 @@ async def translate_video_sentences(
             "WHERE video_id = ? ORDER BY seq_index, id", (video_id,),
         ).fetchall()
     sentences = [dict(r) for r in rows]
-    visible = reading_rows(sentences, video_lang)
+    visible = reading_rows(sentences, video_lang, spoken_track=(
+        vid_row["source_platform"] == "bilibili" and vid_row["word_timing_source"] == "asr"
+    ))
     requested = set(sentence_ids or ())
     if not requested or requested.issubset({s["id"] for s in visible}):
         sentences = visible

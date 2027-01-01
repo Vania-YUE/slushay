@@ -805,7 +805,10 @@ def _load_video_payload(video_id: int, study: bool = False) -> dict:
     except Exception:
         vid_dict["caption_diagnostics"] = {}
     if study:
-        sentence_list = reading_rows(sentence_list, vid_dict["language_code"])
+        # A spoken explanation in a different language is not a parallel translation row.
+        sentence_list = reading_rows(sentence_list, vid_dict["language_code"], spoken_track=(
+            vid_dict.get("source_platform") == "bilibili" and vid_dict.get("word_timing_source") == "asr"
+        ))
     return {"video": vid_dict, "sentences": sentence_list}
 
 

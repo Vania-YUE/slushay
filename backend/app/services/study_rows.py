@@ -112,9 +112,9 @@ def _strip_music_from_row(row: dict) -> dict | None:
     return out
 
 
-def reading_rows(rows: list[dict], language: str) -> list[dict]:
+def reading_rows(rows: list[dict], language: str, *, spoken_track: bool = False) -> list[dict]:
     """One selectable row per sentence, stripping non-speech music tags across all languages."""
-    if language != "ru":
+    if language != "ru" or spoken_track:
         return [item for r in rows if (item := _strip_music_from_row(r)) is not None]
     texts = [_SOUND.sub("", r["text_ru"]).strip() for r in rows]
     if not any(_RU.search(t) for t in texts):
@@ -154,7 +154,11 @@ def reading_counts(conn, video_id: int, result: dict, language: str = "ru") -> l
         """SELECT id,start_ms,end_ms,text_ru,text_zh,text_en FROM sentences
            WHERE video_id=? ORDER BY seq_index,id""", (video_id,)
     )
-    visible = reading_rows([dict(row) for row in rows], language)
+    spoken = language == "ru" and conn.execute(
+        "SELECT 1 FROM videos WHERE id=? AND source_platform='bilibili' AND word_timing_source='asr'",
+        (video_id,),
+    ).fetchone() is not None
+    visible = reading_rows([dict(row) for row in rows], language, spoken_track=spoken)
     result["sentence_count"] = len(visible)
     if language == "en":
         result["translated_count"] = sum(bool((s["text_zh"] or "").strip()) for s in visible)

@@ -10,9 +10,9 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 import requests
 
-from app.db import get_conn
+from app.db import get_conn, get_db_path
 from app.services.captions import ParsedCue
-from app.tenancy import ADMIN_ID
+from app.tenancy import ADMIN_ID, local_mode, user_id
 from .base import (
     MediaMetadata,
     MediaSourceRef,
@@ -39,6 +39,9 @@ _MIXIN_KEY_ENC_TAB = (
     37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
     22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
 )
+# The link preview, create request, player and transcript use distinct providers.
+# Share only the last validated local metadata response, never a media URL or credentials.
+_recent_view: tuple[tuple[Path, int, str, str], float, dict, dict] | None = None
 _WBI_TTL_SECONDS = 1800
 _WBI_CACHE: dict[str, tuple[float, str]] = {}
 _BUVID_TTL_SECONDS = 3600
@@ -132,6 +135,8 @@ def save_bilibili_sessdata_settings(sessdata: str) -> dict:
             """,
             (_BILIBILI_SESSDATA_SETTING_KEY, json.dumps({"sessdata": cleaned}, ensure_ascii=False)),
         )
+    global _recent_view
+    _recent_view = None
     _WBI_CACHE.clear()
     _BUVID_CACHE.clear()
     return get_bilibili_sessdata_settings()
@@ -570,6 +575,11 @@ class BilibiliProvider(GenericProvider):
         return self._request_json(url, req_params, proxy)
 
     def _view(self, ref, proxy):
+        global _recent_view
+        key = (get_db_path(), user_id(), ref.source_id, proxy) if local_mode() else None
+        recent = _recent_view
+        if key and recent and recent[0] == key and time.monotonic() - recent[1] < 30:
+            return recent[2], recent[3]
         # Caption lookup and its audio fallback share this per-request provider.
         cached = self._last_view
         if cached and cached[:2] == (ref.source_id, proxy) and time.monotonic() - cached[2] < 30:
@@ -584,6 +594,8 @@ class BilibiliProvider(GenericProvider):
             raise ValueError("B 站视频元数据不完整")
         if not 0 <= idx < len(pages):
             raise BilibiliPartError(f"该视频没有 P{idx + 1}，请选择分集 1–{len(pages)}")
+        if key and data.get("aid") and pages[idx].get("cid"):
+            _recent_view = (key, time.monotonic(), data, pages[idx])
         self._last_view = (ref.source_id, proxy, time.monotonic(), data, pages[idx])
         return data, pages[idx]
 

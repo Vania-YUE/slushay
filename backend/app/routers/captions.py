@@ -659,6 +659,10 @@ def ingest_sentences_for_video(
         effective_track = video_lang if track_lang in ("source", "auto") else track_lang
         is_primary_track = _is_primary_track(track_lang, video_lang)
 
+        if bundle is not None and getattr(bundle, "protect_edits", False) and conn.execute(
+            "SELECT 1 FROM sentences WHERE video_id=? AND is_edited=1 LIMIT 1", (video_id,)
+        ).fetchone():
+            raise HTTPException(status_code=409, detail="检测到手动编辑，已保留当前字幕")
         if replace_existing:
             if is_primary_track:
                 conn.execute(f"DELETE FROM main.raw_cues WHERE user_id=current_user_id() AND video_id = ? AND {_primary_raw_filter(video_lang)}", (video_id,))

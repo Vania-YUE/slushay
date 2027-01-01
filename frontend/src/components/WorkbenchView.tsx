@@ -94,6 +94,7 @@ import { VideoInsightsModal } from './VideoInsightsModal';
 import { WordInspector } from './WordPopover';
 
 interface WorkbenchViewProps {
+  repairRef?: React.Ref<() => void>;
   youtubeShelf: YouTubeShelf;
   user?: Account;
   catalogTopics?: CatalogTopic[];
@@ -411,6 +412,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onSyncLanguage,
   onToggleDark,
   onBack,
+  repairRef,
   onOpenSettings,
   onOpenCorpus,
 }) => {
@@ -2981,6 +2983,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   runRepairRef.current = runRepair;
 
+  const repairCourse = () => {
+    if (playerError) setAttempt(a => a + 1);
+    if (starting || pollingActive) {
+      setNotice('字幕任务正在运行，已保留当前进度');
+      return;
+    }
+    if (!video) {
+      void loadData(true);
+      return;
+    }
+    setNotice('正在检查字幕、词轴和缺失译文…');
+    void runRepair('auto_repair');
+  };
+  React.useImperativeHandle(repairRef, () => repairCourse);
+
   // When a user saves Bilibili SESSDATA and returns to an empty failed/cancelled Bilibili lesson,
   // automatically trigger a single caption refetch so they don't get stuck staring at the old failure state.
   useEffect(() => {
@@ -3989,6 +4006,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               />
             </div>
 
+            <button type="button" onClick={repairCourse} disabled={starting}
+              aria-label="一键修复" title="一键修复 · 检查字幕、词轴和缺失译文，重试出错的播放器"
+              className="course-repair shrink-0 px-2 py-1 rounded border cursor-pointer disabled:opacity-50"
+              style={{ color: 'var(--accent)', borderColor: 'var(--border-subtle)' }}>
+              一键修复
+            </button>
             <select aria-label="字幕显示模式"
               value={isEnglish && displayMode === 'all' ? 'source_zh' : isEnglish && displayMode === 'source_en' ? 'source_only' : displayMode}
               onChange={e=>setDisplayMode(e.target.value as DisplayMode)}
@@ -4071,6 +4094,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               </button>
             </div>
             {readingOptions && <div className="study-menu" role="group" aria-label="阅读设置">
+            <button type="button" className="course-repair study-options" disabled={starting}
+              onClick={() => { setReadingOptions(false); repairCourse(); }}>一键修复</button>
             <button type="button" className="study-options" aria-pressed={displayMode === 'all' || displayMode === 'source_zh'}
               onClick={() => setDisplayMode(m => m === 'all' && !isEnglish ? 'source_en' : m === 'source_zh' || m === 'all' ? 'source_only' : m === 'source_en' && !isEnglish ? 'all' : 'source_zh')}>
               中文翻译
