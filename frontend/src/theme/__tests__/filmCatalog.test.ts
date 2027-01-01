@@ -42,7 +42,16 @@ describe('filmCatalog personalized 35mm single-slot reel', () => {
     expect(ids).toContain('burning_dance');
     expect(ids).toContain('burning_snow');
     expect(ids).toContain('burning_tears');
-    expect(FILM_CATALOG).toHaveLength(20);
+    expect(ids).toContain('brutalist_sparks');
+    expect(ids).toContain('brutalist_liberty');
+    expect(ids).toContain('brutalist_architecture');
+    expect(ids).toContain('paris_booth');
+    expect(ids).toContain('paris_super8');
+    expect(ids).toContain('paris_stairs');
+    expect(ids).toContain('ran_meadow');
+    expect(ids).toContain('ran_castle');
+    expect(ids).toContain('ran_cavalry');
+    expect(FILM_CATALOG).toHaveLength(29);
   });
 
   it('replaces a single slot or two slots without modifying any other slot', () => {
